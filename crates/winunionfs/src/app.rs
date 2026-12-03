@@ -158,7 +158,10 @@ pub fn run() -> ! {
             .persistent_acls(true)
             .named_streams(true)
             .read_only_volume(!u.has_rw)
-            .post_cleanup_when_modified_only(true)
+            // off: the Cleanup of every handle must reach the file system, so that the Cleanup
+            // of a FILE_DELETE_ON_CLOSE handle records the delete intent also when other handles
+            // stay open (fs.rs cleanup, REQ-CRASH-04)
+            .post_cleanup_when_modified_only(false)
             .pass_query_directory_pattern(true)
             .pass_query_directory_filename(true)
             .flush_and_purge_on_cleanup(purge)

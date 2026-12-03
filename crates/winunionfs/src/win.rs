@@ -524,6 +524,9 @@ pub fn install_ctrl_handler(ev: &'static Event) {
 /// @relation(REQ-LIVE-01)
 pub struct DirWatch {
     dir: File,
+    /// The watched path and the file ID of the folder that the handle has open.
+    root: W,
+    id: u64,
     ev: Event,
     ov: Box<IO::OVERLAPPED>,
     buf: Vec<u64>, // 8-aligned buffer, DWORD alignment is what the API needs
@@ -536,22 +539,34 @@ pub enum WatchResult {
     /// the stop event was set
     Stop,
     Error(u32),
+    /// the path no longer names the watched folder: it was renamed or replaced, or its drive
+    /// (for example a subst drive) went away; the watch handle still has the old folder open
+    Replaced,
 }
+/// How often a waiting watch checks that its path still names the watched folder, in ms.
+pub const WATCH_CHECK_MS: u32 = 2000;
 impl DirWatch {
     pub fn new(root: &[u16], bytes: usize) -> io::Result<DirWatch> {
         let dir = create_file(
             root,
-            FS::FILE_LIST_DIRECTORY,
+            FS::FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
             FS::FILE_SHARE_READ | FS::FILE_SHARE_WRITE | FS::FILE_SHARE_DELETE,
             None,
             FS::OPEN_EXISTING,
             FS::FILE_FLAG_BACKUP_SEMANTICS | FS::FILE_FLAG_OVERLAPPED,
         )?;
+        let id = info_by_handle(&dir)?.index;
         // SAFETY: OVERLAPPED is plain data; all-zero is its documented initial state.
         let ov: Box<IO::OVERLAPPED> = Box::new(unsafe { zeroed() });
-        Ok(DirWatch { dir, ev: Event::new(true, None)?, ov, buf: vec![0u64; bytes / 8] })
+        Ok(DirWatch { dir, root: root.to_vec(), id, ev: Event::new(true, None)?, ov, buf: vec![0u64; bytes / 8] })
     }
-    /// Wait for the next batch of changes, or for `stop`.
+    /// True while the watched path still names the folder that the handle has open (the same
+    /// file ID; a rename keeps the ID with the moved folder, so a new folder at the path differs).
+    pub fn path_is_watched_folder(&self) -> bool {
+        file_index(&self.root) == Some(self.id)
+    }
+    /// Wait for the next batch of changes, or for `stop`. Every [`WATCH_CHECK_MS`] of waiting it
+    /// checks [`Self::path_is_watched_folder`] and ends with `Replaced` when that is false.
     pub fn next(&mut self, stop: &Event) -> WatchResult {
         let filter = FS::FILE_NOTIFY_CHANGE_FILE_NAME
             | FS::FILE_NOTIFY_CHANGE_DIR_NAME
@@ -584,8 +599,18 @@ impl DirWatch {
             return WatchResult::Error(last_err().raw_os_error().unwrap_or(0) as u32);
         }
         let hs = [self.ev.raw(), stop.raw()];
-        // SAFETY: two valid handles.
-        let wr = unsafe { T::WaitForMultipleObjects(2, hs.as_ptr(), 0, T::INFINITE) };
+        let mut replaced = false;
+        let wr = loop {
+            // SAFETY: two valid handles.
+            let wr = unsafe { T::WaitForMultipleObjects(2, hs.as_ptr(), 0, WATCH_CHECK_MS) };
+            if wr != F::WAIT_TIMEOUT {
+                break wr;
+            }
+            if !self.path_is_watched_folder() {
+                replaced = true;
+                break wr;
+            }
+        };
         let mut bytes: u32 = 0;
         if wr != F::WAIT_OBJECT_0 {
             // SAFETY: cancel our own pending request, then wait for it so the kernel is done with
@@ -594,7 +619,7 @@ impl DirWatch {
                 IO::CancelIoEx(self.dir.as_raw_handle(), &*self.ov);
                 IO::GetOverlappedResult(self.dir.as_raw_handle(), &*self.ov, &mut bytes, 1);
             }
-            return WatchResult::Stop;
+            return if replaced { WatchResult::Replaced } else { WatchResult::Stop };
         }
         // SAFETY: the request completed (its event is set); this only reads the result.
         if unsafe { IO::GetOverlappedResult(self.dir.as_raw_handle(), &*self.ov, &mut bytes, 0) } == 0 {

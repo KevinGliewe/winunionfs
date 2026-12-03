@@ -26,6 +26,10 @@ The checks and the windows (see the crash-state table in docs\02_requirements.sd
   CW10  a delete request that was taken back, and one that was not, then a hard kill (OPEN-04)
   CW11  a copy-up (the copy is complete in the temp folder, not moved yet); the temp folder is
         empty after the new mount
+  CW12  a FILE_FLAG_DELETE_ON_CLOSE handle closed while a second handle stays open, then a hard
+        kill (OPEN-21 case 1)
+  CW13  a FILE_FLAG_DELETE_ON_CLOSE open that WinFsp refuses (sharing violation); the process
+        dies in the Close of that open (OPEN-21 case 3)
 
 Exit code 1 when a check failed. --json writes {"checks": [{"id", "title", "status", "detail",
 "seconds", "function"}]} like the other suites.
@@ -401,6 +405,105 @@ def cw11_copy_up():
     return detail
 
 
+ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_OPERATION_ABORTED = 5, 32, 995
+FILE_SHARE_READ_WRITE = 3
+
+
+def open_shared(path, access, share, flags=0):
+    """CreateFileW with an explicit share mode. Returns (handle, None) or (None, Windows error)."""
+    h = k32.CreateFileW(path, access, share, None, OPEN_EXISTING, flags | FILE_FLAG_BACKUP_SEMANTICS, None)
+    if h in (None, INVALID):
+        return None, ctypes.get_last_error()
+    return h, None
+
+
+def cw12_delete_on_close_with_a_second_handle():
+    """CW12: a file is opened twice; the handle opened with FILE_FLAG_DELETE_ON_CLOSE is closed
+    while the other handle stays open, so WinFsp has the delete pending (a new open fails with
+    error 5). Then the process is killed from outside (TerminateProcess by PID). After the next
+    mount the name is gone (upper-only and lower-only file).
+
+    @relation(OPEN-04, OPEN-21, REQ-CRASH-04, REQ-CRASH-06, scope=function)
+    """
+    lab = Lab("CW12")
+    lab.put("up", "u.tmp", "U")
+    lab.put("lo", "l.tmp", "L")
+    lab.put("lo", "keep.txt", "K")
+    lower_before = tree(lab.lower)
+    m = lab.mount
+    m.start()
+    hs = []
+    try:
+        for name in ("u.tmp", "l.tmp"):
+            hs.append(open_handle(lab.u(name), GENERIC_READ))
+            k32.CloseHandle(open_handle(lab.u(name), GENERIC_READ | DELETE, FILE_FLAG_DELETE_ON_CLOSE))
+            h, err = open_shared(lab.u(name), GENERIC_READ, SHARE_ALL)
+            if h is not None:
+                k32.CloseHandle(h)
+            assert err == ERROR_ACCESS_DENIED, f"{name}: WinFsp does not have the delete pending (open gave {err}); the check proves nothing"
+        m.kill()
+    finally:
+        for h in hs:
+            k32.CloseHandle(h)
+        m.kill()
+    m.start()
+    try:
+        v = view(lab, [])
+    finally:
+        m.stop()
+    assert tree(lab.lower) == lower_before, "the lower branch changed"
+    assert v == {"keep.txt": "K"}, f"view after the kill: {v}"
+    return "delete pending in WinFsp at the kill: both files gone after the next mount"
+
+
+def cw13_refused_delete_on_close_open():
+    """CW13: another handle holds the file without FILE_SHARE_DELETE, so WinFsp refuses an open
+    with FILE_FLAG_DELETE_ON_CLOSE (sharing violation) after the Open callback. The process dies
+    in the Close that WinFsp sends for the refused open. After the next mount the file must still
+    be there with its content (upper-only and lower-only file): a refused open requested nothing.
+
+    @relation(OPEN-21, REQ-CRASH-04, REQ-CRASH-06, scope=function)
+    """
+    out = []
+    for name, branch in (("u.txt", "up"), ("l.txt", "lo")):
+        lab = Lab("CW13")
+        lab.put(branch, name, "DATA")
+        lab.put("lo", "keep.txt", "K")
+        lower_before = tree(lab.lower)
+        m = lab.mount
+        m.start(extra=["--test-crash-at", "close.doc-handle"])
+        holder = None
+        try:
+            before = view(lab, [])
+            holder, err = open_shared(lab.u(name), GENERIC_READ, FILE_SHARE_READ_WRITE)
+            assert holder is not None, f"{name}: the holder handle failed ({err})"
+            h, err = open_shared(lab.u(name), GENERIC_READ | DELETE, SHARE_ALL, FILE_FLAG_DELETE_ON_CLOSE)
+            if h is not None:
+                k32.CloseHandle(h)
+            # 32: WinFsp refused the open; 995: the process ended in the Close of the refused open
+            # before the driver completed the open (the exit code below proves which Close it was)
+            assert h is None and err in (ERROR_SHARING_VIOLATION, ERROR_OPERATION_ABORTED), \
+                f"{name}: the delete-on-close open gave {err}, not a refusal"
+            code = m.wait_exit(10)
+        finally:
+            if holder is not None:
+                k32.CloseHandle(holder)
+            if m.running():
+                m.stop()
+            else:
+                m.kill()
+        assert code == 99, f"{name}: the process did not end in the Close of the refused open (exit code {code})"
+        m.start()
+        try:
+            after = view(lab, [])
+        finally:
+            m.stop()
+        assert tree(lab.lower) == lower_before, f"{name}: the lower branch changed"
+        assert after == before, f"{name}: the refused delete-on-close open changed the view: {after} (before {before})"
+        out.append(f"{name}: kept")
+    return "; ".join(out)
+
+
 CHECKS = [
     ("CW1", "a deleted folder created again: no old lower content at any kill", cw1_folder_created_again),
     ("CW2", "a folder renamed onto a deleted folder name: no old lower content at any kill", cw2_folder_renamed_onto_deleted_name),
@@ -413,6 +516,8 @@ CHECKS = [
     ("CW9", "a kill inside SetDelete leaves the old or the new view", cw9_kill_inside_set_delete),
     ("CW10", "a delete request taken back is not finished after a hard kill; an open one is", cw10_withdrawn_request_and_hard_kill),
     ("CW11", "a kill during a copy-up leaves the old content and no temp copy", cw11_copy_up),
+    ("CW12", "a delete-on-close pending behind a second handle is finished after a hard kill", cw12_delete_on_close_with_a_second_handle),
+    ("CW13", "a delete-on-close open that WinFsp refused deletes nothing after a kill", cw13_refused_delete_on_close_open),
 ]
 
 

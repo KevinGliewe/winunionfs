@@ -150,6 +150,8 @@ enum End {
     Stop,
     CannotStart(String),
     Failed(u32),
+    /// The branch path no longer names the watched folder (renamed or replaced, drive gone).
+    Replaced,
 }
 
 /// The text of a panic payload.
@@ -181,6 +183,7 @@ fn supervise(u: &Union, b: usize, stop: &Event, faults: &Faults, st: &BranchStat
             Ok(End::Stop) => return,
             Ok(End::CannotStart(e)) => format!("cannot start the watch: {e}"),
             Ok(End::Failed(e)) => format!("ReadDirectoryChangesW failed with error {e}"),
+            Ok(End::Replaced) => "the branch folder was renamed or replaced, or its drive went away".to_string(),
             Err(p) => format!("the watcher thread panicked: {}", panic_text(&*p)),
         };
         st.running.store(false, Ordering::Release);
@@ -219,12 +222,24 @@ fn run(u: &Union, b: usize, stop: &Event, faults: &Faults, st: &BranchStatus, tr
 }
 
 /// Each change in a branch makes the caches stale and queues a notification with the union path.
+/// The watch ends with `Replaced` when the branch path no longer names the watched folder: the
+/// handle follows a renamed folder, so without this check the watcher would report the changes of
+/// the old folder and none of the new one. A waiting watch checks every
+/// [`win::WATCH_CHECK_MS`](crate::win::WATCH_CHECK_MS); a busy one after a batch, at the same
+/// rate.
 /// @relation(REQ-LIVE-01, REQ-LIVE-02, REQ-LIVE-03, OPEN-05)
 fn watch_loop(u: &Union, b: usize, dw: &mut DirWatch, stop: &Event, faults: &Faults) -> End {
     let mut evs: Vec<(u32, u32, W)> = Vec::new();
+    let mut checked = Instant::now();
     loop {
+        if checked.elapsed() >= Duration::from_millis(crate::win::WATCH_CHECK_MS as u64) {
+            if !dw.path_is_watched_folder() {
+                return End::Replaced;
+            }
+            checked = Instant::now();
+        }
         let mut r = dw.next(stop);
-        if !matches!(r, WatchResult::Stop) {
+        if !matches!(r, WatchResult::Stop | WatchResult::Replaced) {
             if faults.hit("watch.panic", b) {
                 panic!("test fault watch.panic on branch {b}");
             }
@@ -234,6 +249,7 @@ fn watch_loop(u: &Union, b: usize, dw: &mut DirWatch, stop: &Event, faults: &Fau
         }
         match r {
             WatchResult::Stop => return End::Stop,
+            WatchResult::Replaced => return End::Replaced,
             WatchResult::Overflow | WatchResult::Error(ERROR_NOTIFY_ENUM_DIR) => {
                 u.invalidate_cache();
                 vlog!("watch overflow on branch {}", b);

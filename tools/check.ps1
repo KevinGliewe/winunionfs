@@ -19,7 +19,9 @@
 #   system    tools\test.ps1 -Suite all -NoBuild (unit tests, battery on the drive and on a folder
 #             mount, extra, rust, crash, crashwin, kill, watchfault); it also writes the StrictDoc test reports
 #             in docs\test-reports. The drive letter (-Drive, default T) must be free. -Kills sets
-#             the number of kills of the random-kill suite (default 20, about 15 s).
+#             the number of kills of the random-kill suite (default 20, about 15 s). The 20 kills
+#             are a smoke test: they missed a build without the SetDelete journal write that
+#             250 kills found (OPEN-24). Before a release run -Kills 250.
 #   progress  also --require-passing-tests: each "Verified" requirement needs a passing test
 #             result and no failed one, or (when its VERIFICATION names an automated check)
 #             that check passed in this call
@@ -93,8 +95,13 @@ $progressArgs = @((Join-Path $Tools 'progress.py'), '--check', '--strict', '--ch
 if ($System) { $progressArgs += '--require-passing-tests' }
 $start = Get-Date
 if (Test-Path -LiteralPath $python) {
-    & $python @progressArgs
+    # the self-test of the progress model first (how it finds a Rust unit test)
+    & $python (Join-Path $Tools 'strictdoc\test_progress_model.py')
     $code = $LASTEXITCODE
+    if ($code -eq 0) {
+        & $python @progressArgs
+        $code = $LASTEXITCODE
+    }
 } else {
     Write-Host "StrictDoc is not installed in .venv (see tools\docs.ps1)."
     $code = 2

@@ -231,23 +231,35 @@ def concurrent_rename_and_stat():
     stop = threading.Event()
     errors = []
 
+    stats = [0]
+
     def worker():
         while not stop.is_set():
             for base in ("bt_r_dir", "bt_r_dir2"):
                 try:
                     for n in os.listdir(u(base, "in")):
                         os.stat(u(base, "in", n))
+                        stats[0] += 1
                 except FileNotFoundError:
                     pass
                 except OSError as e:
                     errors.append(e)
+            # a pause between passes, so the renamer gets windows with no handle open below the
+            # folder (a rename is refused while one is, as on NTFS). Measured on 2026-12-03: with
+            # 1 to 5 ms nearly every rename was refused (0 of about 190 in 3 s), with 20 ms
+            # about half went through.
+            time.sleep(0.02)
 
     ts = [threading.Thread(target=worker, daemon=True) for _ in range(4)]
     for t in ts:
         t.start()
+    # renames until WANT went through or the time is up: a count of tries made the check pass
+    # with 1 to 6 renames, and fail now and then with 0 on a busy machine
+    want, limit = 20, 20.0
     cur, done, refused = "bt_r_dir", 0, 0
+    t0 = time.perf_counter()
     try:
-        for i in range(40):
+        while done < want and time.perf_counter() - t0 < limit:
             nxt = "bt_r_dir2" if cur == "bt_r_dir" else "bt_r_dir"
             try:
                 os.rename(u(cur), u(nxt))
@@ -255,16 +267,18 @@ def concurrent_rename_and_stat():
                 done += 1
             except PermissionError:
                 refused += 1  # a worker has a file in it open (NTFS refuses this too): try again later
-                time.sleep(0.01)
+            time.sleep(0.002)
     finally:
         stop.set()
         for t in ts:
             t.join()
+    secs = time.perf_counter() - t0
     assert os.path.isdir(u(cur)) and not os.path.exists(u("bt_r_dir2" if cur == "bt_r_dir" else "bt_r_dir")), "directory not where the last rename put it"
     assert sorted(os.listdir(u(cur, "in"))) == sorted(f"f{i}.txt" for i in range(20))
     assert not errors, errors[:3]
-    assert done > 0, "no rename succeeded"
-    return f"{done} renames done ({refused} refused while a file inside was open), tree intact"
+    assert stats[0] > 0, "the workers did not stat anything"
+    assert done >= want, f"only {done} of {want} renames went through in {secs:.1f} s ({refused} refused)"
+    return f"{done} renames done in {secs:.1f} s ({refused} refused while a file inside was open), {stats[0]} stats by 4 threads, tree intact"
 
 
 for name, fn in [

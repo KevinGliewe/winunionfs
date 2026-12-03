@@ -5,8 +5,9 @@
 //! file system process dies, the WinFsp driver completes a pending Cleanup without the file
 //! system, so the program is told that the delete worked although nothing was done (OPEN-04).
 //! The journal closes this gap: the intent is written when the delete is requested (SetDelete, or
-//! an open with FILE_DELETE_ON_CLOSE), before the callback returns. The next mount finishes every
-//! intent that is still open.
+//! the Cleanup of a handle opened with FILE_DELETE_ON_CLOSE), before the callback returns. The
+//! next mount finishes every intent that is still open. The file is cut back when it grows (see
+//! `COMPACT_AT`), also while intents stay open.
 //!
 //! The file is `upper\.unionfs\.copyup_TMP~\delete-intents.log`. It lies in the copy-up temp
 //! folder on purpose: both WinUnionFs versions delete that folder when they mount, so the C++
@@ -40,7 +41,8 @@ use crate::win::{self, W};
 /// @relation(REQ-FMT-05)
 pub const JOURNAL_FILE: &str = "delete-intents.log";
 
-/// When no intent is open and the file is larger than this, it is cut back to 0 bytes.
+/// The journal is cut back when it is larger than this and more than 4 times larger than the
+/// records of the open intents: to 0 bytes when no intent is open, else to those records.
 const COMPACT_AT: u64 = 64 * 1024;
 
 /// What the delete removes, so that the next mount can check that the entry did not change.
@@ -63,33 +65,76 @@ pub struct Intent {
 
 /// The open journal of a mounted union.
 pub struct Journal {
-    file: File,
+    path: W,
+    /// None only when a cut-back could not open the file again (every write then fails).
+    file: Option<File>,
     len: u64,
     next_seq: u64,
-    open: std::collections::HashSet<u64>,
+    /// The last record of each open intent, so a cut-back can write them again.
+    open: HashMap<u64, String>,
+    /// The size of the records in `open`.
+    live: u64,
+}
+
+/// The file is opened without FILE_SHARE_DELETE: while the union is mounted, nobody can delete
+/// or rename the journal, or remove the copy-up temp folder that holds it (a journal deleted
+/// from outside would take every later intent with it, unseen).
+fn open_journal(path: &[u16], disposition: u32) -> io::Result<File> {
+    win::create_file(path, win::GENERIC_WRITE, win::FILE_SHARE_READ, None, disposition, win::FILE_ATTRIBUTE_NORMAL)
 }
 
 impl Journal {
     /// Creates a new, empty journal (an old file is replaced).
+    /// @relation(REQ-FMT-05)
     pub fn create(path: &[u16]) -> io::Result<Journal> {
-        let file = win::create_file(
-            path,
-            win::GENERIC_WRITE,
-            win::FILE_SHARE_READ | win::FILE_SHARE_DELETE,
-            None,
-            win::CREATE_ALWAYS,
-            win::FILE_ATTRIBUTE_NORMAL,
-        )?;
-        Ok(Journal { file, len: 0, next_seq: 1, open: Default::default() })
+        let file = open_journal(path, win::CREATE_ALWAYS)?;
+        Ok(Journal { path: path.to_vec(), file: Some(file), len: 0, next_seq: 1, open: HashMap::new(), live: 0 })
     }
 
     fn append(&mut self, line: &str) -> io::Result<()> {
+        let Some(file) = &self.file else {
+            return Err(io::Error::other("the delete-intent journal is not open"));
+        };
         let b = line.as_bytes();
-        let n = self.file.seek_write(b, self.len)?;
+        let n = file.seek_write(b, self.len)?;
         self.len += n as u64;
         if n != b.len() {
             return Err(io::Error::other("short write to the delete-intent journal"));
         }
+        Ok(())
+    }
+
+    /// Cuts the file back when it is large and mostly closed records. With open intents, their
+    /// records are written to a new file that then replaces the journal in one rename, so at
+    /// every moment the file on disk holds every open intent (a kill in between leaves the old
+    /// journal, and the new file is removed with the temp folder at the next mount).
+    fn compact(&mut self) -> io::Result<()> {
+        if self.len <= COMPACT_AT || self.len <= 4 * self.live {
+            return Ok(());
+        }
+        if self.open.is_empty() {
+            if let Some(f) = &self.file {
+                win::set_eof(f, 0)?;
+                self.len = 0;
+            }
+            return Ok(());
+        }
+        let mut recs: Vec<(&u64, &String)> = self.open.iter().collect();
+        recs.sort();
+        let text: String = recs.into_iter().map(|(_, l)| l.as_str()).collect();
+        let mut tmp = self.path.clone();
+        tmp.extend(".new".encode_utf16());
+        {
+            let f = win::create_file(&tmp, win::GENERIC_WRITE, 0, None, win::CREATE_ALWAYS, win::FILE_ATTRIBUTE_NORMAL)?;
+            if f.seek_write(text.as_bytes(), 0)? != text.len() {
+                return Err(io::Error::other("short write to the new delete-intent journal"));
+            }
+        }
+        self.file = None; // the rename needs the old journal closed (no FILE_SHARE_DELETE)
+        let moved = win::move_file(&tmp, &self.path, true);
+        self.file = Some(open_journal(&self.path, win::OPEN_EXISTING)?);
+        moved?;
+        self.len = text.len() as u64;
         Ok(())
     }
 
@@ -105,22 +150,29 @@ impl Journal {
             Ident::Upper(id) => format!("U {id:x}"),
             Ident::Lower => "L -".to_string(),
         };
-        self.append(&format!("I {seq} {id} {}\n", encode_path(path)))?;
-        self.open.insert(seq);
+        let line = format!("I {seq} {id} {}\n", encode_path(path));
+        self.append(&line)?;
+        self.live += line.len() as u64;
+        if let Some(old) = self.open.insert(seq, line) {
+            self.live -= old.len() as u64;
+        }
         Ok(seq)
     }
 
     /// Closes an intent (the delete is done, or it was taken back).
+    /// @relation(REQ-FMT-05)
     pub fn done(&mut self, seq: u64) -> io::Result<()> {
-        if !self.open.remove(&seq) {
+        let Some(old) = self.open.remove(&seq) else {
             return Ok(());
-        }
+        };
+        self.live -= old.len() as u64;
         self.append(&format!("D {seq}\n"))?;
-        if self.open.is_empty() && self.len > COMPACT_AT {
-            win::set_eof(&self.file, 0)?;
-            self.len = 0;
-        }
-        Ok(())
+        self.compact()
+    }
+
+    /// The size of the file in bytes (for tests).
+    pub fn file_len(&self) -> u64 {
+        self.len
     }
 
     /// The number of open intents.
@@ -146,11 +198,19 @@ fn decode_path(s: &str) -> Option<W> {
     if let Some(t) = s.strip_prefix("u:") {
         return Some(t.encode_utf16().collect());
     }
-    let h = s.strip_prefix("x:")?;
-    if h.len() % 4 != 0 {
+    let h = s.strip_prefix("x:")?.as_bytes();
+    // only hex digits: a damaged line can hold any text, and a cut inside a multi-byte
+    // character must not panic
+    if h.len() % 4 != 0 || !h.iter().all(u8::is_ascii_hexdigit) {
         return None;
     }
-    (0..h.len()).step_by(4).map(|i| u16::from_str_radix(&h[i..i + 4], 16).ok()).collect()
+    h.chunks(4).map(|c| u16::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok()).collect()
+}
+
+/// A path that WinFsp can send: no NUL and no other control character (below 0x20). A damaged
+/// or hand-made journal can hold such a path; the repair must not act on it.
+fn path_is_plausible(p: &[u16]) -> bool {
+    p.first() == Some(&crate::wstr::BS) && p.iter().all(|&c| c >= 0x20)
 }
 
 /// Reads the intents that are still open from the text of a journal, in the order of their
@@ -175,7 +235,7 @@ pub fn parse_open(text: &str) -> Vec<Intent> {
                     _ => continue,
                 };
                 let Some(path) = f.next().and_then(decode_path) else { continue };
-                if path.first() != Some(&crate::wstr::BS) {
+                if !path_is_plausible(&path) {
                     continue;
                 }
                 open.insert(seq, Intent { seq, ident, path });
@@ -245,6 +305,24 @@ mod tests {
         assert_eq!(decode_path("x:12"), None);
     }
 
+    /// A damaged journal never panics the parser and never yields a path that WinFsp cannot
+    /// send: non-ASCII text or an invalid UTF-8 byte after `x:`, a NUL or another control
+    /// character in the decoded path. Only the good line survives.
+    /// @relation(REQ-CRASH-06, REQ-FMT-05)
+    #[test]
+    fn damaged_lines_are_ignored_without_panic() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice("I 1 L - x:abc\u{e4}bbb\n".as_bytes());
+        bytes.extend_from_slice("I 2 L - x:000\u{e9}000\n".as_bytes());
+        bytes.extend_from_slice(b"I 3 L - x:00\xff0041\n");
+        bytes.extend_from_slice(b"I 4 L - x:005c006800690064002e0074007800740000007a\n");
+        bytes.extend_from_slice("I 5 U 1 u:\\a\u{1}b\n".as_bytes());
+        bytes.extend_from_slice(b"I 6 L - x:005c0061\n");
+        let text = String::from_utf8_lossy(&bytes);
+        let v = parse_open(&text);
+        assert_eq!(v, vec![Intent { seq: 6, ident: Ident::Lower, path: w("\\a") }]);
+    }
+
     /// The file on disk: records go in order; with no open intent a large file is cut to 0 bytes.
     /// @relation(REQ-FMT-05)
     #[test]
@@ -271,5 +349,35 @@ mod tests {
         drop(j);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(len < COMPACT_AT, "the journal was not cut back ({len} bytes)");
+    }
+
+    /// One intent stays open over 20 000 other intents: the file is still cut back (it never
+    /// passes 2 x COMPACT_AT), and every cut-back keeps the open intent on disk. While the
+    /// journal is open, nobody can delete it from outside.
+    /// @relation(REQ-CRASH-04, REQ-FMT-05)
+    #[test]
+    fn journal_is_cut_back_while_an_intent_stays_open() {
+        let dir = std::env::temp_dir().join(format!("winunionfs-journal-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(JOURNAL_FILE);
+        let p: W = crate::cli::full_branch_path(file.to_str().unwrap()).unwrap();
+        let mut j = Journal::create(&p).unwrap();
+        let pinned = j.intent(None, Ident::Upper(0x77), &w("\\pinned.tmp")).unwrap();
+        assert!(std::fs::remove_file(&file).is_err(), "the open journal could be deleted from outside");
+        let mut max = 0;
+        for i in 0..20_000 {
+            let s = j.intent(None, Ident::Upper(1), &w("\\some\\longer\\path\\name.txt")).unwrap();
+            j.done(s).unwrap();
+            max = max.max(j.file_len());
+            if i % 997 == 0 {
+                assert_eq!(read_open(&p), vec![Intent { seq: pinned, ident: Ident::Upper(0x77), path: w("\\pinned.tmp") }]);
+            }
+        }
+        assert_eq!(read_open(&p).len(), 1);
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), j.file_len());
+        drop(j);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(max <= 2 * COMPACT_AT, "the journal grew to {max} bytes");
     }
 }

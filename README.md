@@ -137,9 +137,13 @@ pwsh -NoProfile -File tools\docs.ps1 -Serve                       # web server o
 - A security descriptor larger than 1 KB makes an open fail with "access denied". The `winfsp`
   crate cannot report a too small buffer to WinFsp, so the union refuses instead of looping.
 - Changes made directly in a branch show up through a 10 ms notification timer, not at once.
-- If the file system process is killed while a delete is in progress, that delete can be lost
-  although the caller saw success. A finished delete never comes back, and a lower file never
-  reappears where an upper file was removed.
+- If the file system process is killed, a delete that returned success stays done at the next
+  mount by WinUnionFs (M1, delete-intent journal), and a lower file never reappears where an
+  upper file was removed. Not covered (see OPEN-21 and OPEN-23 in `docs/03_open_items.sdoc`):
+  the delete of a named stream; a kill while the close of a delete-on-close handle is on its way
+  to the file system; a pending delete whose file is being copied up or renamed at the moment of
+  the kill; a journal file that cannot be made; and a next mount by the earlier C++ program,
+  which removes the journal. A power loss is not covered (OPEN-20).
 - Running unmodified on other machines: the scripts are tested on one Windows 10 machine only.
 
 ## License

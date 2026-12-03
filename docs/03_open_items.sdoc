@@ -143,8 +143,8 @@ MILESTONE: M1
 TITLE: A delete that was reported as done is never lost
 STATEMENT: >>>
 After DeleteFile, RemoveDirectory, a delete disposition set with
-SetFileInformationByHandle, or the close of the last handle of a file opened
-with FILE_DELETE_ON_CLOSE has returned success to the program, a kill of the
+SetFileInformationByHandle, or the close of a handle opened with
+FILE_DELETE_ON_CLOSE has returned success to the program, a kill of the
 WinUnionFs process shall not bring the deleted file or folder back at the
 next mount by WinUnionFs. (Split on 2026-12-03: the cases that the delete
 intents do not cover are OPEN-21.)
@@ -153,10 +153,11 @@ VERIFICATION: >>>
 Test: CW7 (the process dies in Cleanup before it deleted anything; DeleteFile
 and RemoveDirectory return success; an upper-only, a lower-only and a
 both-sides file and a lower folder), CW8 (FILE_DELETE_ON_CLOSE), CW10 (a hard
-kill by PID with a delete disposition pending), CD1, RK1 (random kills: no
-delete that returned success may come back); the unit tests
-``union::crash_tests::requested_delete_is_finished_at_the_next_mount`` and
-``delete_on_close_is_finished_at_the_next_mount``.
+kill by PID with a delete disposition pending), CW12 (a hard kill after a
+FILE_DELETE_ON_CLOSE handle was closed while a second handle stays open), CD1,
+RK1 (random kills: no delete that returned success may come back); the unit
+tests ``union::crash_tests::requested_delete_is_finished_at_the_next_mount``
+and ``delete_on_close_is_finished_at_the_next_mount``.
 <<<
 COMMENT: >>>
 Done in M1 (2026-12-03) with a delete-intent journal (REQ-CRASH-04,
@@ -164,12 +165,20 @@ REQ-CRASH-06, REQ-FMT-05). WinFsp runs a delete only in Cleanup, and when the
 process dies it completes the pending Cleanup without the file system, so the
 program is told the delete worked although nothing was done. This cannot be
 changed in the file system; so the delete is now recorded earlier: SetDelete
-(and an open with FILE_DELETE_ON_CLOSE) writes an intent before it returns,
-and the next mount finishes every intent that is still open, when the entry
-is unchanged. SetDelete without the delete flag, and the last close without a
-delete, close the intent again, so a file that stays open after a request that
-was taken back is kept (CW10). The name still disappears only in Cleanup, as
-before, so R1 and R2 (POSIX delete) still pass.
+(and the Cleanup of a FILE_DELETE_ON_CLOSE handle) writes an intent before it
+returns, and the next mount finishes every intent that is still open, when
+the entry is unchanged. SetDelete without the delete flag, and the last close
+without a delete, close the intent again, so a file that stays open after a
+request that was taken back is kept (CW10). The name still disappears only in
+Cleanup, as before, so R1 and R2 (POSIX delete) still pass.
+
+Changed after the M1 checks (2026-12-03): the intent of a FILE_DELETE_ON_CLOSE
+handle was written in the Open callback and closed by its Close. A checker
+showed that a kill after an open that WinFsp refused deleted the file at the
+next mount, and another that a delete pending behind a second handle was lost
+(CW12 and CW13 failed with the earlier build). Now the intent is written in
+the Cleanup of that handle, and WinFsp sends the Cleanup of every handle
+(PostCleanupWhenModifiedOnly off; cost in the change log).
 
 Evidence on 2026-12-03 in this repository: CW7, CW8, CW10 and CD1 passed; RK1
 passed with 250 kills (seed and counts in the change log) and lost no delete
@@ -178,9 +187,11 @@ from main lost 2 such deletes in 60 kills. Before M1, CD1 accepted the deleted
 file coming back; its phase 1 shows that DeleteFile returns success in this
 case.
 
-Not covered (OPEN-21): a FILE_DELETE_ON_CLOSE handle that is closed while
-other handles of the file stay open, the delete of a named stream, and the
-next mount made by the C++ program.
+Not covered (OPEN-21, OPEN-23): the delete of a named stream, a kill while
+the close of a FILE_DELETE_ON_CLOSE handle is on its way to the file system,
+a pending delete whose entry is moved (copy-up, rename) at the moment of the
+kill, a journal file that cannot be made, and the next mount made by the C++
+program.
 
 The gap before M1, for the record: in 6 of 40 kills of the lab's
 kill-during-delete probe a delete was lost although DeleteFile had already
@@ -199,8 +210,11 @@ STATEMENT: >>>
 When the watch of a branch ends with an error, the watcher thread of that
 branch shall write a log line, drop all cached data, and start the watch again
 after a short wait that grows with each failure in a row. This holds when
-ReadDirectoryChangesW fails with an error other than a buffer overflow, and
-when the branch folder cannot be opened for the watch. When the watch runs
+ReadDirectoryChangesW fails with an error other than a buffer overflow, when
+the branch folder cannot be opened for the watch, and when the branch path no
+longer names the watched folder (it was renamed away and maybe replaced, or
+its drive went away), which the watcher checks at least every 2 s. When the
+watch runs
 again, the watcher shall write a log line and drop all cached data again. The
 stop of the program shall not wait for the end of such a wait.
 <<<
@@ -208,6 +222,7 @@ VERIFICATION: >>>
 Test: unit tests watch_restarts_after_a_read_error,
 watch_retries_when_it_cannot_start,
 watch_follows_a_branch_folder_that_is_deleted_and_created_again,
+watch_follows_a_branch_folder_that_is_renamed_and_replaced,
 stop_is_quick_while_the_watch_waits_to_retry, retry_wait_grows_and_has_a_limit,
 a_healthy_run_resets_the_wait, fault_specs, faults_count_each_branch_on_its_own,
 watcher_faults. System checks WF1 (fault ``watch.read``: a failed request, the
@@ -224,9 +239,26 @@ each time, at most 5 s; after a watch ran for 10 s or more, the count starts
 again. The log lines start with ``watch: branch N (path):``. A failure line
 ends with ``cached data dropped; next try in N ms``, a new start says ``the
 watch runs again after N failure(s) in a row``. The faults come from the test
-option ``--test-fault NAME[#N[+]]`` (fault.rs). WF1 fails when the two cache
-drops are taken out (checked on 2026-12-03: the change made in upper while the
-watch failed was still not visible after 5 s).
+option ``--test-fault NAME[#N[+]]`` (fault.rs). WF1 fails when both cache
+drops are taken out together (checked on 2026-12-03: the change made in upper
+while the watch failed was still not visible after 5 s). A checker found that
+WF1 to WF6 still pass when only the drop at the new start is taken out; two
+unit tests catch that one.
+
+A branch folder that is renamed away (and maybe replaced by a new folder) gave
+no error to the watch: the handle follows the renamed folder, so the watcher
+reported the changes of the old folder and none of the new one, and wrote no
+log line (found by a checker on 2026-12-03). Now the watcher compares the file
+ID of its handle with the folder at the branch path at least every 2 s
+(``WATCH_CHECK_MS``) and on a mismatch ends the watch like an error (log line
+``the branch folder was renamed or replaced, or its drive went away``). The
+same check covers a subst drive that is removed. Tried once by hand on
+2026-12-03 (not an automated test): a lower branch on a subst drive, the subst
+removed for 8 s and made again. The watcher logged the line above within about
+2 s, then "cannot start the watch" (error 2) with waits of 100 to
+3200 ms, then "the watch runs again after 6 failure(s) in a row"; the process
+used 0.0 s CPU while the drive was gone, and a file made in the branch after
+the subst came back showed in the union after 0.38 s.
 
 Limits:
 
@@ -239,8 +271,11 @@ Limits:
   the first ReadDirectoryChangesW request of a new watch can be missed. The
   lookup cache then lives at most ``--dir-info-timeout`` ms.
 - A drive that goes away takes the same path as a folder that cannot be
-  opened, but it was not tested with a real drive. While a branch is gone, its
-  watcher writes one log line every 5 s.
+  opened; this was tried with a subst drive only (see above), not with a
+  removable or network drive. While a branch is gone, its
+  watcher writes one log line every 5 s, so a branch folder that comes back is
+  watched again within at most about 5 s (the direct changes show earlier
+  through the cache timeouts).
 - The real errors seen in the tests: error 5 (ERROR_ACCESS_DENIED) when the
   watched branch folder is deleted. The other errors come from the fault
   option (error 64 for a failed request, error 21 for a failed start).
@@ -303,15 +338,18 @@ change the crash order of OPEN-01 to OPEN-04 safely. This item runs alongside
 the other milestones; it is placed in M1 because the crash fixes need it first.
 <<<
 COMMENT: >>>
-State on 2026-12-03 after the first part of M1: 47 unit tests (``cargo
-test``), all passing. New: ``src\union\crash_tests.rs`` (14: create, rename,
-copy-up and delete run on real branches in a temporary folder and are stopped
-at each crash point, then a new ``Union`` loads the branches and the view is
-compared; the delete intents and the mount-time repair, including states
-built by hand on disk), ``src\journal.rs`` (3: the journal format),
-``src\cli.rs`` (1 more: the crash-point option). The older ones: 9 in
-``src\union\tests.rs``, 7 in ``src\wstr\tests.rs``, 8 in ``src\cli.rs``, 1 in
-``src\app.rs``.
+State on 2026-12-03 after M1 and the fixes after its checks: 61 unit tests
+(``cargo test``), all passing. New in M1: ``src\union\crash_tests.rs`` (19:
+create, rename, copy-up and delete run on real branches in a temporary folder
+and are stopped at each crash point, then a new ``Union`` loads the branches
+and the view is compared; the delete intents and the mount-time repair,
+including states built by hand on disk), ``src\journal.rs`` (5: the journal
+format, damaged lines, the cut-back), ``src\cli.rs`` (2 more: the crash-point
+and the fault options), ``src\watch\tests.rs`` (8: real watcher threads on
+temporary branches, the waits), ``src\fault.rs`` (2: the fault option). The
+older ones: 9 in ``src\union\tests.rs``, 7 in ``src\wstr\tests.rs``, 8 in
+``src\cli.rs``, 1 in ``src\app.rs``. (The text said 47 after the first part of M1; a checker
+counted 57 after the second part.)
 
 The results are now linked to the requirements: ``tools\test.ps1`` writes
 ``docs\test-reports\unit.nextest.junit.xml`` from the output of ``cargo
@@ -328,39 +366,184 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: OPEN-21
-STATUS: Backlog
+STATUS: In progress
 MILESTONE: M1
 TITLE: Deletes that the delete intents do not cover
 STATEMENT: >>>
 A delete that has returned success shall also survive a kill in these cases:
 (1) a handle opened with FILE_DELETE_ON_CLOSE is closed while other handles
 of the file stay open, so WinFsp deletes the file only at the last close;
-(2) the delete of a named stream (``file.txt:name``). And a kill between the
-open of a FILE_DELETE_ON_CLOSE handle and WinFsp's refusal of that open (for
-example a sharing violation) shall not delete the file at the next mount.
+(2) the delete of a named stream (``file.txt:name``); (4) the kill comes
+while the close of a FILE_DELETE_ON_CLOSE handle is on its way from the
+driver to the Cleanup callback. And (3) a kill between the open of a
+FILE_DELETE_ON_CLOSE handle and WinFsp's refusal of that open (for example a
+sharing violation) shall not delete the file at the next mount.
 <<<
 VERIFICATION: >>>
-Test: crash tests for the three cases (crash points in the close path and in
-the stream delete, and an open that WinFsp refuses after the Open callback).
+Test: CW12 (case 1, hard kill), CW13 (case 3, crash point in the Close of the
+refused open); for (2) and (4) crash tests still to write (a crash point in
+the stream delete; a kill of the process while the driver holds the Cleanup
+request, for example with a test option that delays the Cleanup callback).
 <<<
 COMMENT: >>>
-Split from OPEN-04 on 2026-12-03. (1): WinFsp sets the delete flag of its file
-node in the Cleanup of the FILE_DELETE_ON_CLOSE handle, but with
-PostCleanupWhenModifiedOnly (set in app.rs for speed) that Cleanup is not
-sent to the file system when it deletes nothing, so WinUnionFs does not learn
-that the delete is now pending. The intent is closed with that handle. A fix
-could keep the intent until the last close, but then case (3) would get
-worse. (2): stream deletes get no intent (``sync_intent`` skips stream
-nodes); the repair would need to copy the main file up. (3): the intent of a
-FILE_DELETE_ON_CLOSE open is written in the Open callback; WinFsp checks the
-share access only after that callback and then sends a Close. If the process
-dies in between, the next mount deletes a file whose delete failed. The window
-is a few microseconds. None of the three has been reproduced; found by
-reading WinFsp's driver code (``FspFileNodeCleanup``, ``FspFsvolCreate``).
+Split from OPEN-04 on 2026-12-03. Cases (1) and (3) were reproduced by the M1
+checkers on 2026-12-03 (case 3 with a crash point added in a copy; case 1
+with a hard kill) and fixed the same day: the open writes no intent any more,
+and the Cleanup of the FILE_DELETE_ON_CLOSE handle writes it, kept like a
+SetDelete(true); WinFsp now sends the Cleanup of every handle
+(PostCleanupWhenModifiedOnly off in app.rs, which costs one more round trip
+per closed handle). CW12 and CW13 failed with the earlier build and pass now.
+
+Still open: (2) stream deletes get no intent (``sync_intent`` skips stream
+nodes); the repair would need to copy the main file up. (4) is new with the
+fix of (3): between the program's CloseHandle and the first line of the
+Cleanup callback no intent exists yet; a kill there loses the delete although
+CloseHandle returns success. The window is the time the driver needs to hand
+the request to the file system. Writing an intent earlier (in the Open) is
+what made case (3) possible, and a wrong delete is worse than a lost one.
 <<<
 RELATIONS:
 - TYPE: Parent
   VALUE: REQ-CRASH-04
+
+[REQUIREMENT]
+UID: OPEN-23
+STATUS: Backlog
+MILESTONE: M1
+TITLE: A pending delete survives a kill while its entry is moved
+STATEMENT: >>>
+When a delete is pending on an entry (SetDelete, or a closed
+FILE_DELETE_ON_CLOSE handle while others stay open) and the entry is copied
+up (a write, a size or attribute change, or a named stream of a lower file)
+or renamed, a kill at any moment of that copy-up or rename shall not lose the
+pending delete.
+<<<
+VERIFICATION: >>>
+Test: crash points between the move of a copy-up or a rename and the new
+journal record of the intent (``relog_intent``), and a stream copy-up of a
+file with a pending delete; after the kill the next mount must finish the
+delete. Both as unit tests in ``union::crash_tests`` and as a crash-window
+check.
+<<<
+COMMENT: >>>
+Found by code reading in the M1 checks (2026-12-03), not reproduced.
+``ensure_upper_locked`` moves the upper copy into place and only then
+rewrites the intent from "lower only" to the new file ID; ``rename`` moves
+first and rewrites the intents of the moved nodes later. A kill in between
+leaves an intent that the repair answers with Changed or Gone, so the delete
+is lost (never a wrong delete: the identity check refuses). A stream copy-up
+copies the main file up but does not rewrite the intent of the main file's
+node at all, so the repair answers Changed. A fix: write the new record before
+the move, and let the repair accept either identity.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-CRASH-04
+
+[REQUIREMENT]
+UID: OPEN-24
+STATUS: Backlog
+MILESTONE: M1
+TITLE: The random-kill test reaches more kinds of change
+STATEMENT: >>>
+The random-kill suite (RK1) shall also run several worker threads, opens
+with FILE_DELETE_ON_CLOSE, a second handle without FILE_SHARE_DELETE,
+SetDelete(false), deletes of folders that hold markers, truncates and
+attribute or time changes of lower-only files, and kills during the
+mount-time repair; it shall compare attributes as well as names and content,
+and report how many kills ended a request in flight.
+<<<
+VERIFICATION: >>>
+Test: RK1 with the new operations; a teeth check against the exe built from
+main and against builds with one M1 fix taken out (it must find each of them
+within the default kill count of the gate, or the gate gets a fixed-seed run
+that does).
+<<<
+COMMENT: >>>
+From the M1 checks (2026-12-03). On the main build RK1 found 2 violations in
+60 kills (both lost deletes); only 32 percent of the kills ended a request
+in the file system. With the 20 kills of ``tools\check.ps1`` it did not catch
+a build without the SetDelete journal write (250 kills did; CD1, CW7 and CW10
+caught it). The gate's 20-kill run is a smoke test.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-CRASH-04
+
+[REQUIREMENT]
+UID: OPEN-25
+STATUS: Backlog
+MILESTONE: M3
+TITLE: Journal writes outside the global node lock
+STATEMENT: >>>
+A rename, and the replacement of a node in ``insert_new_node``, shall not
+write to the delete-intent journal while they hold the lock of the node
+table, and a journal file that cannot be made shall be
+tried again at most every few seconds and logged once, not at each delete.
+<<<
+VERIFICATION: >>>
+Inspection of ``union.rs`` (rename, ``insert_new_node``,
+``Union::journal``) and a unit test that
+makes the journal folder impossible to create and counts the log lines.
+<<<
+COMMENT: >>>
+From the M1 code review (2026-12-03), not measured. A rename re-keys the
+nodes below it and rewrites their intents while it holds the node table
+lock, which blocks every open and close of the volume for that time. The fix
+of R4 (a replaced node closes its intent) added one more such write: in
+``insert_new_node`` ``sync_intent`` runs while the node table lock is held
+(found by the confirmation of the M1 fixes).
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-CRASH-04
+
+[REQUIREMENT]
+UID: OPEN-26
+STATUS: Backlog
+MILESTONE: M4
+TITLE: Delete intents on upper branches without stable file IDs
+STATEMENT: >>>
+On an upper branch whose file system has no stable unique 64-bit file IDs
+(FAT, exFAT, ReFS, some network shares), a delete intent shall not delete a
+different entry at the next mount, and a file ID of 0 shall count as unknown.
+<<<
+VERIFICATION: >>>
+Test: the crash tests on an upper branch on FAT and on ReFS (needs a test
+volume); a unit test for the ID 0 case.
+<<<
+COMMENT: >>>
+From the M1 code review (2026-12-03), code reading only: ``ident_of`` takes
+ID 0 as a real ID, and FAT reuses IDs from directory slots. Possible fixes:
+the 128-bit ID (FileIdInfo), or also comparing size and write time.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-CRASH-06
+
+[REQUIREMENT]
+UID: OPEN-27
+STATUS: Backlog
+MILESTONE: M4
+TITLE: No new entries in a folder with a pending delete
+STATEMENT: >>>
+While a delete is pending on a folder (SetDelete(true) was accepted because
+the folder was empty), a create in that folder shall fail with
+STATUS_DELETE_PENDING, as on NTFS, so the delete that the program was
+promised is not skipped later.
+<<<
+VERIFICATION: >>>
+Test: SetDelete(true) on an empty folder, then a create below it must fail;
+the close then deletes the folder.
+<<<
+COMMENT: >>>
+From the M1 code review (2026-12-03), reproduced there (experiment E4): the
+create succeeds and the Cleanup then logs "delete skipped, directory not
+empty". Older than M1. After a kill the repair correctly keeps the folder.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-DEL-02
 
 [[/SECTION]]
 
@@ -507,6 +690,35 @@ Test: one run of the benchmark command from a clean checkout.
 <<<
 COMMENT: >>>
 Gap: the benchmark harness lives only in the lab.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-PERF-01
+
+[REQUIREMENT]
+UID: OPEN-28
+STATUS: Backlog
+MILESTONE: M3
+TITLE: Delete-on-close intents without a Cleanup for every handle
+STATEMENT: >>>
+The delete intent of a handle opened with FILE_DELETE_ON_CLOSE (REQ-CRASH-04)
+shall be recorded without making WinFsp send the Cleanup of every handle, so
+that a loop of stat calls is at most 3 percent slower than on the exe built
+from main, and CW12 and CW13 still pass.
+<<<
+VERIFICATION: >>>
+Test: CW12 and CW13, and a paired benchmark (main against the new build, at
+least 5 alternating rounds, median of the paired ratios) of 5000 stat calls.
+<<<
+COMMENT: >>>
+From the second M1 fix round (2026-12-03). To keep a delete-on-close pending
+behind a second handle (CW12), PostCleanupWhenModifiedOnly was turned off.
+Measured: stat calls 10 to 14 percent slower than on main. With the flag on,
+WinFsp sends the Cleanup only for the last handle or a modified file, and the
+Open callback cannot write the intent, because WinFsp may still refuse the
+open (CW13). Ideas: a change in WinFsp (a Cleanup posted for a handle with
+delete-on-close), or a volume flag of a newer WinFsp version. The decision to
+accept the cost for M1 is in REQ-CRASH-04.
 <<<
 RELATIONS:
 - TYPE: Parent

@@ -25,8 +25,8 @@ consistency" of `docs/02_requirements.sdoc`.
   move, and the markers below are dropped after it.
 - OPEN-04: a delete that DeleteFile reported as done could be lost when the process died before
   its Cleanup ran (WinFsp completes that Cleanup without the file system). Each delete request is
-  now recorded in a journal before the SetDelete or Open callback returns, and the next mount
-  finishes every open request whose entry did not change.
+  now recorded in a journal before the SetDelete callback (or the Cleanup of a delete-on-close
+  handle) returns, and the next mount finishes every open request whose entry did not change.
 - Two windows that no open item named: a rename of a file that is in upper and lower (the old
   lower text showed under the old name), and a case-only rename of a merged folder (deleted
   children came back). Both are closed by the same step order.
@@ -37,12 +37,12 @@ consistency" of `docs/02_requirements.sdoc`.
   lies in the copy-up temp folder, which both the C++ and the Rust program remove when they
   mount, so the on-disk format of markers did not change and the C++ program is not disturbed
   (format cross-check FX3).
-- The test option `--test-crash-at NAME[#N]` with 12 named crash points (`crash.rs`).
+- The test option `--test-crash-at NAME[#N]` with 13 named crash points (`crash.rs`).
   `--test-crash-in-delete` still works and means `delete.after-whiteout`.
 - Tests: 22 new unit tests (crash points of create, rename, copy-up and delete on real branches;
-  the journal; the mount-time repair), the crash-window suite `crashwin` (CW1-CW11), the
-  random-kill suite `kill` (RK1, `-Kills N`), the format cross-check `crosscheck` (FX1-FX3, needs
-  the C++ program, `-CppExe`).
+  the journal; the mount-time repair), the crash-window suite `crashwin` (CW1-CW13), the
+  random-kill suite `kill` (RK1, `-Kills N`; the gate's 20 kills are a smoke test), the format
+  cross-check `crosscheck` (FX1-FX3, needs the C++ program, `-CppExe`).
 - `tools/test.ps1` writes the unit test results to `docs/test-reports/unit.nextest.junit.xml`
   (cargo-nextest layout), and `tools/progress.py` counts a Rust unit test as a linked test, so
   unit tests can prove requirements now (OPEN-17).
@@ -85,6 +85,74 @@ kills (seed 4242, 13620 changes, 3365 deletes that returned success) found no vi
 125 s. The same test against the exe built from main lost 2 deletes that had returned success
 in 60 kills (seed 1).
 
+### Milestone M1, fixes after the independent checks (2026-12-03)
+
+#### Fixed
+
+- A delete-on-close open that WinFsp refused (for example a sharing violation, because another
+  program held the file without FILE_SHARE_DELETE) could delete the file at the next mount, when
+  the process was killed before the Close of that refused open. The open wrote the delete intent;
+  WinFsp checks the share access only after the Open callback. Now the open writes nothing, and
+  the intent is written in the Cleanup of the delete-on-close handle (CW13; failed with the
+  earlier build: the file was deleted).
+- A delete-on-close handle that was closed while another handle of the file stayed open closed
+  its intent, although WinFsp had the delete pending; a kill then brought the file back. The
+  intent is now kept like a SetDelete(true) (CW12; failed with the earlier build). For this,
+  WinFsp now sends the Cleanup of every handle (PostCleanupWhenModifiedOnly off).
+- A damaged journal line (non-ASCII text after `x:`) made every mount panic with exit code 101.
+  Damaged lines, and paths with a NUL or another control character, are now ignored.
+- The journal was never cut back while one intent stayed open (3.9 MB after 100 000 deletes
+  with one delete-on-close temp file open). It is now cut back to the open records, written to a
+  new file that replaces the journal in one rename, so the file on disk always holds every open
+  intent. A unit test keeps one intent open over 20 000 others; the file stays below 128 KB.
+- The journal was opened with delete sharing, so the copy-up temp folder could be removed from
+  outside while mounted; later intents then went to a deleted file, and a kill lost the delete.
+  The journal is now open without delete sharing.
+- A node that Create replaced kept its open intent for the rest of the mount.
+- A branch folder that was renamed away (and maybe replaced) stayed watched under its old
+  identity, with no log line. The watcher now checks every 2 s that the branch path still names
+  the watched folder and otherwise starts again (log line).
+- `tools/progress.py` did not notice a linked Rust unit test whose result was missing from the
+  report. A Rust function with `#[test]` now counts as a linked test with or without a result
+  (self-test `tools/strictdoc/test_progress_model.py`, run by `tools/check.ps1`).
+- R6 passed with 1 to 6 renames and could fail with 0. It now renames until 20 renames went
+  through (limit 20 s); 10 runs in a row passed with 20 renames each in 0.6 to 0.7 s.
+
+#### Speed
+
+The Cleanup of every handle costs one more round trip per closed handle. Measured on
+2026-12-03 on drive T: (6 alternating runs, median of the paired ratios), this build with and
+without PostCleanupWhenModifiedOnly: 9000 stat calls 0.719 s -> 0.883 s (+22 %), reading 3000
+small files 2.266 s -> 2.353 s (+4 %), 500 creates and deletes 0.649 s -> 0.649 s (0 %). This is
+the price of not losing a delete-on-close that is pending behind a second handle; the other way
+to learn of that Cleanup does not exist in WinFsp.
+
+Against the exe built from main, this build was measured twice more on 2026-12-03 (paired
+alternating rounds, median of the paired ratios; upper and one lower branch on the same disk):
+
+| Operation (through the union) | 7 rounds | 5 rounds |
+|---|---|---|
+| create 2000 small files | +0 % | +0 % |
+| delete 2000 upper files | +5 % | +2 % |
+| delete 2000 lower files | +2 % | +2 % |
+| rename 500 upper files | +6 % | -1 % |
+| rename 500 lower files of 100 bytes | +13 % | +11 % |
+| rename 100 lower files of 256 KB | +13 % | +9 % |
+| list a folder with 5000 files | +1 % | +0 % |
+| stat 5000 files | +14 % | +10 % |
+
+Stat calls (10 to 14 %) and renames of lower-only files (11 to 13 %) are above the 10 % aim for
+M1. Both costs are accepted for M1 (decisions in REQ-CRASH-03 and REQ-CRASH-04); a cheaper way
+for the Cleanup is OPEN-28.
+
+#### Not fixed, filed
+
+OPEN-21 (in progress: stream deletes, and a kill while the close of a delete-on-close handle is
+on its way to the file system), OPEN-23 (a pending delete whose entry is moved at the moment of
+the kill), OPEN-24 (a stronger random-kill test), OPEN-25 (journal writes under the node table
+lock), OPEN-26 (file IDs on non-NTFS upper branches), OPEN-27 (creates in a folder with a
+pending delete), OPEN-28 (a delete-on-close intent without a Cleanup for every handle).
+
 ### Milestone M1, second part: the branch watchers survive errors and panics (OPEN-05, OPEN-10)
 
 #### Fixed
@@ -96,7 +164,7 @@ in 60 kills (seed 1).
   as long each time, at most 5 s) and starts the watch again. When the watch runs again it
   writes a log line and drops the cached data once more, so the changes made in the meantime
   show. A stop during a wait ends the wait at once. A branch folder that is deleted and created
-  again from outside is watched again as soon as it exists.
+  again from outside is watched again within at most about 5 s after it exists again.
 - OPEN-10: a panic in a watcher thread ended that thread without a line in the log file. Now the
   panic is caught and handled like a watch error.
 

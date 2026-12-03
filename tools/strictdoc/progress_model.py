@@ -131,6 +131,39 @@ def _classify(paths: Iterable[str], item: Item) -> None:
             item.source_links.append(posix)
 
 
+_REPO_ROOT = __import__("pathlib").Path(__file__).resolve().parents[2]
+_FN_LINE = re.compile(r"^\s*(pub(\([^)]*\))?\s+)?(async\s+)?(unsafe\s+)?fn\s")
+
+
+def is_rust_test_function(lines: List[str], begin: int, end: int) -> bool:
+    """True when the function in lines[begin..end] (1-based, as StrictDoc gives the range of a
+    marked function) carries a #[test] attribute. The range can start at the doc comment, so
+    the attributes are read from the `fn` line upwards, over attributes and comments only."""
+    fn_line = next((i for i in range(begin - 1, min(end, len(lines))) if _FN_LINE.match(lines[i])), None)
+    if fn_line is None:
+        return False
+    i = fn_line - 1
+    while i >= 0:
+        s = lines[i].strip()
+        if s in ("#[test]", "#[::core::prelude::v1::test]"):
+            return True
+        if not (s.startswith("#[") or s.startswith("//")):
+            return False
+        i -= 1
+    return False
+
+
+def _is_rust_unit_test(key: Tuple[str, int, int]) -> bool:
+    path, begin, end = key
+    if not path.endswith(".rs"):
+        return False
+    try:
+        lines = (_REPO_ROOT / path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    return is_rust_test_function(lines, begin, end)
+
+
 def _marker_ranges(file_index, node) -> List[Tuple[str, int, int]]:  # noqa: ANN001
     """(path, first line, last line) of every function or range marker."""
     result = []
@@ -208,9 +241,12 @@ def collect(traceability_index) -> Project:  # noqa: ANN001
             _classify(paths, item)
             ranges = _marker_ranges(file_index, node)
             # A Rust unit test lives next to the code in crates/, so its path does not say that
-            # it is a test. A marked function that a JUnit result points to (the unit test report
-            # in the cargo-nextest layout) is a test function, wherever it is.
-            unit_tests = [k for k in ranges if not k[0].startswith(TEST_PREFIXES) and k in results_by_range]
+            # it is a test. A marked function with a #[test] attribute is a test function, also
+            # when no JUnit result points to it (then it is a linked test without a result); a
+            # marked function that a JUnit result points to is one too, wherever it is.
+            unit_tests = [
+                k for k in ranges if not k[0].startswith(TEST_PREFIXES) and (k in results_by_range or _is_rust_unit_test(k))
+            ]
             for key in unit_tests:
                 item.test_links.append(f"{key[0]}:{key[1]}")
             if item.test_links:

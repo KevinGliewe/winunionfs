@@ -9,9 +9,11 @@
 //! when the option was given.
 //!
 //! The process ends through `std::process::exit`. That ends all other threads at once, like a
-//! kill. The WinFsp DLL does no clean-up of the volume when the process exits (its
-//! DLL_PROCESS_DETACH code only frees thread-local storage), so the driver sees the same as after
-//! TerminateProcess.
+//! kill, but unlike TerminateProcess it then runs the DLL detach code of the process (WinFsp's
+//! DllMain calls its finalize functions there) and Rust flushes stdout. Whether that detach code
+//! touches the mounted volume was not checked in the WinFsp source; the crash-window checks that
+//! use a real kill (CW10 and CW12, TerminateProcess by PID) and the random-kill suite cover the
+//! difference.
 //!
 //! Unit tests use a second way: a test thread can name a point with [`stop_here_in_this_thread`].
 //! The point then unwinds the thread with a [`Stopped`] payload, and the test looks at the
@@ -29,6 +31,9 @@ pub const POINTS: &[&str] = &[
     "cleanup.before-delete",
     // SetDelete: the delete intent is recorded, the callback has not returned yet
     "setdelete.after-intent",
+    // Close of a handle that was opened with FILE_DELETE_ON_CLOSE (also one whose open WinFsp
+    // refused after the Open callback, for example with a sharing violation)
+    "close.doc-handle",
     // create (fs.rs): the new upper entry exists, the markers of the name are not changed yet
     "create.after-entry",
     // a new entry on a deleted name (Union::clear_whiteout_for_new_entry)

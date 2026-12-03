@@ -127,30 +127,17 @@ pub struct NodeState {
     pub deleted: bool,
     /// The file ID of the upper entry when it is known (from the lookup handle); 0 = unknown.
     pub file_id: u64,
-    /// SetDelete(true) was called and not taken back (the delete disposition of WinFsp's file
-    /// node, which is per file, not per handle).
+    /// SetDelete(true) was called, or a FILE_DELETE_ON_CLOSE handle had its Cleanup, and no
+    /// SetDelete(false) took it back (the delete-pending flag of WinFsp's file node, which is
+    /// per file, not per handle).
     pub del_disp: bool,
-    /// The number of open handles of this node that were opened with FILE_DELETE_ON_CLOSE.
-    pub del_doc: u32,
     /// The number of the open delete intent in the journal; 0 = none.
     pub intent: u64,
 }
 impl NodeState {
     /// A node state with the given identity and no delete request.
     pub fn new(key: W, branch: usize, real: W, file: Option<File>, writable: bool) -> NodeState {
-        NodeState {
-            ukey: upper(&key),
-            key,
-            branch,
-            real,
-            file,
-            writable,
-            deleted: false,
-            file_id: 0,
-            del_disp: false,
-            del_doc: 0,
-            intent: 0,
-        }
+        NodeState { ukey: upper(&key), key, branch, real, file, writable, deleted: false, file_id: 0, del_disp: false, intent: 0 }
     }
 }
 
@@ -478,12 +465,12 @@ impl Union {
         win::file_index(&s.real).map(Ident::Upper)
     }
 
-    /// Brings the journal in line with the delete requests of a node: an intent is open while
-    /// the node is not deleted and has a delete disposition or a delete-on-close handle. The
-    /// caller holds the node's write lock. The record is on disk when this returns.
+    /// Brings the journal in line with the delete request of a node: an intent is open while
+    /// the node is not deleted and has a pending delete. The caller holds the node's write lock.
+    /// The record is on disk when this returns.
     /// @relation(REQ-CRASH-04)
     fn sync_intent(&self, s: &mut NodeState, is_stream: bool) {
-        let want = !s.deleted && !is_stream && (s.del_disp || s.del_doc > 0);
+        let want = !s.deleted && !is_stream && s.del_disp;
         if want && s.intent == 0 {
             if !self.journal_allowed.load(Ordering::Acquire) {
                 return;
@@ -523,9 +510,10 @@ impl Union {
         }
     }
 
-    /// SetDelete: `on` = the program asks for the delete (SetFileInformation with the delete
-    /// disposition, as DeleteFile and RemoveDirectory do), `!on` = it takes the request back.
-    /// Like WinFsp's file node, the disposition belongs to the node, not to the handle.
+    /// `on` = the program asks for the delete (SetDelete(true): SetFileInformation with the
+    /// delete disposition, as DeleteFile and RemoveDirectory do; or the Cleanup of a handle
+    /// opened with FILE_DELETE_ON_CLOSE), `!on` = it takes the request back (SetDelete(false)).
+    /// Like WinFsp's file node, the pending delete belongs to the node, not to the handle.
     /// @relation(REQ-CRASH-04)
     pub fn request_delete(&self, n: &Node, on: bool) {
         if !self.has_rw {
@@ -533,21 +521,6 @@ impl Union {
         }
         let mut s = n.st.write();
         s.del_disp = on;
-        self.sync_intent(&mut s, !n.stream.is_empty());
-    }
-
-    /// A handle with FILE_DELETE_ON_CLOSE was opened (`add`) or closed (`!add`) on this node.
-    /// @relation(REQ-CRASH-04)
-    pub fn delete_on_close(&self, n: &Node, add: bool) {
-        if !self.has_rw {
-            return;
-        }
-        let mut s = n.st.write();
-        if add {
-            s.del_doc += 1;
-        } else {
-            s.del_doc = s.del_doc.saturating_sub(1);
-        }
         self.sync_intent(&mut s, !n.stream.is_empty());
     }
 
@@ -1039,7 +1012,11 @@ impl Union {
         let ukey = node.st.read().ukey.clone();
         let mut nodes = self.nodes.lock();
         if let Some(old) = nodes.get(&ukey) {
-            old.node.st.write().deleted = true;
+            // the old node is retired: its entry is gone, so its delete intent is closed (a
+            // later Close finds another node under the key and would not close it)
+            let mut s = old.node.st.write();
+            s.deleted = true;
+            self.sync_intent(&mut s, !old.node.stream.is_empty());
         }
         nodes.insert(ukey, NodeEntry { node: node.clone(), refs: 1 });
     }
@@ -1066,7 +1043,6 @@ impl Union {
             let mut s = n.st.write();
             if s.intent != 0 {
                 s.del_disp = false;
-                s.del_doc = 0;
                 self.sync_intent(&mut s, false);
             }
         }

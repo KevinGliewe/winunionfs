@@ -189,3 +189,28 @@ fn watch_follows_a_branch_folder_that_is_deleted_and_created_again() {
     wait_until("lo restarted", || lab.restarts(1) >= 1);
     lab.change_is_reported("lo");
 }
+
+/// The branch folder is renamed away and a new folder is made at its path. The watch handle
+/// follows the renamed folder and gets no error, so the watcher must notice by itself that the
+/// path names another folder: it ends the watch (a failure and a log line), drops the cache,
+/// starts again on the new folder and reports its changes, not those of the old folder.
+/// @relation(OPEN-05)
+#[test]
+fn watch_follows_a_branch_folder_that_is_renamed_and_replaced() {
+    let mut lab = Lab::new(&[]);
+    lab.change_is_reported("lo");
+    let lo = lab.root.join("lo");
+    let old = lab.root.join("lo.old");
+    let end = Instant::now() + Duration::from_secs(10);
+    while std::fs::rename(&lo, &old).is_err() {
+        assert!(Instant::now() < end, "cannot rename the branch folder");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::create_dir(&lo).unwrap();
+    // the check runs every WATCH_CHECK_MS (2 s), the first retry 100 ms later
+    wait_until("lo restarted on the new folder", || lab.failures(1) >= 1 && lab.restarts(1) >= 1);
+    lab.change_is_reported("lo");
+    std::fs::write(old.join("in-old.txt"), b"x").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!lab.q.lock().iter().any(|e| e.name == wstr::w("\\IN-OLD.TXT")), "a change of the old folder was reported");
+}

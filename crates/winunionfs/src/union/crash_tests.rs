@@ -460,14 +460,13 @@ fn requested_delete_is_finished_at_the_next_mount() {
     assert_eq!(u.open_intents(), 0);
 }
 
-/// A request that was taken back (SetDelete false), a delete-on-close handle that was closed
-/// before its Cleanup deleted, and a last Close without a delete all close the intent: the
-/// entry stays after a kill.
+/// A request that was taken back (SetDelete false) and a last Close without a delete close the
+/// intent: the entry stays after a kill.
 /// @relation(OPEN-04, REQ-CRASH-04)
 #[test]
 fn withdrawn_delete_requests_are_not_finished() {
     let lab = Lab::new();
-    for f in ["undo.txt", "doc.txt", "closed.txt"] {
+    for f in ["undo.txt", "closed.txt"] {
         lab.put("up", f, "STAY");
     }
     {
@@ -475,20 +474,20 @@ fn withdrawn_delete_requests_are_not_finished() {
         let n = node(&u, "\\undo.txt", false);
         u.request_delete(&n, true);
         u.request_delete(&n, false);
-        let n = node(&u, "\\doc.txt", false);
-        u.delete_on_close(&n, true);
-        u.delete_on_close(&n, false);
         let n = node(&u, "\\closed.txt", false);
         u.request_delete(&n, true);
         u.release_node(&n); // the last Close came, but no Cleanup with the delete flag
         assert_eq!(u.open_intents(), 0);
     }
     let v = view(&lab.mount(), &[]);
-    assert_eq!(v.len(), 3, "{v:?}");
+    assert_eq!(v.len(), 2, "{v:?}");
 }
 
-/// An open with FILE_DELETE_ON_CLOSE records the intent at once.
-/// @relation(OPEN-04, REQ-CRASH-04, REQ-CRASH-06)
+/// The Cleanup of a FILE_DELETE_ON_CLOSE handle records the intent like SetDelete(true) (fs.rs
+/// calls `request_delete`), and it stays while other handles of the node stay open: a kill then
+/// finishes the delete at the next mount. (The system checks CW8, CW12 and CW13 run the WinFsp
+/// side: the open itself records nothing.)
+/// @relation(OPEN-04, OPEN-21, REQ-CRASH-04, REQ-CRASH-06)
 #[test]
 fn delete_on_close_is_finished_at_the_next_mount() {
     let lab = Lab::new();
@@ -496,9 +495,41 @@ fn delete_on_close_is_finished_at_the_next_mount() {
     {
         let u = lab.mount();
         let n = node(&u, "\\tmp.txt", false);
-        u.delete_on_close(&n, true);
+        let second = node(&u, "\\tmp.txt", false); // another handle of the same file
+        u.request_delete(&n, true); // Cleanup of the delete-on-close handle
+        u.release_node(&n); // its Close: the other handle stays open
+        assert_eq!(u.open_intents(), 1);
+        drop(second); // the process dies here
     }
     assert!(view(&lab.mount(), &[]).is_empty());
+}
+
+/// A node that Create replaces (the entry was removed from the upper branch directly and made
+/// again through the union) gives up its delete intent: no intent stays open for the rest of the
+/// mount, so the journal can be cut back.
+/// @relation(REQ-CRASH-04)
+#[test]
+fn a_replaced_node_closes_its_intent() {
+    let lab = Lab::new();
+    lab.put("up", "f.txt", "OLD");
+    let u = lab.mount();
+    let n = node(&u, "\\f.txt", false);
+    u.request_delete(&n, true);
+    assert_eq!(u.open_intents(), 1);
+    std::fs::remove_file(lab.path("up", "f.txt")).unwrap();
+    lab.put("up", "f.txt", "NEW");
+    let key = crate::wstr::w("\\f.txt");
+    let real = u.real_of(0, &key);
+    let fresh = std::sync::Arc::new(Node {
+        is_dir: false,
+        stream: Vec::new(),
+        index: crate::wstr::fnv(&key),
+        st: parking_lot::RwLock::new(NodeState::new(key, 0, real, None, false)),
+    });
+    u.insert_new_node(&fresh);
+    assert_eq!(u.open_intents(), 0, "the replaced node kept its intent");
+    u.release_node(&n);
+    u.release_node(&fresh);
 }
 
 /// The intent follows the entry: after a copy-up (a write to the lower file) and after a rename

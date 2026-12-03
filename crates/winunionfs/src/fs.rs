@@ -81,15 +81,13 @@ fn pattern_is_safe_for_win32(p: &[u16]) -> bool {
 static SD_TOO_BIG_LOGGED: AtomicBool = AtomicBool::new(false);
 
 impl MountFs {
-    /// A new handle. With FILE_DELETE_ON_CLOSE, the delete intent is recorded before the open
-    /// returns: the delete happens in the Cleanup of this handle, and WinFsp reports that
-    /// Cleanup as done even when the process dies first.
+    /// A new handle. A handle with FILE_DELETE_ON_CLOSE only remembers the flag here: WinFsp
+    /// checks the share access after this callback and can still refuse the open (it then sends
+    /// only a Close), so no delete intent may be written yet. The intent is written in the
+    /// Cleanup of this handle (see `cleanup`).
     /// @relation(REQ-CRASH-04)
     fn new_desc(&self, node: Arc<Node>, create_options: u32) -> Desc {
         let doc = create_options & FILE_DELETE_ON_CLOSE != 0 && self.u.has_rw;
-        if doc {
-            self.u.delete_on_close(&node, true);
-        }
         Desc { node, dir: DirBuffer::new(), doc }
     }
 }
@@ -193,11 +191,13 @@ impl FileSystemContext for MountFs {
         }
     }
 
+    /// A Close changes no delete request: the Close of a FILE_DELETE_ON_CLOSE handle is also sent
+    /// for an open that WinFsp refused, and a refused open requested nothing.
     /// @relation(REQ-CRASH-04)
     fn close(&self, context: Desc) {
         let _t = StTimer::new(3);
         if context.doc {
-            self.u.delete_on_close(&context.node, false);
+            crate::crash::point("close.doc-handle");
         }
         self.u.release_node(&context.node);
     }
@@ -289,10 +289,20 @@ impl FileSystemContext for MountFs {
     }
 
     /// A delete (also FILE_FLAG_DELETE_ON_CLOSE) happens here, when WinFsp sets the delete flag.
-    /// The delete intent was recorded earlier (SetDelete or the open), so a kill before or
-    /// during this callback is finished at the next mount.
+    ///
+    /// WinFsp sends a Cleanup for every handle that closes (PostCleanupWhenModifiedOnly is off,
+    /// see app.rs), and only for an open that succeeded. The Cleanup of a FILE_DELETE_ON_CLOSE
+    /// handle is where WinFsp sets the delete-pending flag of its file node, also when other
+    /// handles stay open and the delete runs only at the last Cleanup. So that is where the
+    /// delete intent of such a handle is recorded: like a SetDelete(true), it stays until the
+    /// delete is done, a SetDelete(false) takes it back, or the last handle closes. A delete
+    /// requested with SetDelete was recorded earlier. So a kill before or during the delete is
+    /// finished at the next mount.
     /// @relation(REQ-DEL-01, REQ-DEL-06, REQ-CRASH-04)
     fn cleanup(&self, context: &Desc, _file_name: Option<&U16CStr>, flags: u32) {
+        if context.doc {
+            self.u.request_delete(&context.node, true);
+        }
         if flags & FSP_CLEANUP_DELETE == 0 {
             return;
         }
