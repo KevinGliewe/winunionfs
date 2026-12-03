@@ -8,7 +8,9 @@ point of the same union (a folder mount); X8 needs it and reports "skipped" with
 Prints one line per check and exits 1 if any check failed. --json writes
 {"checks": [{"id", "title", "status", "detail", "seconds"}]}.
 Changes against the lab copy: the paths come from the command line (the lab version took the
-folder mount from <lab>\mnt), and the --json output. The checks themselves are unchanged."""
+folder mount from <lab>\mnt), the --json output (with the name of the check function, for the
+StrictDoc test report) and the docstrings with @relation markers. The checks themselves are
+unchanged."""
 import argparse, ctypes, json, mmap, os, subprocess, sys, time
 from ctypes import wintypes
 
@@ -28,9 +30,9 @@ def check(name, fn):
     t0 = time.perf_counter()
     try:
         detail = fn()
-        results.append((name, "PASS", detail or "", time.perf_counter() - t0))
+        results.append((name, "PASS", detail or "", time.perf_counter() - t0, fn.__name__))
     except Exception as e:  # noqa
-        results.append((name, "FAIL", f"{type(e).__name__}: {e}", time.perf_counter() - t0))
+        results.append((name, "FAIL", f"{type(e).__name__}: {e}", time.perf_counter() - t0, fn.__name__))
 
 
 def u(*p):
@@ -47,6 +49,10 @@ def wait_for(pred, timeout=5.0):
 
 
 def size_after_write_through_union():
+    """X1: the size is right at once after a write, with the lookup cache on.
+
+    @relation(REQ-MRG-06, scope=function)
+    """
     # lookup cache must not return a stale size after a write through another handle
     p = u("bt_x_size.txt")
     with open(p, "wb") as f:
@@ -59,6 +65,10 @@ def size_after_write_through_union():
 
 
 def external_size_change_visible():
+    """X2: create, grow and delete directly in lowerB show up.
+
+    @relation(REQ-LIVE-01, scope=function)
+    """
     # size of a lowerB file changed directly in the branch shows in stat + listing
     os.listdir(u("onlyB")) if os.path.isdir(u("onlyB")) else None
     name = [n for n in os.listdir(LB) if os.path.isfile(os.path.join(LB, n)) and n.startswith("b")][0]
@@ -75,6 +85,10 @@ def external_size_change_visible():
 
 
 def mmap_view_survives_copyup():
+    """X3: a mapped view of a lower file stays coherent during copy-up.
+
+    @relation(REQ-COW-06, scope=function)
+    """
     # a lower file mapped through the union stays consistent while another handle copies it up
     p = u("many", "f0003.txt")
     orig = open(os.path.join(LA, "many", "f0003.txt"), "rb").read()
@@ -93,6 +107,10 @@ def mmap_view_survives_copyup():
 
 
 def running_exe_not_swapped():
+    """X4: a running program from a lower branch survives a write to its file.
+
+    @relation(REQ-BR-01, scope=function)
+    """
     # write to tool.exe while it runs from the union: either refused, or copied up; the lower file never changes
     lower = os.path.join(LA, "tool.exe")
     orig = open(lower, "rb").read()
@@ -113,6 +131,10 @@ def running_exe_not_swapped():
 
 
 def delete_on_close():
+    """X5: FILE_FLAG_DELETE_ON_CLOSE removes a lower file from the union.
+
+    @relation(REQ-DEL-01, scope=function)
+    """
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     k.CreateFileW.restype = wintypes.HANDLE
     p = u("b.txt")  # a lower file
@@ -126,6 +148,10 @@ def delete_on_close():
 
 
 def case_whiteout():
+    """X6: a deleted name created again in another case is listed once, in the new case.
+
+    @relation(REQ-MRG-04, REQ-DEL-03, scope=function)
+    """
     os.remove(u("common.txt"))
     assert not os.path.exists(u("COMMON.TXT"))
     with open(u("Common.TXT"), "w") as f:
@@ -137,6 +163,10 @@ def case_whiteout():
 
 
 def rename_lower_dir_nested():
+    """X7: rename of a lower folder with a nested tree.
+
+    @relation(REQ-COW-03, scope=function)
+    """
     os.rename(u("sub"), u("bt_sub2"))
     assert not os.path.exists(u("sub"))
     got = sorted(os.listdir(u("bt_sub2")))
@@ -147,6 +177,10 @@ def rename_lower_dir_nested():
 
 
 def dir_mount_same_state():
+    """X8: a drive and a folder mount of one process show the same state.
+
+    @relation(REQ-APP-01, REQ-CLI-02, scope=function)
+    """
     mnt = ARGS.mnt
     if not mnt or not os.path.isdir(mnt):
         return "skipped (no dir mount)"
@@ -159,6 +193,10 @@ def dir_mount_same_state():
 
 
 def write_protected_lower_untouched():
+    """X9: no name written through the union appears in a lower branch.
+
+    @relation(REQ-BR-01, scope=function)
+    """
     for b in (LA, LB):
         for root, dirs, files in os.walk(b):
             for n in files + dirs:
@@ -180,12 +218,12 @@ for name, fn in [
     check(name, fn)
 
 bad = 0
-for n, r, d, _s in results:
+for n, r, d, _s, _f in results:
     print(f"{r:5} {n}: {d}")
     bad += r != "PASS"
 if ARGS.json:
-    checks = [{"id": n.split(" ", 1)[0], "title": n.split(" ", 1)[1], "status": r, "detail": d, "seconds": round(s, 3)}
-              for n, r, d, s in results]
+    checks = [{"id": n.split(" ", 1)[0], "title": n.split(" ", 1)[1], "status": r, "detail": d, "seconds": round(s, 3),
+               "function": f} for n, r, d, s, f in results]
     with open(ARGS.json, "w", encoding="utf-8") as f:
         json.dump({"checks": checks}, f, ensure_ascii=False, indent=1)
 sys.exit(1 if bad else 0)

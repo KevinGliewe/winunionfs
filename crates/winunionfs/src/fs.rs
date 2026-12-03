@@ -59,6 +59,8 @@ impl Drop for StTimer {
         }
     }
 }
+/// `--stats`: per-operation counts and handler time, printed at shutdown.
+/// @relation(REQ-CLI-04)
 pub fn print_stats() {
     for i in 0..6 {
         let c = ST_COUNT[i].load(Ordering::Relaxed);
@@ -81,9 +83,13 @@ impl MountFs {
     }
 }
 
+/// The WinFsp callbacks of one mount. The winfsp crate calls each of them; it catches a panic
+/// there and ends the request with an error status, so no panic unwinds into WinFsp.
+/// @relation(REQ-CODE-03)
 impl FileSystemContext for MountFs {
     type FileContext = Desc;
 
+    /// @relation(REQ-APP-08)
     fn get_security_by_name(
         &self,
         file_name: &U16CStr,
@@ -134,6 +140,9 @@ impl FileSystemContext for MountFs {
         Ok(FileSecurity { reparse: false, sz_security_descriptor: sz as u64, attributes: clean_attrs(hit.data.attrs) })
     }
 
+    /// WinFsp checks share modes and byte-range locks before and around this callback. The
+    /// backing handles share everything, so they never add a conflict of their own.
+    /// @relation(REQ-APP-03)
     fn open(&self, file_name: &U16CStr, create_options: u32, granted_access: u32, file_info: &mut OpenFileInfo) -> R<Desc> {
         let _t = StTimer::new(1);
         let u = &*self.u;
@@ -178,6 +187,8 @@ impl FileSystemContext for MountFs {
         self.u.release_node(&context.node);
     }
 
+    /// New files, folders and named streams are created in the upper branch only.
+    /// @relation(REQ-BR-02, REQ-DEL-03, REQ-APP-06)
     fn create(
         &self,
         file_name: &U16CStr,
@@ -304,6 +315,8 @@ impl FileSystemContext for MountFs {
         }
     }
 
+    /// A delete (also FILE_FLAG_DELETE_ON_CLOSE) happens here, when WinFsp sets the delete flag.
+    /// @relation(REQ-DEL-01, REQ-DEL-06)
     fn cleanup(&self, context: &Desc, _file_name: Option<&U16CStr>, flags: u32) {
         if flags & FSP_CLEANUP_DELETE == 0 {
             return;
@@ -333,6 +346,7 @@ impl FileSystemContext for MountFs {
         Ok(())
     }
 
+    /// @relation(REQ-APP-08)
     fn get_security(&self, context: &Desc, security_descriptor: Option<&mut [c_void]>) -> R<u64> {
         let n = &context.node;
         let (mut real, key) = {
@@ -352,6 +366,7 @@ impl FileSystemContext for MountFs {
         }
     }
 
+    /// @relation(REQ-APP-09)
     fn set_security(&self, context: &Desc, security_information: u32, modification_descriptor: ModificationDescriptor) -> R<()> {
         let u = &*self.u;
         let n = &context.node;
@@ -362,6 +377,8 @@ impl FileSystemContext for MountFs {
         win::set_file_security(&u.real_of(0, main_key), security_information, &modification_descriptor).map_err(io)
     }
 
+    /// Overwrite (truncate on open) copies the file up without its data first.
+    /// @relation(REQ-COW-01)
     fn overwrite(
         &self,
         context: &Desc,
@@ -397,6 +414,8 @@ impl FileSystemContext for MountFs {
         Ok(())
     }
 
+    /// The merged listing of a folder (see `Union::list_dir`).
+    /// @relation(REQ-MRG-01)
     fn read_directory(&self, context: &Desc, pattern: Option<&U16CStr>, marker: DirMarker, buffer: &mut [u8]) -> R<u32> {
         let _t = StTimer::new(5);
         let u = &*self.u;
@@ -472,10 +491,13 @@ impl FileSystemContext for MountFs {
         Ok(context.dir.read(marker, buffer))
     }
 
+    /// @relation(REQ-COW-03)
     fn rename(&self, _context: &Desc, file_name: &U16CStr, new_file_name: &U16CStr, replace_if_exists: bool) -> R<()> {
         self.u.rename(file_name.as_slice(), new_file_name.as_slice(), replace_if_exists)
     }
 
+    /// Times and attributes: a real change copies a lower file up first.
+    /// @relation(REQ-COW-05)
     fn set_basic_info(
         &self,
         context: &Desc,
@@ -532,6 +554,9 @@ impl FileSystemContext for MountFs {
         Ok(())
     }
 
+    /// A folder can be deleted only when its merged listing is empty (a recursive delete removes
+    /// the children first).
+    /// @relation(REQ-DEL-02)
     fn set_delete(&self, context: &Desc, _file_name: &U16CStr, delete_file: bool) -> R<()> {
         // the crate has no CanDelete; SetDelete(true) does the CanDelete checks
         if !delete_file {
@@ -559,6 +584,8 @@ impl FileSystemContext for MountFs {
         Ok(())
     }
 
+    /// A size change copies a lower file up first.
+    /// @relation(REQ-COW-01)
     fn set_file_size(&self, context: &Desc, new_size: u64, set_allocation_size: bool, file_info: &mut FileInfo) -> R<()> {
         let u = &*self.u;
         let n = &context.node;
@@ -582,6 +609,8 @@ impl FileSystemContext for MountFs {
     }
 
     /// hot path: no path lookup; one ReadFile at an offset under a shared lock
+    /// Memory-mapped reads arrive here as paging reads.
+    /// @relation(REQ-MRG-05, REQ-PERF-01, REQ-APP-02)
     fn read(&self, context: &Desc, buffer: &mut [u8], offset: u64) -> R<u32> {
         let n = &context.node;
         for pass in 0..2 {
@@ -606,6 +635,9 @@ impl FileSystemContext for MountFs {
         Err(nt(st::FILE_DELETED))
     }
 
+    /// The first write to a lower file copies it up; every write makes the caches stale.
+    /// Memory-mapped writes arrive here as paging writes.
+    /// @relation(REQ-COW-01, REQ-MRG-06, REQ-APP-02)
     fn write(
         &self,
         context: &Desc,
@@ -644,6 +676,8 @@ impl FileSystemContext for MountFs {
         }
     }
 
+    /// Reports a name in the case it has on disk.
+    /// @relation(REQ-MRG-04)
     fn get_dir_info_by_name(&self, context: &Desc, file_name: &U16CStr, out: &mut DirInfo) -> R<()> {
         let u = &*self.u;
         let key = context.node.key();
@@ -659,6 +693,7 @@ impl FileSystemContext for MountFs {
         out.set_name_raw(name.as_slice())
     }
 
+    /// @relation(REQ-APP-10)
     fn get_volume_info(&self, out: &mut VolumeInfo) -> R<()> {
         let u = &*self.u;
         let root = wstr::concat(&[&u.br[0].root, &[BS]]);
@@ -674,6 +709,8 @@ impl FileSystemContext for MountFs {
         Err(nt(st::INVALID_DEVICE_REQUEST))
     }
 
+    /// Lists the alternate data streams of a file.
+    /// @relation(REQ-APP-06)
     fn get_stream_info(&self, context: &Desc, buffer: &mut [u8]) -> R<u32> {
         let n = &context.node;
         let real = {
@@ -716,6 +753,7 @@ fn union_info_handle(f: &std::fs::File, index: u64) -> R<FileInfo> {
 
 /// Live branch changes: the crate calls `should_notify` on a timer; `notify` runs between
 /// FspFileSystemNotifyBegin and FspFileSystemNotifyEnd.
+/// @relation(REQ-LIVE-03)
 impl NotifyingFileSystemContext<()> for MountFs {
     fn should_notify(&self) -> Option<()> {
         if self.queue.lock().is_empty() { None } else { Some(()) }

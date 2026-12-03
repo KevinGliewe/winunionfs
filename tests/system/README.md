@@ -7,12 +7,12 @@ mounted.
 | File | What it does |
 |---|---|
 | `make_fixture.py` | Makes the test fixture: `<work>\branches\{upper,lowerA,lowerB}` and `MANIFEST.json`. Priority: upper > lowerA > lowerB. |
-| `union_battery.py` | The shared battery, 48 checks: I0, M1-M10 (merge), W1-W10 (write), D1-D5 (delete), L1-L6 (live branch changes), C1-C11 (compatibility), P1-P4 (speed against NTFS), I1. Unchanged copy from the lab. |
+| `union_battery.py` | The shared battery, 48 checks: I0, M1-M10 (merge), W1-W10 (write), D1-D5 (delete), L1-L6 (live branch changes), C1-C11 (compatibility), P1-P4 (speed against NTFS), I1. Copy from the lab; only docstrings with `@relation` markers were added. |
 | `extra_checks.py` | X1-X9: lookup cache, direct branch edits, mmap during copy-up, running exe, delete-on-close, case, nested rename, two mounts, clean lower branches. |
 | `rust_checks.py` | R1-R6: POSIX delete and rename, and the three findings of the C++ verifier. |
 | `crash_delete.py` | CD1: the process exits in the middle of a delete; after a new mount the lower text must not come back. |
 | `remount.ps1` | Unmounts and mounts again with the same parameters. Battery check D5 calls it. |
-| `results.py` | Turns the output of a suite into `<suite>.json` and `<suite>.junit.xml`. |
+| `results.py` | Turns the output of a suite into `<suite>.json` and `<suite>.junit.xml`, and writes the StrictDoc test reports (see below). |
 | `expected-failures.txt` | The list of checks that are known to fail (only C8). |
 
 A "fresh fixture" matters: the W, D and L checks change the branches, and I0 fails when the
@@ -49,3 +49,17 @@ Without `--remount-cmd`, check D5 is SKIP.
 
 A check fails when its status is FAIL, ERROR or TIMEOUT. In the JUnit file an expected failure is
 written as "skipped", so CI tools do not count it as a failure.
+
+## Links to the requirements
+
+Each check function has a docstring with an `@relation(REQ-..., scope=function)` marker that
+names the requirements it proves (in `docs\02_requirements.sdoc`). A check with no marker (I0,
+C8, P1-P4) proves no requirement.
+
+After the mount suites, `tools\test.ps1` calls `results.py pytest`. It writes one JUnit file per
+test module into `docs\test-reports\`: `battery`, `extra`, `rust` and `crash`
+`.pytest.junit.xml`. StrictDoc reads these files in its "pytest" format: `classname` is the module
+path (for example `tests.system.union_battery`) and `name` is the function (for example `t_m1`).
+The battery report joins the drive run and the folder run of the same call; a function fails
+there when it failed on either mount. StrictDoc stops on an `<error>` element, so ERROR and
+TIMEOUT are written as `<failure>`; an expected failure is `<skipped>`.

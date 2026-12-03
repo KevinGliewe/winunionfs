@@ -15,8 +15,14 @@ use crate::win::{self, AttrData, W};
 use crate::wstr::{self, BS, concat, iequals, rel, upper, w};
 use crate::{log, vlog};
 
+/// The folder at the root of the upper branch that holds all marker files.
+/// @relation(REQ-FMT-01, REQ-FMT-04)
 pub const META_DIR: &str = ".unionfs";
+/// Name suffix of a whiteout marker (`.unionfs\REL_HIDDEN~`).
+/// @relation(REQ-FMT-02, REQ-FMT-04)
 pub const HIDE_TAG: &str = "_HIDDEN~";
+/// Name suffix of an opaque marker (`.unionfs\REL_OPAQUE~`).
+/// @relation(REQ-FMT-03, REQ-FMT-04)
 pub const OPAQUE_TAG: &str = "_OPAQUE~";
 pub const TMP_DIR: &str = ".copyup_TMP~";
 pub const ALLOCATION_UNIT: u64 = 4096;
@@ -24,6 +30,7 @@ pub const ALLOCATION_UNIT: u64 = 4096;
 pub type R<T> = Result<T, FspError>;
 
 /// Test hook: exit the process in delete_node right after the whiteout marker was written.
+/// @relation(REQ-DEL-05)
 pub static TEST_CRASH_IN_DELETE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// NTSTATUS values used by the union.
@@ -111,6 +118,7 @@ impl Hit {
 /// is only reachable through the node's lock: reading `key` without the lock does not compile
 /// (verifier finding (a) of the C++ version, where Rename changed `key` while other operations
 /// read it unlocked).
+/// @relation(REQ-APP-07)
 pub struct NodeState {
     pub key: W,  // union path incl. stream suffix, case as first opened
     pub ukey: W, // upper-case key (map key)
@@ -143,6 +151,7 @@ struct NodeEntry {
 /// Proof that the structural lock is held (create/delete/rename/copy-up). Functions that need
 /// it take `&MetaGuard`, so they cannot be called without the lock, and the lock is never taken
 /// twice on one thread (the C++ version used a recursive CRITICAL_SECTION for that).
+/// @relation(REQ-APP-07)
 pub struct MetaGuard<'a>(#[allow(dead_code)] MutexGuard<'a, ()>);
 
 struct DirCacheEntry {
@@ -189,6 +198,8 @@ pub struct Union {
 }
 
 impl Union {
+    /// The union has a writable branch only when the first branch is the `--rw` branch.
+    /// @relation(REQ-CLI-01)
     pub fn new(br: Vec<Branch>, cache_ms: u64, cache_on: bool) -> Union {
         let has_rw = br.first().is_some_and(|b| b.rw);
         let meta_root = if has_rw { concat(&[&br[0].root, &[BS], &w(META_DIR)]) } else { W::new() };
@@ -215,11 +226,15 @@ impl Union {
     pub fn real_of(&self, b: usize, upath: &[u16]) -> W {
         if wstr::is_root(upath) { concat(&[&self.br[b].root, &[BS]]) } else { concat(&[&self.br[b].root, upath]) }
     }
+    /// The marker file of `rel`: `.unionfs\` in the upper branch, then the relative path, then the tag.
+    /// @relation(REQ-FMT-01, REQ-FMT-02, REQ-FMT-03)
     fn meta_path(&self, rel: &[u16], tag: &str) -> W {
         concat(&[&self.meta_root, &[BS], rel, &w(tag)])
     }
 
     // ---------------------------------------------------------------- caches
+    /// Makes every cached lookup and listing stale (after each change through the union or in a branch).
+    /// @relation(REQ-MRG-06)
     pub fn invalidate_cache(&self) {
         self.cache_gen.fetch_add(1, Ordering::AcqRel);
     }
@@ -229,6 +244,8 @@ impl Union {
     fn fresh(&self, stamp: Instant, cgen: u32) -> bool {
         cgen == self.cache_gen() && (stamp.elapsed().as_millis() as u64) <= self.cache_ms
     }
+    /// The security descriptor cache is bounded: it is emptied when it holds more than 8192 entries.
+    /// @relation(REQ-MEM-01)
     fn sd_store(&self, real: &[u16], sd: &[u8], cgen: u32) {
         if !self.cache_on {
             return;
@@ -254,6 +271,8 @@ impl Union {
         buf[..e.sd.len()].copy_from_slice(&e.sd);
         Some(SdOut::Len(e.sd.len()))
     }
+    /// The listing cache is bounded: it is emptied when it holds more than 512 folders.
+    /// @relation(REQ-MEM-01, REQ-PERF-01)
     pub fn cache_store(&self, udir: W, names: HashMap<W, (usize, AttrData)>, cgen: u32) {
         if !self.cache_on {
             return;
@@ -265,6 +284,7 @@ impl Union {
         c.dir.insert(udir, DirCacheEntry { stamp: Instant::now(), cgen, names });
     }
     /// Some(Some((branch, data))) = cached, Some(None) = known absent, None = unknown
+    /// @relation(REQ-MRG-06, REQ-PERF-01)
     fn cache_query(&self, upath: &[u16]) -> Option<Option<(usize, AttrData)>> {
         if !self.cache_on || wstr::is_root(upath) {
             return None;
@@ -281,6 +301,8 @@ impl Union {
     }
 
     // ---------------------------------------------------------------- whiteouts
+    /// Reads all markers of the upper branch at mount time, so deletes survive a new mount.
+    /// @relation(REQ-DEL-04, REQ-FMT-01, REQ-FMT-04)
     pub fn load_whiteouts(&self) {
         let _ = win::create_directory(&self.meta_root, None);
         let _ = win::set_file_attributes(&self.meta_root, win::FILE_ATTRIBUTE_HIDDEN | win::FILE_ATTRIBUTE_SYSTEM);
@@ -293,6 +315,7 @@ impl Union {
     }
 
     /// lower branches cannot see urel (whiteout of urel or an ancestor, or an opaque ancestor)
+    /// @relation(REQ-DEL-01, REQ-DEL-03, REQ-FMT-03)
     pub fn lower_hidden(&self, urel: &[u16]) -> bool {
         if urel.is_empty() {
             return false;
@@ -331,6 +354,8 @@ impl Union {
         self.wo.read().hidden.contains(urel)
     }
 
+    /// Writes a marker as an empty file (created again if it exists).
+    /// @relation(REQ-FMT-02, REQ-FMT-03)
     fn touch_marker(&self, _g: &MetaGuard, rel: &[u16], tag: &str) -> std::io::Result<()> {
         let p = self.meta_path(rel, tag);
         for i in self.meta_root.len() + 1..p.len() {
@@ -370,6 +395,7 @@ impl Union {
     }
     /// Hide the lower versions of `rel`: the marker is written to disk BEFORE the in-memory set
     /// changes, and callers write it before they remove anything from upper.
+    /// @relation(REQ-COW-03)
     fn add_whiteout(&self, g: &MetaGuard, rel: &[u16]) -> std::io::Result<()> {
         self.invalidate_cache();
         self.touch_marker(g, rel, HIDE_TAG)?;
@@ -387,6 +413,8 @@ impl Union {
         self.delete_marker(g, rel, HIDE_TAG);
         self.invalidate_cache();
     }
+    /// Writes the opaque marker of a folder: lower content below it stays hidden.
+    /// @relation(REQ-DEL-03, REQ-FMT-03)
     fn add_opaque(&self, g: &MetaGuard, rel: &[u16]) {
         self.invalidate_cache();
         let _ = self.touch_marker(g, rel, OPAQUE_TAG);
@@ -406,6 +434,7 @@ impl Union {
         (1..self.br.len()).any(|i| win::get_attr(&self.real_of(i, upath)).is_some())
     }
     /// after a new entry appeared in upper at upath (create, rename target)
+    /// @relation(REQ-DEL-03, REQ-FMT-03)
     pub fn clear_whiteout_for_new_entry(&self, g: &MetaGuard, upath: &[u16]) {
         let r = rel(upath);
         let had = self.wo.write().hidden.remove(&upper(r));
@@ -420,6 +449,9 @@ impl Union {
     }
 
     // ---------------------------------------------------------------- lookup
+    /// The branch that wins for `upath`: the first branch in priority order that has the name,
+    /// unless a whiteout hides the lower branches. Names match without regard to case.
+    /// @relation(REQ-MRG-02, REQ-MRG-04, REQ-DEL-01)
     pub fn lookup(&self, upath: &[u16]) -> Option<Hit> {
         if wstr::is_root(upath) {
             let real = self.real_of(0, upath);
@@ -450,6 +482,7 @@ impl Union {
 
     /// Like `lookup`, but probes with a READ_CONTROL handle and also reads the security
     /// descriptor into `sd` (one CreateFile on the winning branch instead of two calls).
+    /// @relation(REQ-MRG-02)
     pub fn lookup_with_sd(&self, upath: &[u16], sd: &mut [u8]) -> Option<(Hit, SdOut)> {
         let r = rel(upath);
         let root = wstr::is_root(upath);
@@ -522,6 +555,7 @@ impl Union {
     }
 
     /// Enumerate the merged directory; `cb(entry, branch)` returns false to stop.
+    /// @relation(REQ-MRG-01, REQ-MRG-03, REQ-MRG-04, REQ-FMT-01, REQ-DEL-01, REQ-FMT-03)
     pub fn list_dir(&self, upath: &[u16], pattern: &[u16], mut cb: impl FnMut(&win::FindEntry, usize) -> bool) {
         let r = rel(upath);
         let urel = upper(r);
@@ -618,6 +652,8 @@ impl Union {
     }
 
     // ---------------------------------------------------------------- handles / nodes
+    /// Opens the backing handle. A file in a lower branch is only ever opened for reading.
+    /// @relation(REQ-BR-01)
     fn open_best(real: &[u16], upper_branch: bool) -> Result<(File, bool), u32> {
         const UPPER: [u32; 4] = [
             win::GENERIC_READ | win::GENERIC_WRITE,
@@ -781,6 +817,7 @@ impl Union {
     }
 
     /// make sure directory upath exists in upper (copying attributes/times from the visible lower dir)
+    /// @relation(REQ-BR-02, REQ-COW-04)
     pub fn ensure_upper_dir(&self, _g: &MetaGuard, upath: &[u16]) -> R<()> {
         if wstr::is_root(upath) {
             return Ok(());
@@ -849,6 +886,7 @@ impl Union {
 
     /// Move `src` over `dst` (replace): MoveFileEx, and if an open target refuses it, a POSIX
     /// rename through a handle (replaces even an open target, like NTFS does for POSIX renames).
+    /// @relation(REQ-COW-02, REQ-COW-07)
     fn move_replace(src: &[u16], dst: &[u16], replace: bool) -> std::io::Result<()> {
         match win::move_file(src, dst, replace) {
             Err(e) if replace && e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => win::rename_posix(src, dst, true),
@@ -857,6 +895,7 @@ impl Union {
     }
 
     /// copy src_real to upper at dst_upath (atomic via temp + rename)
+    /// @relation(REQ-COW-01)
     pub fn copy_file_to_upper(&self, g: &MetaGuard, src_real: &[u16], dst_upath: &[u16], with_data: bool, replace: bool) -> R<()> {
         let sd = win::get_attr_err(src_real).map_err(w32)?;
         self.ensure_upper_dir(g, &wstr::parent(dst_upath))?;
@@ -886,6 +925,7 @@ impl Union {
     }
 
     /// ensure the node is backed by upper; swaps the shared handle for all opens
+    /// @relation(REQ-COW-01, REQ-BR-01)
     pub fn ensure_upper(&self, n: &Node, with_data: bool) -> R<()> {
         if !self.has_rw {
             return Err(nt(st::MEDIA_WRITE_PROTECTED));
@@ -899,6 +939,9 @@ impl Union {
         let g = self.lock_meta();
         self.ensure_upper_locked(&g, n, with_data)
     }
+    /// The copy-up itself. The new upper handle is in place before the old lower handle closes, so
+    /// open views of the file keep working.
+    /// @relation(REQ-COW-01, REQ-COW-04, REQ-COW-06)
     fn ensure_upper_locked(&self, g: &MetaGuard, n: &Node, with_data: bool) -> R<()> {
         if !self.has_rw {
             return Err(nt(st::MEDIA_WRITE_PROTECTED));
@@ -965,6 +1008,7 @@ impl Union {
     }
 
     /// materialize the whole visible subtree of a directory in upper
+    /// @relation(REQ-COW-03)
     fn copy_up_tree(&self, g: &MetaGuard, upath: &[u16]) -> R<()> {
         self.ensure_upper_dir(g, upath)?;
         let mut ents: Vec<(W, usize, bool)> = Vec::new();
@@ -987,6 +1031,7 @@ impl Union {
     /// Called from Cleanup with the delete flag. With POSIX semantics (the volume flag is set)
     /// this can happen while other handles are still open: the name goes away at once and the
     /// open handles keep the data (the backing handle is kept until the last Close).
+    /// @relation(REQ-DEL-01, REQ-DEL-02, REQ-DEL-05, REQ-DEL-06)
     pub fn delete_node(&self, n: &Arc<Node>) -> R<()> {
         if !self.has_rw {
             return Err(nt(st::MEDIA_WRITE_PROTECTED));
@@ -1063,6 +1108,7 @@ impl Union {
     /// Remove the upper entry of a node. Files: POSIX delete through a new DELETE handle (the
     /// name disappears at once and our backing handle stays valid); fallback: close the backing
     /// handle and DeleteFileW (the C++ way).
+    /// @relation(REQ-DEL-06)
     fn remove_upper(&self, n: &Node, ureal: &[u16], ud: &AttrData) -> std::io::Result<()> {
         if ud.is_dir() {
             let mut r = win::remove_directory(ureal);
@@ -1094,6 +1140,9 @@ impl Union {
     }
 
     // ---------------------------------------------------------------- rename
+    /// Renames through the union: lower entries are copied up under the new name, and the old
+    /// name gets a whiteout.
+    /// @relation(REQ-COW-02, REQ-COW-03, REQ-COW-07)
     pub fn rename(&self, from: &[u16], to: &[u16], replace_if_exists: bool) -> R<()> {
         if !self.has_rw {
             return Err(nt(st::MEDIA_WRITE_PROTECTED));
@@ -1217,6 +1266,7 @@ impl Union {
 
 /// `upath` with its last component spelled as the existing file `src_real` is spelled on disk
 /// (only when the two names are equal ignoring case).
+/// @relation(REQ-COW-04)
 fn with_disk_case(upath: &[u16], src_real: &[u16]) -> W {
     let mut k = upath.to_vec();
     if let Some(disk) = win::disk_name(src_real) {
@@ -1240,6 +1290,8 @@ pub fn get_sd(real: &[u16], sd: &mut [u8]) -> SdOut {
     sd_by_path(real, sd)
 }
 
+/// Collects the `_HIDDEN~` and `_OPAQUE~` markers below `dir` (recursive).
+/// @relation(REQ-DEL-04, REQ-FMT-02, REQ-FMT-03)
 fn load_dir(dir: &[u16], rel_prefix: &[u16], wo: &mut Whiteouts, nh: &mut usize, no: &mut usize) {
     let mut subdirs: Vec<(W, W)> = Vec::new();
     let hide = w(HIDE_TAG);

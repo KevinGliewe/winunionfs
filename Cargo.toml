@@ -15,10 +15,12 @@ publish = false
 
 [workspace.lints.rust]
 # An `unsafe fn` body is not one big unsafe block: every unsafe operation needs its own block.
+# @relation(REQ-CODE-02, scope=line)
 unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 # Every `unsafe` block needs a `// SAFETY:` comment that says why it is sound.
+# @relation(REQ-CODE-01, scope=line)
 undocumented_unsafe_blocks = "deny"
 # Style lints that flag the imported lab code (9 + 1 + 1 places). The fixes would rewrite nested
 # `if` blocks in the delete, rename and copy-up paths and the loop that parses watcher records.

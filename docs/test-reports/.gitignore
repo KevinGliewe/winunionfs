@@ -1,4 +1,5 @@
-# JUnit XML test reports go here (for example system.pytest.junit.xml).
+# JUnit XML test reports go here (battery, extra, rust and crash .pytest.junit.xml, written by
+# tools\test.ps1).
 # StrictDoc reads them as test result documents; tools\progress.py joins the
 # results to the requirements. They are generated files, so git ignores them.
 # StrictDoc reads only the .gitignore in the repository root, so this file

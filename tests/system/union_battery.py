@@ -363,6 +363,10 @@ def rdcw_watch(dirpath, action, expect_name, wait_s):
 
 @test("M1", "M", "merged listing of the root")
 def t_m1(ctx):
+    """Every name of the root in any branch is listed once; .unionfs is not listed.
+
+    @relation(REQ-MRG-01, REQ-FMT-01, scope=function)
+    """
     expected = set()
     for b in ("upper", "lowerA", "lowerB"):
         for rel in ctx.manifest[b]:
@@ -398,6 +402,10 @@ def t_m1(ctx):
 
 @test("M2", "M", "first branch wins (common.txt, sub/x.txt = lowerA)")
 def t_m2(ctx):
+    """The first branch wins: lowerA over lowerB, upper over both.
+
+    @relation(REQ-MRG-02, REQ-CLI-01, scope=function)
+    """
     check_union_branch_content(ctx, "common.txt", "lowerA")
     check_union_branch_content(ctx, "sub/x.txt", "lowerA")
     check_union_branch_content(ctx, "u.txt", "upper")
@@ -405,6 +413,10 @@ def t_m2(ctx):
 
 @test("M3", "M", "sub-directory merge (sub = x.txt, y.txt, deep/)")
 def t_m3(ctx):
+    """sub/ merges lowerA and lowerB, also one level deeper.
+
+    @relation(REQ-MRG-01, REQ-MRG-03, scope=function)
+    """
     seen = sorted(os.listdir(ctx.U("sub")), key=str.lower)
     exp = ["deep", "x.txt", "y.txt"]
     if [s.lower() for s in seen] != exp:
@@ -420,6 +432,10 @@ def t_m3(ctx):
 
 @test("M4", "M", "case-insensitive open (casefile.txt)")
 def t_m4(ctx):
+    """A name opens in any case.
+
+    @relation(REQ-MRG-04, scope=function)
+    """
     exp = rb(ctx.A("CaseFile.TXT"))
     for n in ("casefile.txt", "CASEFILE.TXT", "CaseFile.TXT"):
         try:
@@ -432,6 +448,10 @@ def t_m4(ctx):
 
 @test("M5", "M", "unicode and space names")
 def t_m5(ctx):
+    """Unicode and space names are listed exactly and read the right bytes.
+
+    @relation(REQ-MRG-05, scope=function)
+    """
     names = ["name with spaces.txt", "ünïcödé-名前.txt"]
     listing = os.listdir(ctx.U())
     for n in names:
@@ -442,6 +462,10 @@ def t_m5(ctx):
 
 @test("M6", "M", "big.bin read, SHA-256 matches")
 def t_m6(ctx):
+    """A large file reads with the right SHA-256.
+
+    @relation(REQ-MRG-05, scope=function)
+    """
     t0 = time.perf_counter()
     got = sha_file(ctx.U("big.bin"))
     el = time.perf_counter() - t0
@@ -453,6 +477,10 @@ def t_m6(ctx):
 
 @test("M7", "M", "tool.exe runs from the union")
 def t_m7(ctx):
+    """A program starts from the union.
+
+    @relation(REQ-APP-04, scope=function)
+    """
     r = subprocess.run([ctx.U("tool.exe")], capture_output=True, timeout=60)
     out = r.stdout.decode("cp850", "replace").strip()
     if r.returncode != 0 or not out:
@@ -463,6 +491,10 @@ def t_m7(ctx):
 
 @test("M8", "M", "zero-byte file")
 def t_m8(ctx):
+    """An empty file reads as 0 bytes.
+
+    @relation(REQ-MRG-05, scope=function)
+    """
     p = ctx.U("empty.dat")
     if not os.path.isfile(p):
         raise Fail("empty.dat missing")
@@ -472,6 +504,10 @@ def t_m8(ctx):
 
 @test("M9", "M", "many/ lists exactly 1000 entries")
 def t_m9(ctx):
+    """A folder merged from two branches lists exactly its 1000 names.
+
+    @relation(REQ-MRG-01, scope=function)
+    """
     exp = {r.split("/")[1] for b in ("lowerA", "lowerB") for r in ctx.manifest[b] if r.startswith("many/")}
     seen = os.listdir(ctx.U("many"))
     if len(seen) != len(exp) or set(seen) != exp:
@@ -482,6 +518,10 @@ def t_m9(ctx):
 
 @test("M10", "M", "stat sizes and types match the winning branch")
 def t_m10(ctx):
+    """Size and type come from the winning branch (stat and listing).
+
+    @relation(REQ-MRG-02, scope=function)
+    """
     errs = []
     for rel in ("a.txt", "b.txt", "common.txt", "u.txt", "sub/x.txt", "sub/y.txt", "empty.dat", "big.bin",
                 "onlyB/z.txt", "many/g0499.txt"):
@@ -507,6 +547,10 @@ def t_m10(ctx):
 
 @test("W1", "W", "new file lands in upper only")
 def t_w1(ctx):
+    """A new file lands in upper only.
+
+    @relation(REQ-BR-02, scope=function)
+    """
     data = b"bt new file W1\n"
     wb(ctx.U("bt_new.txt"), data)
     check_union_bytes(ctx, "bt_new.txt", data)
@@ -517,6 +561,10 @@ def t_w1(ctx):
 
 @test("W2", "W", "append to a.txt (copy-up)")
 def t_w2(ctx):
+    """An append copies the lower file up first.
+
+    @relation(REQ-COW-01, REQ-MRG-02, scope=function)
+    """
     old = rb(ctx.A("a.txt"))
     add = b"appended by bt W2\n"
     with open(ctx.U("a.txt"), "ab") as f:
@@ -529,6 +577,10 @@ def t_w2(ctx):
 
 @test("W3", "W", "in-place overwrite in the middle of inplace.dat")
 def t_w3(ctx):
+    """A write in the middle copies the whole file up first.
+
+    @relation(REQ-COW-01, scope=function)
+    """
     old = rb(ctx.A("inplace.dat"))
     with open(ctx.U("inplace.dat"), "r+b") as f:
         f.seek(5000)
@@ -542,6 +594,10 @@ def t_w3(ctx):
 
 @test("W4", "W", "truncate and rewrite trunc.txt")
 def t_w4(ctx):
+    """Truncate and rewrite of a lower file.
+
+    @relation(REQ-COW-01, REQ-MRG-02, scope=function)
+    """
     new = b"rewritten by bt W4\n"
     with open(ctx.U("trunc.txt"), "r+b") as f:
         f.truncate(0)
@@ -556,6 +612,10 @@ def t_w4(ctx):
 
 @test("W5", "W", "atomic save of atomic.txt (temp + os.replace)")
 def t_w5(ctx):
+    """Atomic save (temp file + os.replace) over a lower file.
+
+    @relation(REQ-COW-02, scope=function)
+    """
     new = b"atomically saved by bt W5\n"
     tmp = ctx.U("bt_atomic.tmp")
     with open(tmp, "wb") as f:
@@ -573,6 +633,10 @@ def t_w5(ctx):
 
 @test("W6", "W", "mkdir with nested files")
 def t_w6(ctx):
+    """New nested folders and files land in upper only.
+
+    @relation(REQ-BR-02, scope=function)
+    """
     os.makedirs(ctx.U("bt_newdir/n1/n2"))
     files = {"bt_newdir/f0.txt": b"f0 W6\n", "bt_newdir/n1/f1.txt": b"f1 W6\n", "bt_newdir/n1/n2/f2.txt": b"f2 W6\n"}
     for rel, data in files.items():
@@ -588,6 +652,10 @@ def t_w6(ctx):
 
 @test("W7", "W", "rename ren_me.txt")
 def t_w7(ctx):
+    """Rename of a lower file.
+
+    @relation(REQ-COW-03, scope=function)
+    """
     data = rb(ctx.A("ren_me.txt"))
     os.rename(ctx.U("ren_me.txt"), ctx.U("bt_renamed.txt"))
     check_union_absent(ctx, "ren_me.txt")
@@ -601,6 +669,10 @@ def t_w7(ctx):
 
 @test("W8", "W", "rename the directory ren_dir (with inner/)")
 def t_w8(ctx):
+    """Rename of a lower folder with a sub-folder.
+
+    @relation(REQ-COW-03, scope=function)
+    """
     r1, r2 = rb(ctx.A("ren_dir/r1.txt")), rb(ctx.A("ren_dir/inner/r2.txt"))
     os.rename(ctx.U("ren_dir"), ctx.U("bt_ren_dir"))
     check_union_absent(ctx, "ren_dir")
@@ -619,6 +691,10 @@ def t_w8(ctx):
 
 @test("W9", "W", "change one byte of big.bin (copy-up time)")
 def t_w9(ctx):
+    """One changed byte copies the whole large file up.
+
+    @relation(REQ-COW-01, scope=function)
+    """
     size = ctx.manifest["lowerA"]["big.bin"]["size"]
     off = size // 2
     with open(ctx.A("big.bin"), "rb") as f:
@@ -659,6 +735,10 @@ def t_w9(ctx):
 
 @test("W10", "W", "set mtime and read-only attribute on attrs.txt, then clear")
 def t_w10(ctx):
+    """Set and clear the write time and the read-only attribute of a lower file.
+
+    @relation(REQ-COW-05, scope=function)
+    """
     p = ctx.U("attrs.txt")
     la = ctx.A("attrs.txt")
     lst = os.stat(la)
@@ -703,6 +783,10 @@ def t_w10(ctx):
 
 @test("D1", "D", "delete del_me.txt (lowerA) and del_me_b.txt (lowerB)")
 def t_d1(ctx):
+    """Deleted lower files (lowerA and lowerB) disappear; the branches keep them.
+
+    @relation(REQ-DEL-01, scope=function)
+    """
     os.remove(ctx.U("del_me.txt"))
     os.remove(ctx.U("del_me_b.txt"))
     check_union_absent(ctx, "del_me.txt")
@@ -715,6 +799,10 @@ def t_d1(ctx):
 
 @test("D2", "D", "delete the merged directory del_dir recursively")
 def t_d2(ctx):
+    """Recursive delete of a folder merged from two branches.
+
+    @relation(REQ-DEL-02, scope=function)
+    """
     shutil.rmtree(ctx.U("del_dir"))
     check_union_absent(ctx, "del_dir")
     check_lower_intact(ctx, "lowerA", "del_dir/f1.txt")
@@ -725,6 +813,10 @@ def t_d2(ctx):
 
 @test("D3", "D", "re-create del_me.txt: old text must not come back")
 def t_d3(ctx):
+    """A deleted file created again shows only the new content.
+
+    @relation(REQ-DEL-03, scope=function)
+    """
     if os.path.exists(ctx.U("del_me.txt")):
         ctx.note("del_me.txt was still present (D1 failed?); deleting it first")
         os.remove(ctx.U("del_me.txt"))
@@ -743,6 +835,10 @@ def t_d3(ctx):
 
 @test("D4", "D", "re-create del_dir: old children must not come back")
 def t_d4(ctx):
+    """A deleted folder created again shows only new children.
+
+    @relation(REQ-DEL-03, REQ-FMT-03, scope=function)
+    """
     if os.path.exists(ctx.U("del_dir")):
         ctx.note("del_dir was still present (D2 failed?); deleting it first")
         shutil.rmtree(ctx.U("del_dir"))
@@ -772,6 +868,10 @@ def t_d4(ctx):
 
 @test("D5", "D", "after remount: deletes stay deleted, copy-ups keep content")
 def t_d5(ctx):
+    """Deletes and copy-ups survive an unmount and a new mount.
+
+    @relation(REQ-DEL-04, scope=function)
+    """
     if not ctx.remount_cmd:
         raise Skip("no --remount-cmd given")
     # own operations just before the remount
@@ -829,6 +929,10 @@ def _live_wait(ctx, rel, data=None, absent=False):
 
 @test("L1", "L", "new file in lowerB appears in the union")
 def t_l1(ctx):
+    """A file created directly in lowerB shows up.
+
+    @relation(REQ-LIVE-01, scope=function)
+    """
     rel, data = "bt_live_b.txt", b"written directly into lowerB by bt L1\n"
     ctx.record_ledit("lowerB", rel, "add")
     wb(ctx.B(rel), data)
@@ -841,6 +945,10 @@ def t_l1(ctx):
 
 @test("L2", "L", "live_mod.txt changed in lowerB shows new content")
 def t_l2(ctx):
+    """A file changed directly in lowerB shows the new content.
+
+    @relation(REQ-LIVE-01, scope=function)
+    """
     rel, data = "live_mod.txt", b"modified directly in lowerB by bt L2\n"
     if not os.path.exists(ctx.U(rel)):
         raise Fail("live_mod.txt not visible in the union before the edit")
@@ -856,6 +964,10 @@ def t_l2(ctx):
 
 @test("L3", "L", "live_del.txt deleted in lowerB disappears")
 def t_l3(ctx):
+    """A file deleted directly in lowerB disappears.
+
+    @relation(REQ-LIVE-01, scope=function)
+    """
     rel = "live_del.txt"
     if not os.path.exists(ctx.U(rel)):
         raise Fail("live_del.txt not visible in the union before the edit")
@@ -870,6 +982,10 @@ def t_l3(ctx):
 
 @test("L4", "L", "new file written directly into upper appears")
 def t_l4(ctx):
+    """A file written directly into upper shows up.
+
+    @relation(REQ-LIVE-02, scope=function)
+    """
     if ctx.upper_is_union:
         raise Skip("--upper-is-union: the upper branch is the union itself")
     rel, data = "bt_live_u.txt", b"written directly into upper by bt L4\n"
@@ -883,6 +999,10 @@ def t_l4(ctx):
 
 @test("L5", "L", "new file in lowerA/sub appears")
 def t_l5(ctx):
+    """A file created directly in lowerA/sub shows up and is listed.
+
+    @relation(REQ-LIVE-01, scope=function)
+    """
     rel, data = "sub/bt_live_a.txt", b"written directly into lowerA/sub by bt L5\n"
     os.listdir(ctx.U("sub"))  # list first so a cached listing exists
     ctx.record_ledit("lowerA", rel, "add")
@@ -901,6 +1021,10 @@ def t_l5(ctx):
 
 @test("L6", "L", "change notification on the union for a direct lowerB create")
 def t_l6(ctx):
+    """ReadDirectoryChangesW on the union reports a direct lowerB create.
+
+    @relation(REQ-LIVE-03, scope=function)
+    """
     rel, data = "bt_live_notify.txt", b"written directly into lowerB by bt L6\n"
 
     def act():
@@ -917,6 +1041,10 @@ def t_l6(ctx):
 
 @test("C1", "C", "mmap read")
 def t_c1(ctx):
+    """Memory-mapped read of existing files.
+
+    @relation(REQ-APP-02, scope=function)
+    """
     rel = "many/f0007.txt"
     with open(ctx.U(rel), "rb") as f:
         with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
@@ -934,6 +1062,10 @@ def t_c1(ctx):
 
 @test("C2", "C", "mmap write on a new file")
 def t_c2(ctx):
+    """Memory-mapped write to a new file.
+
+    @relation(REQ-APP-02, scope=function)
+    """
     p = ctx.U("bt_mmap.bin")
     with open(p, "wb") as f:
         f.truncate(65536)
@@ -952,6 +1084,10 @@ def t_c2(ctx):
 
 @test("C3", "C", "byte-range lock and share-mode denial")
 def t_c3(ctx):
+    """A byte-range lock and a share mode refuse conflicting access.
+
+    @relation(REQ-APP-03, scope=function)
+    """
     p = ctx.U("bt_lock.txt")
     wb(p, b"L" * 1000)
     f1 = open(p, "r+b")
@@ -1000,6 +1136,10 @@ def t_c3(ctx):
 
 @test("C4", "C", "ReadDirectoryChangesW sees a create through the union")
 def t_c4(ctx):
+    """ReadDirectoryChangesW on the union reports a create through the union.
+
+    @relation(REQ-LIVE-03, scope=function)
+    """
     rel = "bt_notify.txt"
     seen, names, el = rdcw_watch(ctx.U(), lambda: wb(ctx.U(rel), b"notify C4\n"), rel, max(10.0, ctx.settle))
     if not seen:
@@ -1010,6 +1150,10 @@ def t_c4(ctx):
 
 @test("C5", "C", "git init/add/commit inside the union")
 def t_c5(ctx):
+    """git init, add, commit, fsck inside the union.
+
+    @relation(REQ-APP-04, scope=function)
+    """
     git = shutil.which("git")
     if not git:
         raise Skip("git not found")
@@ -1046,6 +1190,10 @@ def t_c5(ctx):
 
 @test("C6", "C", "robocopy sub/ out of the union")
 def t_c6(ctx):
+    """robocopy copies a folder out of the union.
+
+    @relation(REQ-APP-04, scope=function)
+    """
     dst = tempfile.mkdtemp(prefix="bt_robocopy_")
     try:
         r = subprocess.run(["robocopy", ctx.U("sub"), dst, "/E", "/R:1", "/W:1", "/NP", "/NFL", "/NDL", "/NJH",
@@ -1071,6 +1219,10 @@ def t_c6(ctx):
 
 @test("C7", "C", "path longer than 260 characters")
 def t_c7(ctx):
+    """A path longer than 260 characters.
+
+    @relation(REQ-APP-05, scope=function)
+    """
     seg = "bt_" + "L" * 60
     d = ctx.U("bt_long")
     for i in range(5):
@@ -1123,6 +1275,10 @@ def t_c8(ctx):
 
 @test("C9", "C", "alternate data stream")
 def t_c9(ctx):
+    """Write and read an alternate data stream.
+
+    @relation(REQ-APP-06, scope=function)
+    """
     p = ctx.U("bt_ads.txt")
     wb(p, b"main stream C9\n")
     wb(p + ":bt_stream", b"alternate stream C9\n")
@@ -1142,6 +1298,10 @@ def t_c9(ctx):
 
 @test("C10", "C", "visibility from cmd dir and PowerShell Get-ChildItem")
 def t_c10(ctx):
+    """cmd dir and PowerShell Get-ChildItem list the union.
+
+    @relation(REQ-APP-04, scope=function)
+    """
     r = subprocess.run(["cmd", "/d", "/c", "dir", "/b", "/a", ctx.U()], capture_output=True, timeout=60)
     out = r.stdout.decode("cp850", "replace").splitlines()
     names = {x.strip().lower() for x in out}
@@ -1173,6 +1333,10 @@ for i in range(25):
 
 @test("C11", "C", "100 files from 4 concurrent writer processes")
 def t_c11(ctx):
+    """4 writer processes create 100 files at the same time.
+
+    @relation(REQ-APP-07, scope=function)
+    """
     d = ctx.U("bt_concurrent")
     os.mkdir(d)
     procs = [subprocess.Popen([sys.executable, "-c", C11_WORKER, d, str(k)], stderr=subprocess.PIPE)
@@ -1350,6 +1514,10 @@ def t_i0(ctx):
 
 @test("I1", "I", "lowerA/lowerB untouched apart from recorded L edits")
 def t_i1(ctx):
+    """After the whole battery the lower branches are unchanged (except the recorded L edits).
+
+    @relation(REQ-BR-01, scope=function)
+    """
     st = ctx.state()
     edits = {(e["branch"], e["path"]): e["action"] for e in st["ledits"]}
     snap = st.get("snapshot") or {}

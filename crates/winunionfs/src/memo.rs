@@ -81,6 +81,7 @@ pub fn clear() {
 }
 
 /// lookup through the memo of the current request
+/// @relation(REQ-PERF-01)
 pub fn lookup(u: &Union, upath: &[u16]) -> Option<Hit> {
     let memo = with_create_request(|hint, name| {
         MEMO.with_borrow(

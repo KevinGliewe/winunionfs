@@ -8,7 +8,9 @@ with plain NTFS in --ntfs-dir (default <lab>\ntfs-ref; it must not exist and is 
 Prints one line per check and exits 1 if any check failed. --json writes
 {"checks": [{"id", "title", "status", "detail", "seconds"}]}.
 Changes against the lab copy: the paths come from the command line (the lab version used
-%TEMP%\rustlab-ntfs-ref for R5), and the --json output. The checks themselves are unchanged."""
+%TEMP%\rustlab-ntfs-ref for R5), the --json output (with the name of the check function, for the
+StrictDoc test report) and the docstrings with @relation markers. The checks themselves are
+unchanged."""
 import argparse, ctypes, json, os, sys, threading, time
 from ctypes import wintypes
 
@@ -35,9 +37,9 @@ INVALID = wintypes.HANDLE(-1).value
 def check(name, fn):
     t0 = time.perf_counter()
     try:
-        results.append((name, "PASS", fn() or "", time.perf_counter() - t0))
+        results.append((name, "PASS", fn() or "", time.perf_counter() - t0, fn.__name__))
     except Exception as e:  # noqa
-        results.append((name, "FAIL", f"{type(e).__name__}: {e}", time.perf_counter() - t0))
+        results.append((name, "FAIL", f"{type(e).__name__}: {e}", time.perf_counter() - t0, fn.__name__))
 
 
 def u(*p):
@@ -59,6 +61,10 @@ def read_handle(h, n=4096):
 
 
 def posix_delete_upper_open():
+    """R1: an open upper file deleted with POSIX semantics.
+
+    @relation(REQ-DEL-06, scope=function)
+    """
     p = u("bt_r_posix.txt")
     with open(p, "wb") as f:
         f.write(b"keep me")
@@ -81,6 +87,10 @@ def posix_delete_upper_open():
 
 
 def posix_delete_lower_open():
+    """R2: an open lower file deleted with POSIX semantics; the whiteout is .unionfs\\b.txt_HIDDEN~.
+
+    @relation(REQ-DEL-06, REQ-FMT-01, REQ-FMT-02, scope=function)
+    """
     p = u("b.txt")  # from lowerA
     h = open_shared(p)
     try:
@@ -97,6 +107,10 @@ def posix_delete_lower_open():
 
 
 def rename_keeps_dir_case():
+    """R3: a rename in a lower-only folder creates the upper folder in the lower case.
+
+    @relation(REQ-COW-04, scope=function)
+    """
     # (c): renaming a file inside a lower-only directory must create the upper dir with the lower case
     assert not os.path.exists(os.path.join(UP, "many"))
     os.rename(u("many", "f0001.txt"), u("many", "bt_r_ren.txt"))
@@ -108,6 +122,10 @@ def rename_keeps_dir_case():
 
 
 def delete_failure_rolls_back_whiteout():
+    """R4: a failed upper delete leaves no whiteout; a later delete writes .unionfs\\common.txt_HIDDEN~.
+
+    @relation(REQ-DEL-05, REQ-FMT-02, scope=function)
+    """
     # (b): the whiteout is written first; if the upper delete then fails, it must be rolled back
     p = u("common.txt")
     with open(p, "ab") as f:  # copy-up to upper
@@ -184,6 +202,10 @@ def rename_over_open_target(d):
 
 
 def posix_rename_over_open_target():
+    """R5: os.replace and a POSIX rename onto an open file behave as on NTFS.
+
+    @relation(REQ-COW-07, scope=function)
+    """
     ntfs_dir = NTFS_DIR
     os.makedirs(ntfs_dir, exist_ok=True)
     try:
@@ -196,6 +218,10 @@ def posix_rename_over_open_target():
 
 
 def concurrent_rename_and_stat():
+    """R6: folder renames while 4 threads list and stat below them.
+
+    @relation(REQ-APP-07, scope=function)
+    """
     # (a) is a compile-time property in Rust; this only exercises the code path (rename while
     # other threads stat/open names below the renamed directory)
     os.makedirs(u("bt_r_dir", "in"), exist_ok=True)
@@ -252,12 +278,12 @@ for name, fn in [
     check(name, fn)
 
 bad = 0
-for n, r, d, _s in results:
+for n, r, d, _s, _f in results:
     print(f"{r:5} {n}: {d}")
     bad += r != "PASS"
 if ARGS.json:
-    checks = [{"id": n.split(" ", 1)[0], "title": n.split(" ", 1)[1], "status": r, "detail": d, "seconds": round(s, 3)}
-              for n, r, d, s in results]
+    checks = [{"id": n.split(" ", 1)[0], "title": n.split(" ", 1)[1], "status": r, "detail": d, "seconds": round(s, 3),
+               "function": f} for n, r, d, s, f in results]
     with open(ARGS.json, "w", encoding="utf-8") as f:
         json.dump({"checks": checks}, f, ensure_ascii=False, indent=1)
 sys.exit(1 if bad else 0)

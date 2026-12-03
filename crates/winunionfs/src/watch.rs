@@ -20,6 +20,8 @@ pub struct Ev {
 }
 pub type Queue = Arc<Mutex<Vec<Ev>>>;
 
+/// One notification queue per mount; the watchers fill all of them.
+/// @relation(REQ-LIVE-03)
 #[derive(Default)]
 pub struct NotifyHub {
     queues: RwLock<Vec<Queue>>,
@@ -30,6 +32,8 @@ impl NotifyHub {
         self.queues.write().push(q.clone());
         q
     }
+    /// Queues the events for every mount. A queue that grows past 65536 events is emptied.
+    /// @relation(REQ-MEM-01)
     fn push_all(&self, evs: &[(u32, u32, W)]) {
         for q in self.queues.read().iter() {
             let mut q = q.lock();
@@ -53,6 +57,8 @@ const FILE_NOTIFY_CHANGE_SIZE: u32 = 0x8;
 const FILE_NOTIFY_CHANGE_LAST_WRITE: u32 = 0x10;
 const ERROR_NOTIFY_ENUM_DIR: u32 = 1022;
 
+/// Starts one watcher thread per branch (the upper branch included).
+/// @relation(REQ-LIVE-01, REQ-LIVE-02)
 pub fn spawn(u: Arc<Union>, stop: Arc<Event>) -> Vec<JoinHandle<()>> {
     let mut v = Vec::new();
     for b in 0..u.br.len() {
@@ -67,6 +73,8 @@ pub fn spawn(u: Arc<Union>, stop: Arc<Event>) -> Vec<JoinHandle<()>> {
     v
 }
 
+/// Each change in a branch makes the caches stale and queues a notification with the union path.
+/// @relation(REQ-LIVE-01, REQ-LIVE-02, REQ-LIVE-03)
 fn watch_thread(u: &Union, b: usize, dw: &mut DirWatch, stop: &Event) {
     let mut evs: Vec<(u32, u32, W)> = Vec::new();
     loop {

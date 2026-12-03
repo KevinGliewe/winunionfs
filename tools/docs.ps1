@@ -33,6 +33,9 @@
     pwsh -NoProfile -File tools\docs.ps1
 .EXAMPLE
     pwsh -NoProfile -File tools\docs.ps1 -Serve -Watch
+
+.NOTES
+    @relation(REQ-PRJ-03, scope=file)
 #>
 [CmdletBinding()]
 param(

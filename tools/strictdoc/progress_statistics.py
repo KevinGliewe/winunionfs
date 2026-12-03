@@ -9,6 +9,8 @@ it renders the "Project statistics" screen. The screen shows:
 - the status counts per milestone (M0 to M5);
 - the status counts below each goal;
 - the open items (status Backlog or In progress);
+- for each requirement, how many of its linked tests passed in the reports of
+  docs\\test-reports (or the automated check it relies on);
 - the result of the rule check of tools\\progress.py.
 
 On the web server (tools\\docs.ps1 -Serve) each count links to the search
@@ -147,6 +149,34 @@ class ProgressByMilestoneGenerator:
                     value=f"{item.status}, {item.milestone}",
                 )
             )
+
+        # StrictDoc 0.33.0 shows a test result on the page of the test function and in the
+        # test report, but not on the requirement page. This section puts the results of the
+        # linked tests next to each requirement.
+        results = MetricSection(
+            name="Test results of the linked tests (from docs\\test-reports)", metrics=[]
+        )
+        metrics.append(results)
+        for req in project.requirements:
+            if req.checks and req.status == "Verified":
+                results.metrics.append(
+                    Metric(
+                        name=f"{req.uid} ({req.status})",
+                        value="automated check: " + ", ".join(req.checks),
+                    )
+                )
+                continue
+            if not req.test_functions:
+                continue
+            passed = len(req.test_functions) - len(req.tests_without_pass())
+            failed = req.failed_tests()
+            text = f"{passed} of {len(req.test_functions)} linked tests passed"
+            if failed:
+                text += ", FAILED: " + ", ".join(u.rsplit(".", 1)[-1] for u in failed)
+            missing = [t for t in req.tests_without_pass() if t not in failed]
+            if missing:
+                text += ", no passing result: " + ", ".join(t.rsplit(".", 1)[-1] for t in missing)
+            results.metrics.append(Metric(name=f"{req.uid} ({req.status})", value=text))
 
         rules = MetricSection(name="Rule check (tools\\progress.py --check)", metrics=[])
         metrics.append(rules)

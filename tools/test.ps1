@@ -5,30 +5,43 @@
 #   pwsh -NoProfile -File tools\test.ps1 -Suite unit            only 'cargo test'
 #   pwsh -NoProfile -File tools\test.ps1 -Suite battery -FolderMount -Drive R
 #
-#   -Suite        unit, battery, extra, rust, crash or all (default all); several with commas
+#   -Suite        unit, battery, battery-folder, extra, rust, crash or all (default all); several
+#                 with commas
 #   -Drive        drive letter for the mounted union (default T); it must be free
-#   -FolderMount  run the battery against a folder mount (.work\runs\battery-folder\mnt) instead
-#                 of the drive. The other suites always use the drive (extra adds a folder
-#                 mount for X8).
+#   -FolderMount  "battery" means "battery-folder" (kept for older command lines)
 #   -NoBuild      do not build, even when a source file is newer than the exe
+#   -TimeoutMinutes  time limit for one check script (default 30). A script that runs longer is
+#                 ended, the suite gets an ERROR result, and the union is unmounted.
 #
 # Suites:
-#   unit     cargo test (no mount)
-#   battery  the shared 48-check battery (IDs I0, M1-M10, W1-W10, D1-D5, L1-L6, C1-C11, P1-P4, I1)
-#   extra    extra checks X1-X9
-#   rust     Rust port checks R1-R6
-#   crash    crash in the middle of a delete (CD1)
+#   unit            cargo test (no mount)
+#   battery         the shared 48-check battery (IDs I0, M1-M10, W1-W10, D1-D5, L1-L6, C1-C11,
+#                   P1-P4, I1) on the drive
+#   battery-folder  the same battery on a folder mount (.work\runs\battery-folder\mnt)
+#   extra           extra checks X1-X9 (drive, plus a folder mount for X8)
+#   rust            Rust port checks R1-R6
+#   crash           crash in the middle of a delete (CD1)
+#   all             all of the above
 #
 # For each mount suite the script builds if needed, makes a fresh fixture in .work\runs\<suite>,
 # mounts, runs the checks, and unmounts (also after an error). Results go to .work\results:
 # <suite>.json (id, title, status, detail per check) and <suite>.junit.xml. The expected
 # failures are listed in tests\system\expected-failures.txt. The exit code is 1 when a check
 # fails that is not on that list, or when a suite could not run.
+#
+# After the mount suites, the script also writes StrictDoc test reports into docs\test-reports:
+# battery, extra, rust and crash .pytest.junit.xml (one per test module; the battery report
+# joins the drive and the folder run of this call). StrictDoc links each result to the
+# requirements through the @relation markers of the test functions. A report of a module that
+# did not run in this call is left as it is.
+#
+# @relation(REQ-PRJ-02, scope=file)
 param(
     [string[]]$Suite = @('all'),
     [string]$Drive = 'T',
     [switch]$FolderMount,
-    [switch]$NoBuild
+    [switch]$NoBuild,
+    [ValidateRange(1, 1440)][int]$TimeoutMinutes = 30
 )
 
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -36,9 +49,12 @@ param(
 # With 'pwsh -File', "-Suite battery,extra" arrives as one string: split it at the commas.
 $Suite = @($Suite | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
 foreach ($s in $Suite) {
-    if ($s -notin 'unit', 'battery', 'extra', 'rust', 'crash', 'all') { throw "unknown suite '$s' (use unit, battery, extra, rust, crash or all)" }
+    if ($s -notin 'unit', 'battery', 'battery-folder', 'extra', 'rust', 'crash', 'all') {
+        throw "unknown suite '$s' (use unit, battery, battery-folder, extra, rust, crash or all)"
+    }
 }
-if ($Suite -contains 'all') { $Suite = @('unit', 'battery', 'extra', 'rust', 'crash') }
+if ($Suite -contains 'all') { $Suite = @('unit', 'battery', 'battery-folder', 'extra', 'rust', 'crash') }
+if ($FolderMount) { $Suite = @($Suite | ForEach-Object { if ($_ -eq 'battery') { 'battery-folder' } else { $_ } } | Select-Object -Unique) }
 $Drive = $Drive.TrimEnd(':', '\').ToUpperInvariant() + ':'
 if ($Drive -notmatch '^[A-Z]:$') { throw "not a drive letter: $Drive" }
 
@@ -52,6 +68,7 @@ $Work = Join-Path $RepoRoot '.work'
 $Runs = Join-Path $Work 'runs'
 $Results = Join-Path $Work 'results'
 $SysTests = Join-Path $RepoRoot 'tests\system'
+$CheckTimeout = $TimeoutMinutes * 60
 New-Item -ItemType Directory -Force $Runs, $Results | Out-Null
 
 # Runs a native command, sends its output to the console and to $Log, returns the exit code.
@@ -65,8 +82,36 @@ function Invoke-Logged([string]$Log, [scriptblock]$Block) {
 }
 
 # python -I (isolated: no user site, no script folder on sys.path) -X utf8 (UTF-8 even with -I)
-function Invoke-Python([string]$Log, [string[]]$PyArgs) {
-    return Invoke-Logged $Log { & $Python -I -X utf8 @PyArgs }
+# With -TimeoutSeconds, a watchdog (a thread job) ends the process tree of the python run when it
+# takes longer. It ends only child processes of this script that were not there before the run.
+# Then the function throws, so that the suite gets an ERROR result and the caller unmounts.
+function Invoke-Python([string]$Log, [string[]]$PyArgs, [int]$TimeoutSeconds = 0) {
+    if ($TimeoutSeconds -le 0) { return Invoke-Logged $Log { & $Python -I -X utf8 @PyArgs } }
+    $before = @(Get-Process | Where-Object { try { $_.Parent.Id -eq $PID } catch { $false } } | ForEach-Object Id)
+    $watchdog = Start-ThreadJob -ArgumentList $PID, $TimeoutSeconds, $before -ScriptBlock {
+        param($ParentId, $Seconds, $Before)
+        Start-Sleep -Seconds $Seconds
+        foreach ($c in Get-Process) {
+            $isNewChild = try { $c.Parent.Id -eq $ParentId -and $c.Id -notin $Before } catch { $false }
+            if ($isNewChild) {
+                & taskkill.exe /T /F /PID $c.Id 2>&1 | Out-Null
+                "ended pid $($c.Id) ($($c.ProcessName)) and its child processes"
+            }
+        }
+    }
+    try {
+        $rc = Invoke-Logged $Log { & $Python -I -X utf8 @PyArgs }
+    } finally {
+        Stop-Job -Job $watchdog
+        $ended = @(Receive-Job -Job $watchdog)
+        Remove-Job -Job $watchdog -Force
+    }
+    if ($ended.Count -gt 0) {
+        $msg = "timeout: '$(Split-Path -Leaf $PyArgs[0])' ran longer than $TimeoutSeconds s; " + ($ended -join '; ')
+        Add-Content -LiteralPath $Log $msg
+        throw $msg
+    }
+    return $rc
 }
 
 function Test-BuildNeeded {
@@ -130,11 +175,11 @@ function Invoke-Unit {
     return Write-Result 'unit' $out 'unit' $rc
 }
 
-function Invoke-Battery {
-    $name = if ($FolderMount) { 'battery-folder' } else { 'battery' }
+function Invoke-Battery([bool]$Folder) {
+    $name = if ($Folder) { 'battery-folder' } else { 'battery' }
     $dir = New-Run $name
     $state = Join-Path $dir 'state'
-    if ($FolderMount) {
+    if ($Folder) {
         $union = Join-Path $dir 'mnt'; $where = @{ Folder = $union }; $label = 'winunionfs (folder mount)'
     } else {
         $union = "$Drive\"; $where = @{ Drive = $Drive }; $label = "winunionfs (drive $Drive)"
@@ -144,7 +189,7 @@ function Invoke-Battery {
         $remount = "pwsh -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $SysTests 'remount.ps1')`" -StateDir `"$state`""
         $out = Join-Path $dir 'battery.json'
         $rc = Invoke-Python (Join-Path $dir 'battery.log') @((Join-Path $SysTests 'union_battery.py'), '--union', $union, '--lab', $dir,
-            '--label', $label, '--out', $out, '--upper', (Join-Path $dir 'branches\upper'), '--remount-cmd', $remount)
+            '--label', $label, '--out', $out, '--upper', (Join-Path $dir 'branches\upper'), '--remount-cmd', $remount) $CheckTimeout
         if (-not (Test-Path -LiteralPath $out)) { throw "the battery wrote no result (exit code $rc)" }
     } finally { Dismount-Run $dir }
     return Write-Result 'battery' $out $name
@@ -156,7 +201,7 @@ function Invoke-Extra {
     Mount-Run $dir @{ Drive = $Drive; Folder = $mnt }
     try {
         $raw = Join-Path $dir 'extra-raw.json'
-        $null = Invoke-Python (Join-Path $dir 'extra.log') @((Join-Path $SysTests 'extra_checks.py'), "$Drive\", $dir, '--mnt', $mnt, '--json', $raw)
+        $null = Invoke-Python (Join-Path $dir 'extra.log') @((Join-Path $SysTests 'extra_checks.py'), "$Drive\", $dir, '--mnt', $mnt, '--json', $raw) $CheckTimeout
         if (-not (Test-Path -LiteralPath $raw)) { throw 'extra_checks.py wrote no result' }
     } finally { Dismount-Run $dir }
     return Write-Result 'checks' $raw 'extra'
@@ -167,7 +212,7 @@ function Invoke-Rust {
     Mount-Run $dir @{ Drive = $Drive }
     try {
         $raw = Join-Path $dir 'rust-raw.json'
-        $null = Invoke-Python (Join-Path $dir 'rust.log') @((Join-Path $SysTests 'rust_checks.py'), "$Drive\", $dir, '--ntfs-dir', (Join-Path $dir 'ntfs-ref'), '--json', $raw)
+        $null = Invoke-Python (Join-Path $dir 'rust.log') @((Join-Path $SysTests 'rust_checks.py'), "$Drive\", $dir, '--ntfs-dir', (Join-Path $dir 'ntfs-ref'), '--json', $raw) $CheckTimeout
         if (-not (Test-Path -LiteralPath $raw)) { throw 'rust_checks.py wrote no result' }
     } finally { Dismount-Run $dir }
     return Write-Result 'checks' $raw 'rust'
@@ -184,7 +229,7 @@ function Invoke-Crash {
         $pidFile = Get-ChildItem -LiteralPath (Join-Path $dir 'state') -Filter 'pid-*.json' | Select-Object -First 1
         $fsPid = [int](Get-Content -LiteralPath $pidFile.FullName -Raw | ConvertFrom-Json).Pid
         Add-Content -LiteralPath $log 'phase 1 (hooked process):'
-        $null = Invoke-Python $log @($script, "$Drive\", $dir, '1')
+        $null = Invoke-Python $log @($script, "$Drive\", $dir, '1') $CheckTimeout
         $proc = Get-Process -Id $fsPid -ErrorAction SilentlyContinue
         if ($proc) { $null = $proc.WaitForExit(10000); $proc.Refresh() }
         $ended = -not $proc -or $proc.HasExited
@@ -195,7 +240,7 @@ function Invoke-Crash {
     Mount-Run $dir @{ Drive = $Drive }
     try {
         Add-Content -LiteralPath $log 'phase 2 (after remount):'
-        $null = Invoke-Python $log @($script, "$Drive\", $dir, '2', '--json', $raw)
+        $null = Invoke-Python $log @($script, "$Drive\", $dir, '2', '--json', $raw) $CheckTimeout
     } finally { Dismount-Run $dir }
     if (-not (Test-Path -LiteralPath $raw)) { throw 'crash_delete.py wrote no result' }
     if (-not $ended) {
@@ -222,13 +267,14 @@ if ($needsMount) {
 $bad = 0
 $names = @()
 foreach ($s in $Suite) {
-    $name = if ($s -eq 'battery' -and $FolderMount) { 'battery-folder' } else { $s }
+    $name = $s
     $names += $name
     Write-Host "`n=== suite $name ==="
     try {
         $rc = switch ($s) {
             'unit' { Invoke-Unit }
-            'battery' { Invoke-Battery }
+            'battery' { Invoke-Battery $false }
+            'battery-folder' { Invoke-Battery $true }
             'extra' { Invoke-Extra }
             'rust' { Invoke-Rust }
             'crash' { Invoke-Crash }
@@ -254,6 +300,16 @@ foreach ($n in $names) {
     Write-Host $line
 }
 $summary | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $Results 'summary.json') -Encoding utf8
+
+# StrictDoc test reports (pytest dialect) of the mount suites that ran in this call.
+$systemNames = @($names | Where-Object { $_ -ne 'unit' })
+if ($systemNames.Count -gt 0) {
+    Write-Host "`n=== StrictDoc test reports (docs\test-reports) ==="
+    $reports = Join-Path $RepoRoot 'docs\test-reports'
+    $rc = Invoke-Python (Join-Path $Results 'pytest-reports.log') @((Join-Path $SysTests 'results.py'), 'pytest',
+        '--results', $Results, '--suites', ($systemNames -join ','), '--out', $reports)
+    if ($rc -ne 0) { Write-Host 'some StrictDoc test reports could not be written (see above)'; $bad++ }
+}
 if ($bad) { Write-Host "RESULT: FAILED ($bad suite(s) with unexpected failures or errors)"; exit 1 }
 Write-Host 'RESULT: OK (no unexpected failures)'
 exit 0

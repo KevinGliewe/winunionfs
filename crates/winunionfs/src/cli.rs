@@ -8,6 +8,7 @@ use crate::win::W;
 use crate::wstr::{self, w};
 
 /// The settings for a mount, with the defaults of the lab version applied.
+/// @relation(REQ-CLI-04)
 pub struct Options {
     pub mounts: Vec<String>,
     pub branches: Vec<Branch>,
@@ -49,6 +50,7 @@ pub enum CliError {
 /// Parses the command line. `args[0]` is the program name. `is_dir` gets the full branch path
 /// (see [`full_branch_path`]). `open_log` gets the argument of `--log` and returns false when the
 /// file cannot be opened. `--stop` ends the parsing at once, as before.
+/// @relation(REQ-CLI-01, REQ-CLI-02, REQ-CLI-03, REQ-CLI-04, REQ-CLI-05, REQ-LIVE-04)
 pub fn parse(args: &[String], is_dir: impl Fn(&[u16]) -> bool, mut open_log: impl FnMut(&str) -> bool) -> Result<Command, CliError> {
     let mut mounts: Vec<String> = Vec::new();
     let mut branches: Vec<Branch> = Vec::new();
@@ -137,6 +139,8 @@ pub fn parse(args: &[String], is_dir: impl Fn(&[u16]) -> bool, mut open_log: imp
 }
 
 /// "\\?\C:\x\y" (or "\\?\UNC\server\share\x") without a trailing backslash
+/// The `\\?\` prefix lets the branch paths grow past 260 characters.
+/// @relation(REQ-CLI-01, REQ-APP-05)
 pub fn full_branch_path(p: &str) -> Option<W> {
     let abs = std::path::absolute(p).ok()?;
     let mut s: W = abs.as_os_str().encode_wide_vec();

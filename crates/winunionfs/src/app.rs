@@ -17,6 +17,8 @@ use crate::{fs, log, watch};
 /// Notification queue drain interval of the crate's timer (ms).
 const NOTIFY_INTERVAL_MS: u32 = 10;
 
+/// Prints the usage text and ends the program with exit code 2.
+/// @relation(REQ-CLI-04, REQ-CLI-05)
 fn usage() -> ! {
     eprint!(
         "usage: winunionfs -m MOUNTPOINT [-m MOUNTPOINT2] [--rw DIR] --ro DIR [--ro DIR ...] [options]\n\
@@ -41,10 +43,13 @@ fn usage() -> ! {
 }
 
 /// Name of the event that `--stop PID` sets to stop the instance with that PID.
+/// @relation(REQ-CLI-03)
 pub fn stop_event_name(pid: u32) -> W {
     w(&format!("Local\\WinUnionFsNative-stop-{}", pid))
 }
 
+/// `--stop PID`: sets the stop event of that instance and waits until the process has ended.
+/// @relation(REQ-CLI-03)
 fn stop_other(pid: u32, wait_ms: u32) -> i32 {
     let Some(ev) = Event::open(&stop_event_name(pid)) else {
         eprintln!("no running instance with pid {}", pid);
@@ -60,6 +65,7 @@ fn stop_other(pid: u32, wait_ms: u32) -> i32 {
 /// Settings the crate does not expose: the struct Version (without it WinFsp reads only the V0
 /// part of the parameters and ignores every timeout except FileInfoTimeout) and the
 /// *TimeoutValid flags.
+/// @relation(REQ-CLI-04)
 fn set_v1_params(vp: &mut VolumeParams) {
     // SAFETY: `VolumeParams` is `#[repr(transparent)]` over `FSP_FSCTL_VOLUME_PARAMS` in winfsp
     // 0.13.2 (the version is pinned with "=" in Cargo.toml), so the cast reinterprets the same
@@ -75,6 +81,12 @@ fn set_v1_params(vp: &mut VolumeParams) {
 /// Runs the program with the process command line. Never returns: it ends the process with the
 /// exit code (0 = clean stop, 1 = mount failed, 2 = bad command line, 3 = `--stop` timed out,
 /// 1129 = WinFsp DLL not found).
+///
+/// It loads WinFsp at run time, mounts every `-m` mount point on one shared `Union`, announces
+/// POSIX unlink and rename, starts the branch watchers (or not, with `--no-watch`) and waits
+/// for the stop event (`--stop` or Ctrl+C). The volume parameters make the union look like NTFS
+/// to programs (case-insensitive, case-preserving, named streams, persistent ACLs).
+/// @relation(REQ-APP-01, REQ-APP-04, REQ-CLI-02, REQ-CLI-03, REQ-DEL-06, REQ-LIVE-01, REQ-LIVE-04, REQ-SYS-01, REQ-SYS-02)
 pub fn run() -> ! {
     let args: Vec<String> = std::env::args().collect();
     let is_dir = |f: &[u16]| win::get_attributes(f).is_some_and(|at| at & win::FILE_ATTRIBUTE_DIRECTORY != 0);

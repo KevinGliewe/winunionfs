@@ -43,8 +43,10 @@ def create_config() -> ProjectConfig:
             "/output/**",
         ],
         # Source files that may carry @relation markers: the Rust code, the
-        # Python system tests and the repository scripts.
+        # Python system tests, the repository scripts and the workspace
+        # Cargo.toml (its lint settings enforce REQ-CODE-01 and REQ-CODE-02).
         include_source_paths=[
+            "/Cargo.toml",
             "/crates/**.rs",
             "/tests/**.py",
             "/tools/**.py",

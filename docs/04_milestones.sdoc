@@ -32,8 +32,9 @@ STATEMENT: >>>
 Scope: the repository, the imported code, the imported tests, and this
 tracking. All requirements that the lab version already meets belong to M0.
 
-Done when: the code builds in the repository, the system tests ran here, and
-each provisional "Verified" status is confirmed or corrected.
+Done when: every M0 requirement is Verified. The code builds in the
+repository and the system tests run here. The M0 requirements with the status
+Implemented still need the test that their VERIFICATION field names.
 <<<
 
 [[/SECTION]]
@@ -61,11 +62,12 @@ TITLE: M2 WinFsp crate gaps
 
 [TEXT]
 STATEMENT: >>>
-Scope: OPEN-06 to OPEN-08, the gaps of the winfsp crate. Each one needs a fix
-in the crate or a maintained patch.
+Scope: OPEN-06 to OPEN-08 and OPEN-19, the gaps of the winfsp crate. Each one
+needs a fix in the crate or a maintained patch.
 
 Done when: the unsafe cast and the exact version pin are gone, large security
-descriptors work, and notifications no longer go through the polling timer.
+descriptors work, notifications no longer go through the polling timer, and
+memo.rs needs no unsafe block.
 <<<
 
 [[/SECTION]]
@@ -75,8 +77,9 @@ TITLE: M3 Speed and benchmarks
 
 [TEXT]
 STATEMENT: >>>
-Scope: OPEN-18 (benchmark harness in the repository) and OPEN-09 (folder
-listing speed). OPEN-18 comes first, because OPEN-09 needs repeatable
+Scope: OPEN-18 (benchmark harness in the repository), OPEN-09 (folder
+listing speed), and the two measured limits REQ-PERF-01 (speed) and
+REQ-MEM-01 (memory). OPEN-18 comes first, because the others need repeatable
 measurements.
 
 Done when: the benchmark runs from the repository and REQ-PERF-01 and

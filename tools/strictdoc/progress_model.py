@@ -11,8 +11,9 @@ Parent relations and the links to source files (@relation markers in the code
 and in the tests, and File relations in the documents).
 """
 
+import re
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 STATUSES: List[str] = [
     "Backlog",
@@ -32,9 +33,24 @@ MILESTONE_TITLES: Dict[str, str] = {
     "M5": "Release",
 }
 
-# Where a linked file lives decides what it counts as.
-SOURCE_PREFIXES = ("crates/", "tools/")
+# Where a linked file lives decides what it counts as. The root Cargo.toml holds the workspace
+# lint settings, which enforce some requirements.
+SOURCE_PREFIXES = ("crates/", "tools/", "Cargo.toml")
 TEST_PREFIXES = ("tests/",)
+
+# Automated checks that are not tests. A requirement names them in its VERIFICATION field with
+# a line "Automated check: NAME[, NAME]". Such a requirement may be "Verified" without a linked
+# test: it needs a linked source location (the place that enforces it, for example the lint
+# setting), and with --require-passing-tests each named check must be reported as passed in
+# this run (tools\progress.py --checks-passed NAME,...; tools\check.ps1 does that for the
+# checks it ran successfully).
+CHECKS: Dict[str, str] = {
+    "build": "tools\\build.ps1 (release build) with no warning in its output",
+    "lint": "tools\\build.ps1 -Check (rustfmt check, clippy on all targets, warnings are errors)",
+    "docs": "tools\\docs.ps1 (StrictDoc export without warnings)",
+    "system": "tools\\test.ps1 -Suite all (all system suites, no unexpected failure)",
+}
+_CHECK_LINE = re.compile(r"Automated check:\s*([a-z]+(?:\s*,\s*[a-z]+)*)")
 
 
 @dataclass
@@ -49,14 +65,29 @@ class Item:
     milestone: Optional[str] = None
     has_comment: bool = False
     has_rationale: bool = False
+    # Names from "Automated check: ..." lines of the VERIFICATION field.
+    checks: List[str] = field(default_factory=list)
     parents: List[str] = field(default_factory=list)
     source_links: List[str] = field(default_factory=list)
     test_links: List[str] = field(default_factory=list)
     # (test result UID, PASSED/FAILED/SKIPPED) from JUnit XML reports.
     test_results: List[Tuple[str, str]] = field(default_factory=list)
+    # The linked test functions as (path, first line, last line), and the results of each one.
+    test_functions: List[Tuple[str, int, int]] = field(default_factory=list)
+    results_by_test: Dict[Tuple[str, int, int], List[Tuple[str, str]]] = field(default_factory=dict)
 
     def failed_tests(self) -> List[str]:
         return [uid for uid, status in self.test_results if status == "FAILED"]
+
+    def tests_without_pass(self) -> List[str]:
+        """The linked test functions that have no PASSED result (named by result UID or by
+        file and line)."""
+        missing = []
+        for key in self.test_functions:
+            results = self.results_by_test.get(key, [])
+            if not any(status == "PASSED" for _, status in results):
+                missing.append(results[0][0] if results else f"{key[0]}:{key[1]}")
+        return missing
 
 
 @dataclass
@@ -167,6 +198,7 @@ def collect(traceability_index) -> Project:  # noqa: ANN001
                 milestone=_field(node, "MILESTONE"),
                 has_comment=bool(_field(node, "COMMENT")),
                 has_rationale=bool(_field(node, "RATIONALE")),
+                checks=verification_checks(_field(node, "VERIFICATION") or ""),
             )
             item.parents = [
                 p.reserved_uid or "?"
@@ -174,9 +206,14 @@ def collect(traceability_index) -> Project:  # noqa: ANN001
             ]
             paths = file_index.map_reqs_uids_to_paths.get(uid, [])
             _classify(paths, item)
-            if item.test_links and results_by_range:
+            if item.test_links:
                 for key in _marker_ranges(file_index, node):
-                    item.test_results.extend(results_by_range.get(key, []))
+                    if not key[0].startswith(TEST_PREFIXES) or key in item.results_by_test:
+                        continue
+                    results = results_by_range.get(key, [])
+                    item.test_functions.append(key)
+                    item.results_by_test[key] = results
+                    item.test_results.extend(results)
             if node.node_type == "GOAL":
                 project.goals.append(item)
             else:
@@ -186,14 +223,36 @@ def collect(traceability_index) -> Project:  # noqa: ANN001
     return project
 
 
+def verification_checks(text: str) -> List[str]:
+    """The check names of all "Automated check: a, b" lines in a VERIFICATION text."""
+    names: List[str] = []
+    for match in _CHECK_LINE.finditer(text):
+        for name in match.group(1).split(","):
+            name = name.strip()
+            if name and name not in names:
+                names.append(name)
+    return names
+
+
 def check(
     project: Project,
     *,
     require_test_links: bool,
     require_source_links: bool,
     require_passing_tests: bool = False,
+    checks_passed: Optional[Set[str]] = None,
 ) -> List[str]:
-    """Return a list of broken rules; an empty list means all rules hold."""
+    """Return a list of broken rules; an empty list means all rules hold.
+
+    A "Verified" requirement is proven either by tests (a linked test, and with
+    require_passing_tests a PASSED JUnit result for every linked test function and no failed
+    result) or by the automated checks named in its VERIFICATION field (a linked source
+    location, and with require_passing_tests every named check in checks_passed).
+
+    checks_passed is trusted input: nothing here can tell whether the caller really ran the
+    checks. tools\\check.ps1 passes only the checks that it ran successfully in the same call.
+    """
+    passed = checks_passed or set()
     problems: List[str] = []
     for uid in project.duplicate_uids:
         problems.append(f"{uid}: UID is used more than once")
@@ -217,15 +276,44 @@ def check(
                 problems.append(f"{where}: parent {parent} is not a goal or requirement")
         if req.status == "Not planned" and not (req.has_comment or req.has_rationale):
             problems.append(f"{where}: 'Not planned' needs a reason in COMMENT or RATIONALE")
-        if require_test_links and req.status == "Verified" and not req.test_links:
+        for name in req.checks:
+            if name not in CHECKS:
+                problems.append(f"{where}: unknown automated check '{name}' (known: {', '.join(CHECKS)})")
+        by_check = req.status == "Verified" and bool(req.checks)
+        if by_check:
+            if require_test_links and not req.source_links:
+                problems.append(
+                    f"{where}: 'Verified' by automated check but no linked source location "
+                    "(the place that enforces it)"
+                )
+            if require_passing_tests:
+                missing = [n for n in req.checks if n not in passed]
+                if missing:
+                    problems.append(
+                        f"{where}: 'Verified' by automated check, but not reported as passed: "
+                        + ", ".join(missing)
+                    )
+                if req.failed_tests():
+                    problems.append(
+                        f"{where}: 'Verified' but test(s) failed: " + ", ".join(req.failed_tests())
+                    )
+        if require_test_links and req.status == "Verified" and not by_check and not req.test_links:
             problems.append(f"{where}: 'Verified' but no linked test")
-        if require_passing_tests and req.status == "Verified":
+        if require_passing_tests and req.status == "Verified" and not by_check:
             if not req.test_results:
                 problems.append(f"{where}: 'Verified' but no test result in a JUnit report")
             elif req.failed_tests():
                 problems.append(
                     f"{where}: 'Verified' but test(s) failed: "
                     + ", ".join(req.failed_tests())
+                )
+            # Every linked test must have passed, not just one of them: a test that did not run
+            # (no result) or was skipped proves nothing.
+            without_pass = req.tests_without_pass()
+            if without_pass and req.test_results:
+                problems.append(
+                    f"{where}: 'Verified' but linked test(s) without a passing result: "
+                    + ", ".join(without_pass)
                 )
         if (
             require_source_links

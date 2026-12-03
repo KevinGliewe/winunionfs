@@ -21,11 +21,29 @@ below each goal, and the open items (status Backlog or In progress).
   linked source location (a @relation marker or File relation in crates/ or
   tools/).
 
-- with --require-passing-tests: "Verified" needs at least one JUnit XML test
-  result of a linked test, and none of these results may be FAILED.
+- with --require-passing-tests: "Verified" needs a PASSED JUnit XML test
+  result for every linked test function, and none of the results may be
+  FAILED. A linked test without a result (it did not run, or it was skipped)
+  breaks the rule.
 
-The link rules are off by default, because the @relation markers in the code
-and tests are added in a later step. --strict turns on the two link rules.
+Requirements that an automated check enforces instead of a test (a lint, a
+build rule): the VERIFICATION field names the check on a line
+"Automated check: NAME[, NAME]". The known names are build, lint, docs and
+system (see CHECKS in tools\\strictdoc\\progress_model.py). Such a requirement
+may be "Verified" without a linked test. Then --require-test-links demands a
+linked source location instead (the place that enforces the rule, for example
+the lint setting in Cargo.toml), and --require-passing-tests demands that each
+named check is listed in --checks-passed. tools\\check.ps1 passes the checks
+that it ran successfully in the same call, so a check counts only when it ran.
+progress.py itself cannot see whether the checks ran: --checks-passed is
+trusted input, and no file records the checks of an earlier call.
+
+The test reports in docs\\test-reports are not checked for their age. A report
+of a suite that did not run in the last call of tools\\test.ps1 stays as it
+was, so run tools\\check.ps1 -System (all suites) before you trust
+--require-passing-tests.
+
+The link rules are off by default. --strict turns on the two link rules.
 
 Test results: StrictDoc reads pytest JUnit XML files named
 *.pytest.junit.xml (and *.nextest.junit.xml from cargo-nextest) that lie in
@@ -38,7 +56,9 @@ The data comes from StrictDoc's own API (the traceability index that the HTML
 export also uses), not from parsing the .sdoc text.
 
 Exit codes: 0 = fine, 1 = a rule is broken (--check), 2 = StrictDoc could not
-read the documents.
+read the documents (for example an unknown STATUS or MILESTONE value, a UID
+that is used twice, or a parent that does not exist; StrictDoc itself refuses
+these, and its message is shown).
 """
 
 import argparse
@@ -83,9 +103,17 @@ def build_index():  # noqa: ANN201
         sys.stderr.write(log.getvalue())
         sys.stderr.write(error.to_print_message() + "\n")
         sys.exit(2)
-    except Exception:
+    except SystemExit:
+        # StrictDoc prints a parse error (for example an unknown STATUS value or a
+        # duplicate UID) to stdout, which is captured here, and then calls sys.exit(1).
+        # Show its message and use the exit code for "could not read the documents".
         sys.stderr.write(log.getvalue())
-        raise
+        sys.stderr.write("StrictDoc could not read the documents (see the message above).\n")
+        sys.exit(2)
+    except Exception as error:  # noqa: BLE001
+        sys.stderr.write(log.getvalue())
+        sys.stderr.write(f"StrictDoc could not read the documents: {type(error).__name__}: {error}\n")
+        sys.exit(2)
 
     # StrictDoc prints its progress to stdout. Pass on only the lines that
     # look like warnings or errors.
@@ -140,10 +168,26 @@ def report(project: pm.Project) -> None:
     linked_src = sum(1 for r in project.requirements if r.source_links)
     linked_test = sum(1 for r in project.requirements if r.test_links)
     with_results = sum(1 for r in project.requirements if r.test_results)
+    passing = sum(
+        1 for r in project.requirements if r.test_results and not r.failed_tests()
+        and any(status == "PASSED" for _, status in r.test_results)
+    )
+    all_passing = sum(
+        1 for r in project.requirements if r.test_functions and not r.failed_tests()
+        and not r.tests_without_pass()
+    )
     print(
         f"Links: {linked_src} requirement(s) with a source location, "
-        f"{linked_test} with a test, {with_results} with a JUnit test result"
+        f"{linked_test} with a test, {with_results} with a JUnit test result "
+        f"({passing} with a passing result and no failed one, {all_passing} with a "
+        "passing result for every linked test)"
     )
+    by_check = [r for r in project.requirements if r.checks]
+    if by_check:
+        print()
+        print("Proven by an automated check (VERIFICATION 'Automated check: ...')")
+        for item in by_check:
+            print(f"  {item.uid:<11} {item.status:<12} {', '.join(item.checks)}")
     failing = [r for r in project.requirements if r.failed_tests()]
     if failing:
         print()
@@ -164,6 +208,13 @@ def main() -> int:
         action="store_true",
         help="'Verified' needs a JUnit test result of a linked test, and none of them may fail",
     )
+    parser.add_argument(
+        "--checks-passed",
+        default="",
+        metavar="NAMES",
+        help="comma-separated automated checks that passed in this run ("
+        + ", ".join(pm.CHECKS) + "); used with --require-passing-tests",
+    )
     parser.add_argument("--strict", action="store_true", help="both link rules")
     parser.add_argument("--quiet", action="store_true", help="with --check: print only problems")
     args = parser.parse_args()
@@ -179,11 +230,16 @@ def main() -> int:
     need_tests = args.require_test_links or args.strict
     need_source = args.require_source_links or args.strict
     need_results = args.require_passing_tests
+    checks_passed = {n.strip() for n in args.checks_passed.split(",") if n.strip()}
+    unknown = sorted(checks_passed - set(pm.CHECKS))
+    if unknown:
+        parser.error("unknown check name(s) in --checks-passed: " + ", ".join(unknown))
     problems = pm.check(
         project,
         require_test_links=need_tests,
         require_source_links=need_source,
         require_passing_tests=need_results,
+        checks_passed=checks_passed,
     )
     rules = "basic rules"
     extra = []
@@ -193,6 +249,7 @@ def main() -> int:
         extra.append("source links")
     if need_results:
         extra.append("passing test results")
+        extra.append("checks passed: " + (", ".join(sorted(checks_passed)) or "none"))
     if extra:
         rules += " + " + " + ".join(extra)
     print()

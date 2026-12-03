@@ -34,10 +34,14 @@ Test: a crash test that stops the process between the marker steps (test
 option like ``--test-crash-in-delete``), then a remount and a listing.
 <<<
 COMMENT: >>>
-Gap: the code removes the ``_HIDDEN~`` marker before it writes the
-``_OPAQUE~`` marker. A kill between the two steps leaves neither marker, so the
-old lower content shows again. Found by code reading, not reproduced.
-Possible fix: write the opaque marker first.
+Gap: ``Union::clear_whiteout_for_new_entry`` in union.rs removes the
+``_HIDDEN~`` marker (``delete_marker``) before it writes the ``_OPAQUE~``
+marker (``add_opaque``). A kill between the two steps leaves neither marker,
+so the old lower content shows again below the new folder. The same function
+runs for the target of a rename (``Union::rename``), so a folder renamed onto
+a deleted name has the same window. Found by code reading and confirmed by a
+second reading on 2026-12-03, not reproduced. Possible fix: write the opaque
+marker first.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -57,9 +61,11 @@ VERIFICATION: >>>
 Test: a crash test with a stop between copy-up and whiteout, then a remount.
 <<<
 COMMENT: >>>
-Gap: the rename copies the file up under the new name before it writes the
-whiteout for the old name. A kill in between leaves the file visible under both
-names. Found by code reading, not reproduced.
+Gap: ``Union::rename`` in union.rs copies the file up under the new name
+(``copy_file_to_upper``) before it writes the whiteout for the old name
+(``add_whiteout``, the last step). A kill in between leaves the file visible
+under both names. Found by code reading and confirmed by a second reading on
+2026-12-03, not reproduced.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -79,8 +85,15 @@ Test: a crash test with a stop after the child markers are dropped, then a
 remount.
 <<<
 COMMENT: >>>
-Gap: the rename of a folder drops the markers of its children before it writes
-the whiteout for the old name. Found by code reading, not reproduced.
+Gap: for a folder that also exists in a lower branch, ``Union::rename`` in
+union.rs copies the folder tree up (``copy_up_tree``), moves the upper folder
+to the new name (``move_replace``), drops the markers of its children
+(``delete_meta_subtree``) and only then writes the whiteout for the old name
+(``add_whiteout``). A kill after the move shows the lower folder again under
+the old name, so the folder is visible under both names. A kill after the
+markers are dropped also brings back the children that had been deleted below
+the old name. Found by code reading and confirmed by a second reading on
+2026-12-03, not reproduced.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -100,9 +113,11 @@ Test: the kill-during-delete probe of the lab (40 kills) with 0 lost deletes.
 <<<
 COMMENT: >>>
 Gap: in 6 of 40 kills a delete was lost although DeleteFile had already
-returned success. Cause: WinFsp finishes a delete only when the file is closed
-(Cleanup); when the process dies, WinFsp completes the pending Cleanup without
-the file system. Found by the second engineer. Completed deletes never came
+returned success (lab file ``verify\results\killdel2-kd3.json``). Cause:
+WinFsp finishes a delete only when the file is closed (Cleanup). WinUnionFs
+writes the whiteout only there (``cleanup`` in fs.rs calls
+``Union::delete_node`` in union.rs). When the process dies, WinFsp completes
+the pending Cleanup without the file system. Found by the second engineer. Completed deletes never came
 back, and no old lower text came back. To investigate: record the whiteout
 earlier, for example when the delete flag is set.
 <<<
@@ -124,8 +139,13 @@ VERIFICATION: >>>
 Test: a fault injection that makes the watcher call fail once, then L1 to L5.
 <<<
 COMMENT: >>>
-Gap: the watcher thread ends for good after such an error. Live changes then
-show only after the cache timeouts, and no one is told. Found by code reading.
+Gap: in ``watch_thread`` (watch.rs), the case ``WatchResult::Error`` writes
+one log line and ends the loop, so the watcher thread of that branch ends for
+good. It does not make the caches stale first. When ``DirWatch::new`` fails
+at start (``spawn`` in watch.rs), that branch gets no watcher at all, also
+with only a log line. Live changes then show only after the cache timeouts,
+and only the log file (``--log``) tells about it. Found by code reading and
+confirmed by a second reading on 2026-12-03.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -146,7 +166,11 @@ afterwards.
 <<<
 COMMENT: >>>
 Gap: catch_unwind covers only the file system callbacks (inside the winfsp
-crate). A panic in a watcher thread ends that thread without notice.
+crate, ``interface.rs``). ``spawn`` in watch.rs starts the watcher threads
+with ``std::thread::spawn`` and no ``catch_unwind``, so a panic in
+``watch_thread`` ends that thread. Rust then prints the panic message to the
+console, if there is one; the log file gets nothing, and the watcher is not
+started again. Confirmed by code reading on 2026-12-03.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -171,8 +195,16 @@ change the crash order of OPEN-01 to OPEN-04 safely. This item runs alongside
 the other milestones; it is placed in M1 because the crash fixes need it first.
 <<<
 COMMENT: >>>
-Gap: unit tests cover little of the logic. The repository has first unit test
-files for the union and string modules; their coverage is not measured.
+Gap: unit tests cover little of the logic. State on 2026-12-03: 25 unit tests
+(``cargo test``), all passing. They are in ``src\union\tests.rs`` (9: marker
+names, whiteout and opaque logic, loading markers from disk, paths),
+``src\wstr\tests.rs`` (7: path and case helpers), ``src\cli.rs`` (8: the option
+parser) and ``src\app.rs`` (1: the stop event name). Their coverage is not
+measured.
+
+The results of the Rust unit tests are not linked to the requirements yet.
+StrictDoc can read them only as a cargo-nextest JUnit report, and cargo-nextest
+is not installed. So no requirement relies on a unit test for its status.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -253,6 +285,32 @@ RELATIONS:
 - TYPE: Parent
   VALUE: REQ-LIVE-03
 
+[REQUIREMENT]
+UID: OPEN-19
+STATUS: Backlog
+MILESTONE: M2
+TITLE: Request data without unsafe code
+STATEMENT: >>>
+The per-request lookup memo (memo.rs) shall read the request hint and the
+requested file name through the safe API of the winfsp crate, without an
+unsafe block.
+<<<
+VERIFICATION: >>>
+Inspection: memo.rs has no unsafe block; the battery passes.
+<<<
+COMMENT: >>>
+Gap: the crate hands out the WinFsp request only as a reference to its fixed
+part, and the file name lies behind that part. Reading it through the
+reference would be undefined behaviour. So ``with_create_request`` in memo.rs
+reads it through the raw pointer from ``FspFileSystemGetOperationContext``,
+in two documented unsafe blocks. This is gap 5 of the lab README. Added by the
+verification of 2026-12-03: the other crate gaps had open items, this one had
+none.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-CODE-04
+
 [[/SECTION]]
 
 [[SECTION]]
@@ -275,7 +333,8 @@ COMMENT: >>>
 Gap: in paired runs the Rust version was 9 to 21 percent slower; in an isolated
 test both were equal (1594 against 1584 microseconds). The time inside the
 ReadDirectory handler was also equal. Cause unknown. The 3 percent limit is a
-proposal.
+proposal of the agent that set up this tracking. The project owner has not
+confirmed it.
 <<<
 RELATIONS:
 - TYPE: Parent

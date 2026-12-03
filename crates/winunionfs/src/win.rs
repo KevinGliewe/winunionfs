@@ -5,6 +5,8 @@
 //! NUL-terminated path the API wants, makes ONE Win32 call and turns the result into
 //! `io::Result` / `Option`. Handles are owned by `std::fs::File` or `OwnedHandle`, so they are
 //! closed exactly once, by `Drop`.
+//!
+//! @relation(REQ-CODE-04, scope=file)
 
 use std::ffi::c_void;
 use std::fs::File;
@@ -184,6 +186,7 @@ pub fn set_allocation(f: &File, size: u64) -> io::Result<()> {
     set_info(f, FS::FileAllocationInfo, &FS::FILE_ALLOCATION_INFO { AllocationSize: size as i64 })
 }
 /// POSIX delete: the name goes away at once, open handles keep working (NTFS, Windows 10 1709+).
+/// @relation(REQ-DEL-06)
 pub fn set_posix_delete(f: &File) -> io::Result<()> {
     const DELETE: u32 = 0x1;
     const POSIX: u32 = 0x2;
@@ -209,6 +212,7 @@ pub fn attribute_tag(f: &File) -> io::Result<u32> {
 
 /// Rename `src` to `dst` (full paths) through a handle with FileRenameInfoEx and POSIX semantics:
 /// an existing target is replaced even while it is open (with FILE_SHARE_DELETE).
+/// @relation(REQ-COW-07)
 pub fn rename_posix(src: &[u16], dst: &[u16], replace: bool) -> io::Result<()> {
     const REPLACE_IF_EXISTS: u32 = 0x1;
     const POSIX: u32 = 0x2;
@@ -265,6 +269,7 @@ pub fn set_file_security(path: &[u16], info: u32, md: &winfsp::filesystem::Modif
 }
 
 /// CopyFileExW (data, alternate streams, attributes).
+/// @relation(REQ-COW-01, REQ-APP-06)
 pub fn copy_file(src: &[u16], dst: &[u16], fail_if_exists: bool) -> io::Result<()> {
     let s = z(src);
     let d = z(dst);
@@ -349,6 +354,7 @@ impl Drop for FindGuard {
 }
 
 /// The on-disk spelling of the last component of `path`.
+/// @relation(REQ-COW-04, REQ-MRG-04)
 pub fn disk_name(path: &[u16]) -> Option<W> {
     let mut out = None;
     let _ = find_each(path, false, |e| {
@@ -382,6 +388,7 @@ pub fn streams_each(path: &[u16], mut f: impl FnMut(&[u16], u64) -> bool) {
 }
 
 /// CharUpperBuffW in place (the same upper-casing the C++ version uses).
+/// @relation(REQ-MRG-04)
 pub fn upper_in_place(s: &mut [u16]) {
     if s.is_empty() {
         return;
@@ -391,6 +398,7 @@ pub fn upper_in_place(s: &mut [u16]) {
 }
 
 /// CompareStringOrdinal(ignore case) == CSTR_EQUAL.
+/// @relation(REQ-MRG-04)
 pub fn iequals(a: &[u16], b: &[u16]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -490,6 +498,7 @@ unsafe extern "system" fn ctrl_handler(_: u32) -> i32 {
     1
 }
 /// Ctrl+C / Ctrl+Break / close set `ev`. The event is kept alive for the rest of the process.
+/// @relation(REQ-CLI-03)
 pub fn install_ctrl_handler(ev: &'static Event) {
     let _ = CTRL_EVENT.set(ev.raw() as usize);
     // SAFETY: `ctrl_handler` has the PHANDLER_ROUTINE signature and only touches the static event.
@@ -499,6 +508,7 @@ pub fn install_ctrl_handler(ev: &'static Event) {
 // ------------------------------------------------------------------ directory change watcher
 
 /// A recursive ReadDirectoryChangesW watch on a directory (overlapped I/O).
+/// @relation(REQ-LIVE-01)
 pub struct DirWatch {
     dir: File,
     ev: Event,

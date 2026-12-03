@@ -23,6 +23,14 @@ Terms:
   entry.
 - *Opaque marker*: a marker file that stops the merge of lower content below a
   folder that was deleted and created again.
+- *Lookup cache*: a short-lived memory of which branch holds a name, so that
+  WinUnionFs does not ask every branch again for each request.
+- *Security descriptor*: the owner and the access list (permissions) of a file
+  or folder.
+- *Mount point*: the drive letter or empty folder where the merged view
+  appears.
+- *ReadDirectoryChangesW*: the Windows call that a program uses to be told
+  about changes in a folder.
 
 Test IDs:
 
@@ -30,12 +38,24 @@ Test IDs:
   the shared union test battery.
 - X1 to X9 are the extra checks taken over from the C++ lab.
 - R1 to R6 are the checks written for the Rust version.
-- "crash_delete" is the crash test for an interrupted delete.
+- CD1 is the crash test for an interrupted delete (``crash_delete.py``).
 
-The tests are being imported into ``tests\system``. Until they ran in this
-repository, the STATUS "Verified" is *provisional*. It rests on the results of
-the lab and of an independent second engineer: battery 47 of 48 pass (only C8
-fails), X 9 of 9 pass, R 6 of 6 pass, crash_delete pass.
+All these tests are in ``tests\system``. Each test function that proves a
+requirement carries an ``@relation`` marker with the requirements it proves
+(I0, C8 and P1 to P4 prove none and have no marker), and the code carries
+markers at the functions that implement them.
+
+What the statuses mean:
+
+- *Verified*: the linked tests in this repository prove the whole statement,
+  and each linked test passed in the last full run (``tools\check.ps1
+  -System``). For a rule that a
+  lint or the build enforces, the VERIFICATION field names the automated check
+  ("Automated check: lint"), and the requirement links to the place that
+  enforces it.
+- *Implemented*: the code exists, but no linked test proves the whole
+  statement yet. The VERIFICATION field says what is missing.
+- *In progress*, *Backlog*, *Not planned*: as the words say.
 <<<
 
 [[SECTION]]
@@ -54,8 +74,7 @@ VERIFICATION: >>>
 Test: M1 (root listing), M3 (sub-folder listing), M9 (1000 entries).
 <<<
 COMMENT: >>>
-Provisional. Lab: M1, M3 and M9 pass on the drive mount and on the folder
-mount.
+Passed in the system test run in this repository on 2026-12-03: M1, M3 and M9, on the drive mount and on the folder mount.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -73,10 +92,16 @@ priority is the order on the command line: the upper branch first, then the
 lower branches in the given order.
 <<<
 VERIFICATION: >>>
-Test: M2, M10.
+Test: M2 (content: lowerA wins over lowerB), M10 (size and type: lowerA wins
+over lowerB), W2 (content: the upper copy wins over lowerA), W4 (size: the
+upper copy wins over lowerA).
 <<<
 COMMENT: >>>
-Provisional. Lab: M2 and M10 pass.
+Passed in the system test run in this repository on 2026-12-03: M2, M10, W2 and W4, on both mounts.
+The fixture has no name that is in the upper branch and in a lower branch
+from the start, so M2 and M10 alone prove only lowerA over lowerB. W2 and W4
+add the upper branch: after the copy-up, the merged view shows the upper
+content and size while lowerA keeps the old file.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -84,7 +109,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: REQ-MRG-03
-STATUS: Verified
+STATUS: Implemented
 MILESTONE: M0
 TITLE: Folders merge at every depth
 STATEMENT: >>>
@@ -92,10 +117,16 @@ When a folder exists in more than one branch, the merged view shall merge the
 content of all these folders, at every depth.
 <<<
 VERIFICATION: >>>
-Test: M3.
+Test: M3 (``sub``, one level below the root). Needed: a fixture folder that
+exists in two branches two or more levels below the root, and a check of its
+merged listing.
 <<<
 COMMENT: >>>
-Provisional. Lab: M3 passes.
+M3 passed in the system test run in this repository on 2026-12-03, on both mounts. In the fixture, only
+the root and the folders one level below it (``sub``, ``many``,
+``del_dir``) exist in more than one branch; ``sub\deep`` exists only in
+lowerA. So no test shows a merge deeper than one level, and the status is
+Implemented. The code (``Union::list_dir``) does not depend on the depth.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -117,7 +148,7 @@ RATIONALE: >>>
 Windows programs expect the behaviour of NTFS.
 <<<
 COMMENT: >>>
-Provisional. Lab: M4 and X6 pass.
+Passed in the system test run in this repository on 2026-12-03: M4 (both mounts) and X6.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -138,7 +169,7 @@ Test: M5 (Unicode and spaces), M6 (large file, SHA-256 compare), M8 (empty
 file).
 <<<
 COMMENT: >>>
-Provisional. Lab: M5, M6 and M8 pass.
+Passed in the system test run in this repository on 2026-12-03: M5, M6 and M8, on both mounts.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -157,8 +188,7 @@ VERIFICATION: >>>
 Test: X1.
 <<<
 COMMENT: >>>
-Provisional. Lab: X1 passes. The lookup cache remembers which branch has a
-name. It lives at most as long as the folder information timeout.
+Passed in the system test run in this repository on 2026-12-03: X1. The lookup cache remembers which branch has a name. It lives at most as long as the folder information timeout.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -175,15 +205,20 @@ STATUS: Verified
 MILESTONE: M0
 TITLE: Lower branches never change
 STATEMENT: >>>
-WinUnionFs shall not create, change, rename or delete any file or folder in a
-lower branch.
+WinUnionFs shall not create, change, rename or delete any file in a lower
+branch, and it shall not create, rename or delete any folder there.
 <<<
 VERIFICATION: >>>
-Test: I1 (lower branches compared with their manifest after the whole
-battery), X9; every W and D check also checks that the lower file is intact.
+Test: I1 (after the whole battery, each lower file has its old content, write
+time and attributes, and no lower branch has a new file or folder), X4 (the
+lower program file is unchanged after a write to it while it runs), X9; the W
+and D checks also check that the lower file is intact.
 <<<
 COMMENT: >>>
-Provisional. Lab: I1 and X9 pass.
+Passed in the system test run in this repository on 2026-12-03: I1 (both mounts), X4 and X9. Every
+lower folder of the fixture holds files, so a renamed or deleted lower folder
+shows in I1 as missing files. No test compares the times and attributes of
+lower folders; the statement therefore does not claim them.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -202,7 +237,7 @@ VERIFICATION: >>>
 Test: W1 (new file), W6 (new folders with files).
 <<<
 COMMENT: >>>
-Provisional. Lab: W1 and W6 pass.
+Passed in the system test run in this repository on 2026-12-03: W1 and W6, on both mounts.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -228,8 +263,7 @@ Test: W2 (append), W3 (overwrite in the middle), W4 (truncate and rewrite),
 W9 (change one byte of a large file).
 <<<
 COMMENT: >>>
-Provisional. Lab: W2, W3, W4 and W9 pass. The copy is written to a temporary
-file and then renamed, so a half-written copy never becomes visible.
+Passed in the system test run in this repository on 2026-12-03: W2, W3, W4 and W9, on both mounts. The copy is written to a temporary file and then renamed, so a half-written copy never becomes visible.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -248,7 +282,7 @@ VERIFICATION: >>>
 Test: W5.
 <<<
 COMMENT: >>>
-Provisional. Lab: W5 passes.
+Passed in the system test run in this repository on 2026-12-03: W5, on both mounts.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -268,8 +302,7 @@ Test: W7 (file), W8 (folder with a sub-folder), X7 (folder with a nested
 tree).
 <<<
 COMMENT: >>>
-Provisional. Lab: W7, W8 and X7 pass. Known crash windows of rename: see
-OPEN-02 and OPEN-03.
+Passed in the system test run in this repository on 2026-12-03: W7, W8 (both mounts) and X7. Known crash windows of rename: see OPEN-02 and OPEN-03.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -277,7 +310,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: REQ-COW-04
-STATUS: Verified
+STATUS: Implemented
 MILESTONE: M0
 TITLE: Copy-up keeps the name case of the lower entry
 STATEMENT: >>>
@@ -286,12 +319,14 @@ have the name case of the lower entry on disk, not the case that the program
 used to open it.
 <<<
 VERIFICATION: >>>
-Test: R3 (folders). Inspection and the verifier probe of the lab (files).
+Test: R3 (folders only). Needed: a test that opens a lower-only file in
+another case, changes it, and checks the case of the upper copy.
 <<<
 COMMENT: >>>
-Provisional. Lab: R3 passes. The second engineer found that files took the
-case of the opener and fixed it; the fixed version passed the battery again.
-A test in this repository for the file case is still missing.
+R3 passed in the system test run in this repository on 2026-12-03, but it covers only the folder that a
+rename creates. No test in this repository covers files, so the status is
+Implemented. In the lab, the second engineer found that files took the case
+of the opener and fixed it (with_disk_case in union.rs).
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -301,16 +336,18 @@ RELATIONS:
 UID: REQ-COW-05
 STATUS: Verified
 MILESTONE: M0
-TITLE: Times and attributes can be changed
+TITLE: Write time and read-only attribute can be changed
 STATEMENT: >>>
-Setting the change time and the read-only attribute of a lower file through
-the merged view shall work, and clearing them shall work.
+A program shall be able to set the last write time of a lower file, and to set
+and clear its read-only attribute, through the merged view.
 <<<
 VERIFICATION: >>>
 Test: W10.
 <<<
 COMMENT: >>>
-Provisional. Lab: W10 passes.
+Passed in the system test run in this repository on 2026-12-03: W10, on both mounts. The earlier
+statement said "change time", but W10 sets the last write time; the change
+time and the creation time are not tested.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -320,16 +357,20 @@ RELATIONS:
 UID: REQ-COW-06
 STATUS: Verified
 MILESTONE: M0
-TITLE: Open files survive copy-up
+TITLE: Mapped views survive copy-up
 STATEMENT: >>>
-A memory-mapped view or a running program file that was opened from a lower
-branch shall keep working when the same file is copied up.
+A memory-mapped view of a lower file shall keep showing the current content
+of the file when another handle changes the file and so causes a copy-up.
 <<<
 VERIFICATION: >>>
-Test: X3 (memory-mapped view), X4 (running program).
+Test: X3.
 <<<
 COMMENT: >>>
-Provisional. Lab: X3 and X4 pass.
+Passed in the system test run in this repository on 2026-12-03: X3. The earlier statement also
+covered a running program file (X4). In the run of 2026-12-03, X4 reported
+"write refused": the write to the running program was refused, so no
+copy-up of a running program took place, and X4 passes either way. X4 now
+counts only for REQ-BR-01 (the lower file stays unchanged).
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -349,7 +390,7 @@ VERIFICATION: >>>
 Test: R5.
 <<<
 COMMENT: >>>
-Provisional. Lab: R5 passes.
+Passed in the system test run in this repository on 2026-12-03: R5.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -368,13 +409,14 @@ TITLE: Deleted lower files disappear
 STATEMENT: >>>
 A delete through the merged view of a file that exists in a lower branch shall
 remove the name from the merged view. This holds for a normal delete and for a
-file opened with FILE_FLAG_DELETE_ON_CLOSE.
+file opened with FILE_FLAG_DELETE_ON_CLOSE (the file is deleted when its last
+handle is closed).
 <<<
 VERIFICATION: >>>
 Test: D1, X5.
 <<<
 COMMENT: >>>
-Provisional. Lab: D1 and X5 pass.
+Passed in the system test run in this repository on 2026-12-03: D1 (both mounts) and X5.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -393,7 +435,7 @@ VERIFICATION: >>>
 Test: D2.
 <<<
 COMMENT: >>>
-Provisional. Lab: D2 passes.
+Passed in the system test run in this repository on 2026-12-03: D2, on both mounts.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -412,7 +454,7 @@ VERIFICATION: >>>
 Test: D3 (file), D4 (folder), X6 (created again in another case).
 <<<
 COMMENT: >>>
-Provisional. Lab: D3, D4 and X6 pass. Crash window: see OPEN-01.
+Passed in the system test run in this repository on 2026-12-03: D3, D4 (both mounts) and X6. Crash window: see OPEN-01.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -431,7 +473,7 @@ VERIFICATION: >>>
 Test: D5.
 <<<
 COMMENT: >>>
-Provisional. Lab: D5 passes.
+Passed in the system test run in this repository on 2026-12-03: D5, on both mounts.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -448,18 +490,17 @@ whiteout before it removes the upper entry. If the removal fails, it shall
 remove the whiteout again.
 <<<
 VERIFICATION: >>>
-Test: R4 (rollback), crash_delete (the process is stopped between the two
-steps; after a new mount the old lower text must not come back).
+Test: R4 (rollback), CD1 in crash_delete.py (the process is stopped between
+the two steps; after a new mount the old lower text must not come back).
 <<<
 RATIONALE: >>>
 With this order a crash can at worst leave the upper version visible. The old
 lower version can never come back.
 <<<
 COMMENT: >>>
-Provisional. Lab: R4 and crash_delete pass. crash_delete uses the test option
-``--test-crash-in-delete``, which ends the process right after the whiteout is
-written. A delete that is under way when the process is killed can still be
-lost: see OPEN-04.
+Passed in the system test run in this repository on 2026-12-03: R4 and CD1. CD1 uses the test option ``--test-crash-in-delete``, which ends the process right
+after the whiteout is written. A delete that is under way when the process is
+killed can still be lost: see OPEN-04.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -482,8 +523,8 @@ RATIONALE: >>>
 This is how NTFS behaves on current Windows versions.
 <<<
 COMMENT: >>>
-Provisional. Lab: R1 and R2 pass. The option ``--no-posix`` turns this off. The
-file then stays visible until the last handle is closed.
+Passed in the system test run in this repository on 2026-12-03: R1 and R2. The option ``--no-posix`` turns this off. The file then stays visible until
+the last handle is closed.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -509,8 +550,7 @@ Test: L1 (create), L2 (change), L3 (delete), L5 (create in a sub-folder), X2
 (create, grow, delete).
 <<<
 COMMENT: >>>
-Provisional. Lab: L1, L2, L3, L5 and X2 pass; latencies were 0 to 6 ms. The
-watcher thread can stop for good after an error: see OPEN-05.
+Passed in the system test run in this repository on 2026-12-03: L1, L2, L3, L5 (both mounts) and X2. The watcher thread can stop for good after an error: see OPEN-05.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -529,7 +569,7 @@ VERIFICATION: >>>
 Test: L4.
 <<<
 COMMENT: >>>
-Provisional. Lab: L4 passes.
+Passed in the system test run in this repository on 2026-12-03: L4, on both mounts.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -549,8 +589,7 @@ VERIFICATION: >>>
 Test: L6 (direct change in a lower branch), C4 (change through the union).
 <<<
 COMMENT: >>>
-Provisional. Lab: L6 and C4 pass. The notifications go through a 10 ms timer
-of the winfsp crate: see OPEN-08.
+Passed in the system test run in this repository on 2026-12-03: L6 and C4, on both mounts. The notifications go through a 10 ms timer of the winfsp crate: see OPEN-08.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -592,11 +631,12 @@ path, or on both at the same time, and all mount points of one process shall
 show the same state.
 <<<
 VERIFICATION: >>>
-Test: the full battery on a drive letter and on a folder mount; X8.
+Test: X8 (a drive letter and a folder mount of one process show the same
+state); the whole battery also runs on a drive letter and on a folder mount.
 <<<
 COMMENT: >>>
-Provisional. Lab: 47 of 48 on the drive and 47 of 48 on the folder mount (only
-C8 fails); X8 passes.
+Passed in the system test run in this repository on 2026-12-03: X8; the battery gave 47 of 48 on the drive and 47 of 48 on the folder
+mount (only the expected failure C8).
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -615,7 +655,7 @@ VERIFICATION: >>>
 Test: C1 (read), C2 (write to a new file).
 <<<
 COMMENT: >>>
-Provisional. Lab: C1 and C2 pass.
+Passed in the system test run in this repository on 2026-12-03: C1 and C2, on both mounts.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -627,14 +667,17 @@ STATUS: Verified
 MILESTONE: M0
 TITLE: Locks and share modes
 STATEMENT: >>>
-Byte-range locks and share modes shall work as on NTFS: a conflicting lock or
-open shall be refused.
+As on NTFS, a read of a byte range that another handle has locked shall be
+refused, and so shall an open that the share mode of an open handle does not
+allow.
 <<<
 VERIFICATION: >>>
-Test: C3.
+Test: C3. A byte-range lock blocks a part of a file for other handles; the
+share mode of an open says which other opens of the same file are allowed. C3
+does not test a second, conflicting lock.
 <<<
 COMMENT: >>>
-Provisional. Lab: C3 passes.
+Passed in the system test run in this repository on 2026-12-03: C3, on both mounts. WinFsp itself checks the share modes and locks.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -654,7 +697,7 @@ Test: M7 (program starts), C5 (git init, add, commit), C6 (robocopy), C10
 (cmd and PowerShell listings).
 <<<
 COMMENT: >>>
-Provisional. Lab: M7, C5, C6 and C10 pass.
+Passed in the system test run in this repository on 2026-12-03: M7, C5, C6 and C10, on both mounts.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -666,13 +709,15 @@ STATUS: Verified
 MILESTONE: M0
 TITLE: Long paths
 STATEMENT: >>>
-Paths longer than 260 characters shall work in the merged view.
+Paths longer than 260 characters shall work in the merged view when the
+program gives them with the ``\\?\`` prefix.
 <<<
 VERIFICATION: >>>
 Test: C7.
 <<<
 COMMENT: >>>
-Provisional. Lab: C7 passes.
+Passed in the system test run in this repository on 2026-12-03: C7, on both mounts. C7 uses a ``\\?\`` path; whether a plain path works depends on the Windows
+setting LongPathsEnabled.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -691,7 +736,7 @@ VERIFICATION: >>>
 Test: C9.
 <<<
 COMMENT: >>>
-Provisional. Lab: C9 passes.
+Passed in the system test run in this repository on 2026-12-03: C9, on both mounts.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -703,16 +748,88 @@ STATUS: Verified
 MILESTONE: M0
 TITLE: Concurrent use
 STATEMENT: >>>
-Several processes and threads that use the merged view at the same time shall
-not lose files or see a broken tree.
+When several processes create files in one folder at the same time, or a
+folder is renamed while other threads read file information below it, no
+file shall be lost and no request shall fail with an unexpected error.
 <<<
 VERIFICATION: >>>
 Test: C11 (100 files from 4 writer processes), R6 (folder renames while 4
 threads read file information).
 <<<
 COMMENT: >>>
-Provisional. Lab: C11 and R6 pass. Operations on one path are not fully
-serialized: see OPEN-11.
+Passed in the system test run in this repository on 2026-12-03: C11 (both mounts) and R6. In that
+run, only 1 of the 40 renames of R6 succeeded (39 were refused because a
+reader had a file open, as NTFS also does), so R6 is a weak check. Operations
+on the same path at the same time are not covered: see OPEN-11.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G6
+
+[REQUIREMENT]
+UID: REQ-APP-08
+STATUS: Implemented
+MILESTONE: M0
+TITLE: Permissions come from the winning branch
+STATEMENT: >>>
+The merged view shall show, for each entry, the security descriptor of the
+entry in the winning branch.
+<<<
+VERIFICATION: >>>
+Test: none yet. Needed: give a lower file an access list that differs from
+the default, and compare the security descriptor read through the merged view
+with the one of the lower file.
+<<<
+COMMENT: >>>
+Code exists (``get_security_by_name`` and ``get_security`` in fs.rs). WinFsp
+uses this descriptor for its access checks. A descriptor larger than 1024
+bytes is refused: see OPEN-06. Added by the verification of 2026-12-03,
+which found these callbacks without any requirement.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G6
+
+[REQUIREMENT]
+UID: REQ-APP-09
+STATUS: Implemented
+MILESTONE: M0
+TITLE: Permission changes go to the upper copy
+STATEMENT: >>>
+A change of the security descriptor of a lower entry through the merged view
+shall first copy the entry up and then change only the upper copy.
+<<<
+VERIFICATION: >>>
+Test: none yet. Needed: change the access list of a lower file through the
+merged view, then check the upper copy and check that the lower file is
+unchanged.
+<<<
+COMMENT: >>>
+Code exists (``set_security`` in fs.rs). Added by the verification of
+2026-12-03, which found this callback without any requirement.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G3
+
+[REQUIREMENT]
+UID: REQ-APP-10
+STATUS: Implemented
+MILESTONE: M0
+TITLE: Size and free space of the volume
+STATEMENT: >>>
+The merged view shall report the total size and the free space of the disk
+that holds the first branch, and a free space of 0 when the union has no
+upper branch.
+<<<
+VERIFICATION: >>>
+Test: none yet. Needed: compare the free space of the merged view with that
+of the upper branch's disk, and start a union without ``--rw``.
+<<<
+COMMENT: >>>
+Code exists (``get_volume_info`` in fs.rs). Programs such as Explorer and
+installers read these values before they write. Added by the verification of
+2026-12-03, which found this callback without any requirement.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -725,7 +842,7 @@ TITLE: Command line and operation
 
 [REQUIREMENT]
 UID: REQ-CLI-01
-STATUS: Verified
+STATUS: Implemented
 MILESTONE: M0
 TITLE: Branch options
 STATEMENT: >>>
@@ -734,11 +851,15 @@ with ``--ro DIR``. ``--rw`` must come first and may be given at most once. The
 order of the options shall set the branch priority.
 <<<
 VERIFICATION: >>>
-Test: every battery run mounts with these options; M2 checks the priority.
+Test: M2 checks the priority (every system test mounts upper, lowerA and
+lowerB in this order). The unit test ``cli::tests::errors`` checks that
+``--rw`` after ``--ro`` is refused; its result is not linked yet (OPEN-17).
 <<<
 COMMENT: >>>
-Provisional. Lab: the battery mounts upper, lowerA and lowerB this way.
-Without ``--rw`` the union has no writable branch; no test covers that mode.
+M2 passed in the system test run in this repository on 2026-12-03, and the unit test passed in the same run.
+The status stays Implemented because no linked test covers the rule
+"--rw first and at most once". Without ``--rw`` the union has no writable
+branch; no test covers that mode.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -754,11 +875,12 @@ The option ``-m MOUNTPOINT`` shall take a drive letter (for example ``S:``) or
 a folder path that does not exist yet. It may be given more than once.
 <<<
 VERIFICATION: >>>
-Test: battery on a drive letter and on a folder mount; X8.
+Test: X8 (``-m`` given twice: a drive letter and a folder); the battery runs
+on a drive letter and on a folder mount.
 <<<
 COMMENT: >>>
-Provisional. A drive that is mounted without administrator rights is visible
-only in the Windows logon session that mounted it.
+Passed in the system test run in this repository on 2026-12-03: X8. A drive that is mounted without administrator rights is visible only in the
+Windows logon session that mounted it.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -766,7 +888,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: REQ-CLI-03
-STATUS: Verified
+STATUS: Implemented
 MILESTONE: M0
 TITLE: Clean stop
 STATEMENT: >>>
@@ -775,13 +897,16 @@ and end, and shall return 0 when it has ended. Ctrl+C in the console of the
 instance shall also unmount it.
 <<<
 VERIFICATION: >>>
-Test: D5 (the remount stops the instance with --stop and starts it again).
+Test: none that proves it. ``tools\unmount.ps1`` (used by every system test
+and by the remount of D5) calls ``--stop``, but it ends the process itself
+when ``--stop`` fails, so a pass does not prove ``--stop``. Needed: a test
+that checks the exit code of ``--stop`` and that the process ended, and a
+test for Ctrl+C.
 <<<
 COMMENT: >>>
-Provisional. The stop signal is the named event
-``Local\WinUnionFsNative-stop-PID``, the same as in the C++ version. Exit code
-2 means "no such instance", 3 means "did not end in time". Ctrl+C is not
-tested.
+The stop signal is the named event ``Local\WinUnionFsNative-stop-PID``, the
+same as in the C++ version. Exit code 2 means "no such instance", 3 means
+"did not end in time". The unit test ``app::tests`` checks the event name.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -821,10 +946,13 @@ When an option is unknown or its value is missing or not a number, the program
 shall print the usage text and end with exit code 2.
 <<<
 VERIFICATION: >>>
-Test: none yet. Needed: a unit test of the argument parser.
+Test: the unit test ``cli::tests::errors`` checks that the parser refuses
+unknown options, missing values and bad numbers; its result is not linked
+yet (OPEN-17). Not tested: the printed usage text and the exit code 2
+(``app::usage``).
 <<<
 COMMENT: >>>
-Code exists (found by code reading).
+Code exists. The unit test passed in the system test run in this repository on 2026-12-03.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -844,7 +972,7 @@ The Rust version uses the same format as the earlier C++ version
 
 [REQUIREMENT]
 UID: REQ-FMT-01
-STATUS: Verified
+STATUS: Implemented
 MILESTONE: M0
 TITLE: Metadata folder
 STATEMENT: >>>
@@ -853,10 +981,18 @@ of the upper branch, under the same relative path as the entry they describe,
 and the merged view shall not show this folder.
 <<<
 VERIFICATION: >>>
-Test: M1 (the root listing must not contain unexpected names), D5.
+Test: M1 (the root listing must not contain unexpected names; WinUnionFs
+creates ``.unionfs`` at mount time, so it exists then and is hidden), R2 (the
+whiteout of the deleted root file ``b.txt`` is ``.unionfs\b.txt_HIDDEN~``).
+Needed: a check of the marker path of an entry below a sub-folder, for
+example ``.unionfs\docs\readme.md_HIDDEN~`` after D5.
 <<<
 COMMENT: >>>
-Provisional. Lab: M1 and D5 pass.
+M1 (both mounts) and R2 passed in the system test run in this repository on 2026-12-03. Both cover
+only the root, where the relative path is just the name, so the rule "under
+the same relative path" is not proven and the status is Implemented. D5
+shows that markers below sub-folders survive a new mount, but not where they
+are on disk.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -864,7 +1000,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: REQ-FMT-02
-STATUS: Verified
+STATUS: Implemented
 MILESTONE: M0
 TITLE: Whiteout marker name
 STATEMENT: >>>
@@ -872,10 +1008,13 @@ The whiteout for the deleted entry ``REL`` shall be the empty file
 ``.unionfs\REL_HIDDEN~`` in the upper branch.
 <<<
 VERIFICATION: >>>
-Test: D1, D5, crash_delete (looks for the marker file).
+Test: R2 and R4 look for the marker file by its name. Needed: a check that
+the marker file is empty.
 <<<
 COMMENT: >>>
-Provisional. Lab: D1, D5 and crash_delete pass.
+R2 and R4 passed in the system test run in this repository on 2026-12-03. No test checks that the marker
+is an empty file, so the status is Implemented. CD1 prints whether the marker
+exists but does not check it.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -883,7 +1022,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: REQ-FMT-03
-STATUS: Verified
+STATUS: Implemented
 MILESTONE: M0
 TITLE: Opaque marker name
 STATEMENT: >>>
@@ -893,10 +1032,13 @@ folder with that name, WinUnionFs shall write the empty file
 only upper content.
 <<<
 VERIFICATION: >>>
-Test: D4.
+Test: D4 (only the new children show below the folder created again).
+Needed: a check of the opaque marker file name.
 <<<
 COMMENT: >>>
-Provisional. Lab: D4 passes. Crash window: see OPEN-01.
+D4 passed in the system test run in this repository on 2026-12-03 on both mounts. No test checks the
+name of the opaque marker, so the status is Implemented. Crash window: see
+OPEN-01.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -931,7 +1073,7 @@ TITLE: Quality
 [REQUIREMENT]
 UID: REQ-PERF-01
 STATUS: Implemented
-MILESTONE: M0
+MILESTONE: M3
 TITLE: Speed within 2.5 times plain NTFS
 STATEMENT: >>>
 On the lab benchmark, the geometric mean of the six ratios union time to NTFS
@@ -958,7 +1100,7 @@ RELATIONS:
 [REQUIREMENT]
 UID: REQ-MEM-01
 STATUS: Implemented
-MILESTONE: M0
+MILESTONE: M3
 TITLE: Memory use
 STATEMENT: >>>
 During the lab benchmark, the working set of the WinUnionFs process shall stay
@@ -973,7 +1115,9 @@ tracking was set up; review it when the benchmark is in the repository.
 <<<
 COMMENT: >>>
 Lab: working set 13.6 to 13.8 MB, private bytes 8.8 to 9.1 MB, 177 handles, 41
-threads (C++: 15.1 to 15.4 MB, 10.5 to 10.6 MB).
+threads (C++: 15.1 to 15.4 MB, 10.5 to 10.6 MB). The limit of 32 MB is a
+proposal of the agent that set up this tracking. The project owner has not
+confirmed it. Nothing is measured in this repository yet (OPEN-18).
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -981,21 +1125,23 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: REQ-CODE-01
-STATUS: Implemented
+STATUS: Verified
 MILESTONE: M0
 TITLE: Every unsafe block has a SAFETY comment
 STATEMENT: >>>
-Every ``unsafe`` block shall have a ``// SAFETY:`` comment that says why it is
-sound, and ``cargo clippy -- -W clippy::undocumented_unsafe_blocks`` shall
-report nothing.
+Every ``unsafe`` block shall have a ``// SAFETY:`` comment directly before it.
 <<<
 VERIFICATION: >>>
-Inspection and lint run: clippy with ``-W clippy::undocumented_unsafe_blocks``.
+Automated check: lint (``tools\build.ps1 -Check`` runs clippy on all
+targets with warnings as errors; the workspace Cargo.toml sets
+``clippy::undocumented_unsafe_blocks`` to deny).
 <<<
 COMMENT: >>>
-Lab: 59 unsafe blocks with 81 lines and 1 unsafe function; the lint reported
-nothing; confirmed by the second engineer. The lint has not run in this
-repository yet.
+The lint passed in this repository on 2026-12-03 (tools\check.ps1, and again
+in a separate copy with ``tools\build.ps1 -Check``). A count on the same day:
+59 unsafe blocks and 1 unsafe function, each with a SAFETY comment. The lint
+checks only that the comment is there. Whether each comment gives a sound
+reason is a matter of review, not of this requirement.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1003,22 +1149,25 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: REQ-CODE-02
-STATUS: Implemented
+STATUS: Verified
 MILESTONE: M0
 TITLE: No unsafe operation without an unsafe block
 STATEMENT: >>>
-The crate root shall set ``#![deny(unsafe_op_in_unsafe_fn)]``.
+Every unsafe operation inside an ``unsafe fn`` shall be inside its own
+``unsafe`` block.
 <<<
 VERIFICATION: >>>
-Inspection; the build fails if the rule is broken.
+Automated check: build, lint (the lint ``unsafe_op_in_unsafe_fn`` is set to
+deny in the workspace Cargo.toml and in lib.rs, so rustc stops the build
+when an unsafe operation is not in its own block).
 <<<
 RATIONALE: >>>
 Then each unsafe operation inside an unsafe function needs its own block and
 its own SAFETY comment.
 <<<
 COMMENT: >>>
-Lab: set in the crate root. The only unsafe function is the console control
-handler.
+The build and the lint passed in this repository on 2026-12-03. The only
+unsafe function is the console control handler (win.rs).
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1041,8 +1190,8 @@ RATIONALE: >>>
 Unwinding a Rust panic through C code is undefined behaviour.
 <<<
 COMMENT: >>>
-The watcher threads are not covered: see OPEN-10. The crate's notification
-timer has no guard either: see OPEN-08.
+Code exists; inspection only. The watcher threads are not covered: see
+OPEN-10. The crate's notification timer has no guard either: see OPEN-08.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1062,9 +1211,11 @@ VERIFICATION: >>>
 Inspection: search for ``unsafe`` per module.
 <<<
 COMMENT: >>>
-Lab: 56 blocks in win.rs (Win32 wrappers), 2 in memo.rs and 1 in main.rs (crate
-gaps); union.rs, fs.rs, watch.rs, wstr.rs and log.rs have none. The module
-layout in this repository may differ; check again after the import.
+Checked in this repository on 2026-12-03: 56 unsafe blocks in win.rs (Win32
+wrappers, one of them inside the unsafe console handler), 2 in memo.rs and 1
+in app.rs (the two documented crate gaps); union.rs, fs.rs,
+watch.rs, wstr.rs, cli.rs, log.rs and the unit tests have none. This is an
+inspection, not a test.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1083,8 +1234,9 @@ VERIFICATION: >>>
 Test: the battery on each supported system.
 <<<
 COMMENT: >>>
-Lab: tested only on Windows 10 Pro build 19045 with WinFsp 2.2. Windows 11 and
-other WinFsp 2.x versions are not tested, so the status stays Implemented.
+Run in this repository on 2026-12-03 on Windows 10 Pro build 19045 with
+WinFsp 2.2 (2.2.26323). Windows 11 and other WinFsp 2.x versions are not
+tested, so the status stays Implemented.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1092,7 +1244,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: REQ-SYS-02
-STATUS: Verified
+STATUS: Implemented
 MILESTONE: M0
 TITLE: No administrator rights and no reboot
 STATEMENT: >>>
@@ -1101,13 +1253,15 @@ reboot, when WinFsp is installed. It shall find the WinFsp library through the
 registry, so no file has to be copied next to the program.
 <<<
 VERIFICATION: >>>
-Test: every system test starts WinUnionFs from a session without
-administrator rights.
+Test: none that proves it. The system tests start WinUnionFs from the
+session that runs them, but no test checks that this session is not
+elevated. Needed: tools\test.ps1 records whether it runs elevated.
 <<<
 COMMENT: >>>
-Provisional. Lab: all runs were made without elevation. The program loads
-``winfsp-x64.dll`` only when it is first needed (delay load) and reads the
-WinFsp folder from the registry, read only.
+All runs in this repository so far were made without elevation, and no
+reboot was needed. The program loads ``winfsp-x64.dll`` only when it is first
+needed (delay load) and reads the WinFsp folder from the registry, read only.
+The status is Implemented because no test checks the elevation.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1120,7 +1274,7 @@ TITLE: Repository and tracking
 
 [REQUIREMENT]
 UID: REQ-PRJ-01
-STATUS: In progress
+STATUS: Verified
 MILESTONE: M0
 TITLE: Code and build in the repository
 STATEMENT: >>>
@@ -1128,10 +1282,11 @@ The repository shall contain the WinUnionFs code, and ``tools\build.ps1`` shall
 build it with the pinned Rust toolchain without warnings.
 <<<
 VERIFICATION: >>>
-Test: a clean build with ``tools\build.ps1``.
+Automated check: build (``tools\build.ps1``; ``tools\check.ps1 -System``
+fails when the build prints a warning).
 <<<
 COMMENT: >>>
-The import of the lab code is under way.
+The release build passed without warnings on 2026-12-03.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1139,7 +1294,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: REQ-PRJ-02
-STATUS: In progress
+STATUS: Verified
 MILESTONE: M0
 TITLE: System tests in the repository
 STATEMENT: >>>
@@ -1148,11 +1303,13 @@ The repository shall contain the battery, the X, R and crash tests in
 and report a result per test ID.
 <<<
 VERIFICATION: >>>
-Test: one full run of ``tools\test.ps1``.
+Automated check: system (``tools\test.ps1 -Suite all``: unit, battery on a
+drive and on a folder mount, extra, rust and crash; exit code 0 means no
+unexpected failure). Each check has a result per test ID in
+``.work\results`` and in the StrictDoc test reports.
 <<<
 COMMENT: >>>
-The import of the tests is under way. When they ran here, the provisional
-"Verified" statuses are confirmed or changed.
+The full run passed on 2026-12-03 (tools\check.ps1 -System).
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1160,7 +1317,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: REQ-PRJ-03
-STATUS: Implemented
+STATUS: Verified
 MILESTONE: M0
 TITLE: Requirements and progress are tracked in StrictDoc
 STATEMENT: >>>
@@ -1168,8 +1325,12 @@ All requirements, their status and their milestone shall be kept in
 ``docs\*.sdoc``, and ``tools\progress.py --check`` shall pass.
 <<<
 VERIFICATION: >>>
-Test: ``tools\progress.py --check``; ``tools\docs.ps1`` builds the HTML export
-without warnings.
+Automated check: docs (``tools\docs.ps1`` builds the HTML export without
+warnings). ``tools\progress.py --check`` with the link rules runs right
+after it in ``tools\check.ps1``.
+<<<
+COMMENT: >>>
+Passed on 2026-12-03.
 <<<
 RELATIONS:
 - TYPE: Parent
