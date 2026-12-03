@@ -552,6 +552,65 @@ RELATIONS:
 - TYPE: Parent
   VALUE: REQ-DEL-02
 
+[REQUIREMENT]
+UID: OPEN-29
+STATUS: Backlog
+MILESTONE: M1
+TITLE: The full check passes while other programs read the repository
+STATEMENT: >>>
+The system tests shall keep the branch folders of their test unions in a place
+that an editor, the docs server and other programs that read the repository
+tree do not open, so that ``tools\check.ps1 -System`` passes while such
+programs run.
+<<<
+VERIFICATION: >>>
+Test: ``tools\check.ps1 -System`` passes 10 times in a row while a helper
+program walks the repository tree in a loop and holds each folder open for a
+short time.
+<<<
+COMMENT: >>>
+Seen on 2026-12-03: one of four full check runs failed. X7 and CW5, both
+renames of a merged folder, got "access denied" (error 5). An editor and the
+StrictDoc server had been started on the repository a few minutes before; no
+run before that showed this failure. Which program held the handle was not
+found. The mechanism is measured (see OPEN-30): any handle below the folder in
+the upper branch makes the rename fail. The test branches are in
+``.work\runs``, inside the repository.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG2
+
+[REQUIREMENT]
+UID: OPEN-30
+STATUS: Backlog
+MILESTONE: M4
+TITLE: Decision about a folder rename that another program blocks
+STATEMENT: >>>
+It shall be decided, with measurements, whether WinUnionFs tries the move of a
+folder in the upper branch again for a short, fixed time when the move fails
+only because another program has a file or folder open below that folder.
+<<<
+VERIFICATION: >>>
+Analysis with a measurement: how often the rename of a merged folder fails
+while a virus scanner or an indexer is active, with and without a new try, and
+what a new try costs when the failure is a real one. The decision and its
+reason are recorded in this item.
+<<<
+COMMENT: >>>
+Measured on 2026-12-03 with the release build: a handle on a file, on a file
+two levels down, or on a folder below the folder in the upper branch makes the
+rename through the union fail with error 5, also when that handle allows
+reading, writing and deleting by others. After the refusal the merged view is
+unchanged and no marker is left. The same rename works as soon as the handle
+is closed. Plain NTFS folders behave the same way. A merged folder is more
+exposed than a plain one, because its rename first copies files up, and new
+files are what scanners open.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG1
+
 [[/SECTION]]
 
 [[SECTION]]

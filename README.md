@@ -151,6 +151,12 @@ pwsh -NoProfile -File tools\docs.ps1 -Serve                       # web server o
   made or written, or an upper entry without a readable file ID; and a next mount by the earlier
   C++ program, which removes the journal. A power loss is not covered
   (OPEN-20).
+- A folder cannot be renamed while another program has a file or folder open below it in the
+  upper branch (an editor, an indexer, a virus scanner). The rename fails with "access denied",
+  the view stays as it was, and a new try works once the other program lets go. Plain NTFS
+  folders behave the same way. The system tests keep their branches in `.work\runs` inside the
+  repository, so a program that reads the repository tree can make a folder rename check fail
+  (OPEN-29, OPEN-30).
 - Running unmodified on other machines: the scripts are tested on one Windows 10 machine only.
 
 ## License
