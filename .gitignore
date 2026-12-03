@@ -1,0 +1,29 @@
+# Build output
+/target/
+# Test work folders and results (tools\test.ps1, tools\mount.ps1)
+/.work/
+# Python virtual environment and generated documents
+/.venv/
+/output/
+# Settings of one machine (see tools\local-env.example.ps1)
+/tools/local-env.ps1
+
+# Binaries and build by-products
+*.exe
+*.dll
+*.pdb
+*.ilk
+*.exp
+*.obj
+*.msi
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Editors and the operating system
+.vs/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini

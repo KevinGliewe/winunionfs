@@ -1,0 +1,49 @@
+[package]
+name = "winunionfs"
+description = "WinUnionFs: a unionfs-fuse style union file system for Windows on WinFsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "winunionfs"
+path = "src/main.rs"
+# main.rs only calls the library and has no tests. Its test harness would also link without any
+# WinFsp import, and the linker then warns that /DELAYLOAD:winfsp-x64.dll is unused (LNK4199).
+test = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# The two winfsp crates are pinned to exact versions ("="). Reason: `app::set_v1_params` casts
+# `winfsp::host::VolumeParams` to the raw `FSP_FSCTL_VOLUME_PARAMS` struct. That cast is sound
+# only because `VolumeParams` is `#[repr(transparent)]` over that struct in winfsp 0.13.2. A
+# newer version could change this layout detail. Check it again before you change a pin.
+# "system": link against the installed WinFsp and load it at run time (found through the
+# registry, read only).
+# "notify": FspFileSystemNotify through the crate's timer API (live branch changes).
+winfsp = { version = "=0.13.2", default-features = false, features = ["system", "notify"] }
+winfsp-sys = { version = "=0.12.1", features = ["system"] }
+parking_lot = "0.12"
+widestring = "1"
+
+[dependencies.windows-sys]
+version = "0.59"
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+    "Win32_System_Console",
+    "Win32_System_SystemInformation",
+    "Win32_System_Kernel",
+    "Win32_Globalization",
+    "Win32_UI_WindowsAndMessaging",
+]

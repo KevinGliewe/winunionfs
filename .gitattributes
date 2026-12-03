@@ -1,0 +1,12 @@
+# Text files are stored with LF line ends. Batch files need CRLF.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files
+*.exe binary
+*.dll binary
+*.msi binary
+*.png binary
+*.jpg binary
+*.ico binary

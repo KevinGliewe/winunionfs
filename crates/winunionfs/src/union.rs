@@ -1,0 +1,1299 @@
+//! The union core: branches, whiteouts, lookup, caches, nodes, copy-up, delete, rename.
+//! A port of the `Union` class of winunionfs.cpp with the same semantics and on-disk format.
+
+use crate::wstr::{HashMap, HashSet};
+use std::fs::File;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Instant;
+
+use parking_lot::{Mutex, MutexGuard, RwLock};
+use winfsp::FspError;
+use winfsp::filesystem::FileInfo;
+
+use crate::win::{self, AttrData, W};
+use crate::wstr::{self, BS, concat, iequals, rel, upper, w};
+use crate::{log, vlog};
+
+pub const META_DIR: &str = ".unionfs";
+pub const HIDE_TAG: &str = "_HIDDEN~";
+pub const OPAQUE_TAG: &str = "_OPAQUE~";
+pub const TMP_DIR: &str = ".copyup_TMP~";
+pub const ALLOCATION_UNIT: u64 = 4096;
+
+pub type R<T> = Result<T, FspError>;
+
+/// Test hook: exit the process in delete_node right after the whiteout marker was written.
+pub static TEST_CRASH_IN_DELETE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// NTSTATUS values used by the union.
+pub mod st {
+    pub const OBJECT_NAME_INVALID: u32 = 0xC000_0033;
+    pub const OBJECT_NAME_NOT_FOUND: u32 = 0xC000_0034;
+    pub const OBJECT_NAME_COLLISION: u32 = 0xC000_0035;
+    pub const OBJECT_PATH_NOT_FOUND: u32 = 0xC000_003A;
+    pub const ACCESS_DENIED: u32 = 0xC000_0022;
+    pub const INVALID_PARAMETER: u32 = 0xC000_000D;
+    pub const INVALID_DEVICE_REQUEST: u32 = 0xC000_0010;
+    pub const END_OF_FILE: u32 = 0xC000_0011;
+    pub const MEDIA_WRITE_PROTECTED: u32 = 0xC000_00A2;
+    pub const FILE_IS_A_DIRECTORY: u32 = 0xC000_00BA;
+    pub const DIRECTORY_NOT_EMPTY: u32 = 0xC000_0101;
+    pub const NOT_A_DIRECTORY: u32 = 0xC000_0103;
+    pub const CANNOT_DELETE: u32 = 0xC000_0121;
+    pub const FILE_DELETED: u32 = 0xC000_0123;
+}
+pub fn nt(code: u32) -> FspError {
+    FspError::NTSTATUS(code as i32)
+}
+pub fn w32(code: u32) -> FspError {
+    FspError::WIN32(code)
+}
+pub fn io(e: std::io::Error) -> FspError {
+    FspError::from(e)
+}
+const ERROR_FILE_NOT_FOUND: u32 = 2;
+const ERROR_PATH_NOT_FOUND: u32 = 3;
+const ERROR_ACCESS_DENIED: u32 = 5;
+const ERROR_SHARING_VIOLATION: u32 = 32;
+const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+const ERROR_INVALID_NAME: u32 = 123;
+const ERROR_ALREADY_EXISTS: u32 = 183;
+const ERROR_DIRECTORY: u32 = 267;
+
+pub fn clean_attrs(a: u32) -> u32 {
+    let a = a & !win::FILE_ATTRIBUTE_REPARSE_POINT; // reparse points in branches are followed
+    if a == 0 { win::FILE_ATTRIBUTE_NORMAL } else { a }
+}
+pub fn info_from_data(d: &AttrData, index: u64) -> FileInfo {
+    let size = if d.is_dir() { 0 } else { d.size };
+    FileInfo {
+        file_attributes: clean_attrs(d.attrs),
+        reparse_tag: 0,
+        allocation_size: size.div_ceil(ALLOCATION_UNIT) * ALLOCATION_UNIT,
+        file_size: size,
+        creation_time: d.ctime,
+        last_access_time: d.atime,
+        last_write_time: d.mtime,
+        change_time: d.mtime,
+        index_number: index,
+        hard_links: 0,
+        ea_size: 0,
+    }
+}
+fn info_from_handle(f: &File, index: u64) -> R<FileInfo> {
+    let d = win::info_by_handle(f).map_err(io)?;
+    // a handle never reports a directory size; the same formula as for data
+    let mut fi = info_from_data(&d, index);
+    fi.file_size = d.size;
+    fi.allocation_size = d.size.div_ceil(ALLOCATION_UNIT) * ALLOCATION_UNIT;
+    Ok(fi)
+}
+
+pub struct Branch {
+    pub root: W, // "\\?\C:\x\y" without trailing backslash
+    pub rw: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct Hit {
+    pub branch: usize,
+    pub real: W,
+    pub data: AttrData,
+}
+impl Hit {
+    pub fn is_dir(&self) -> bool {
+        self.data.is_dir()
+    }
+}
+
+/// The mutable part of a node. Every field can change through copy-up, rename or delete, so it
+/// is only reachable through the node's lock: reading `key` without the lock does not compile
+/// (verifier finding (a) of the C++ version, where Rename changed `key` while other operations
+/// read it unlocked).
+pub struct NodeState {
+    pub key: W,  // union path incl. stream suffix, case as first opened
+    pub ukey: W, // upper-case key (map key)
+    pub branch: usize,
+    pub real: W, // real path in that branch (incl. stream suffix)
+    pub file: Option<File>,
+    pub writable: bool,
+    pub deleted: bool,
+}
+
+/// All opens of one union path share one node (and one lazily opened backing handle).
+pub struct Node {
+    pub is_dir: bool,
+    pub stream: W,  // stream suffix or empty; never changes
+    pub index: u64, // index number; never changes
+    pub st: RwLock<NodeState>,
+}
+impl Node {
+    pub fn key(&self) -> W {
+        self.st.read().key.clone()
+    }
+}
+
+/// An entry of the node table: the node and the number of open descriptors that use it.
+struct NodeEntry {
+    node: Arc<Node>,
+    refs: usize,
+}
+
+/// Proof that the structural lock is held (create/delete/rename/copy-up). Functions that need
+/// it take `&MetaGuard`, so they cannot be called without the lock, and the lock is never taken
+/// twice on one thread (the C++ version used a recursive CRITICAL_SECTION for that).
+pub struct MetaGuard<'a>(#[allow(dead_code)] MutexGuard<'a, ()>);
+
+struct DirCacheEntry {
+    stamp: Instant,
+    cgen: u32,
+    names: HashMap<W, (usize, AttrData)>,
+}
+struct SdCacheEntry {
+    stamp: Instant,
+    cgen: u32,
+    sd: Vec<u8>,
+}
+#[derive(Default)]
+struct Caches {
+    dir: HashMap<W, DirCacheEntry>, // by upper-case dir union path
+    sd: HashMap<W, SdCacheEntry>,   // by upper-case real path
+}
+#[derive(Default)]
+struct Whiteouts {
+    hidden: HashSet<W>, // upper-case rel paths
+    opaque: HashSet<W>,
+}
+
+/// The result of reading a security descriptor into the caller's buffer.
+pub enum SdOut {
+    Len(usize),
+    TooSmall(usize),
+    Err(FspError),
+}
+
+pub struct Union {
+    pub br: Vec<Branch>,
+    pub has_rw: bool,
+    pub meta_root: W,
+    meta: Mutex<()>,
+    wo: RwLock<Whiteouts>,
+    nodes: Mutex<HashMap<W, NodeEntry>>,
+    tmp_counter: AtomicU32,
+    pub cache_ms: u64,
+    pub cache_on: bool,
+    cache_gen: AtomicU32,
+    cache: RwLock<Caches>,
+    pub hub: crate::watch::NotifyHub,
+}
+
+impl Union {
+    pub fn new(br: Vec<Branch>, cache_ms: u64, cache_on: bool) -> Union {
+        let has_rw = br.first().is_some_and(|b| b.rw);
+        let meta_root = if has_rw { concat(&[&br[0].root, &[BS], &w(META_DIR)]) } else { W::new() };
+        Union {
+            br,
+            has_rw,
+            meta_root,
+            meta: Mutex::new(()),
+            wo: RwLock::new(Whiteouts::default()),
+            nodes: Mutex::new(HashMap::default()),
+            tmp_counter: AtomicU32::new(0),
+            cache_ms,
+            cache_on,
+            cache_gen: AtomicU32::new(1),
+            cache: RwLock::new(Caches::default()),
+            hub: crate::watch::NotifyHub::default(),
+        }
+    }
+
+    pub fn lock_meta(&self) -> MetaGuard<'_> {
+        MetaGuard(self.meta.lock())
+    }
+
+    pub fn real_of(&self, b: usize, upath: &[u16]) -> W {
+        if wstr::is_root(upath) { concat(&[&self.br[b].root, &[BS]]) } else { concat(&[&self.br[b].root, upath]) }
+    }
+    fn meta_path(&self, rel: &[u16], tag: &str) -> W {
+        concat(&[&self.meta_root, &[BS], rel, &w(tag)])
+    }
+
+    // ---------------------------------------------------------------- caches
+    pub fn invalidate_cache(&self) {
+        self.cache_gen.fetch_add(1, Ordering::AcqRel);
+    }
+    pub fn cache_gen(&self) -> u32 {
+        self.cache_gen.load(Ordering::Acquire)
+    }
+    fn fresh(&self, stamp: Instant, cgen: u32) -> bool {
+        cgen == self.cache_gen() && (stamp.elapsed().as_millis() as u64) <= self.cache_ms
+    }
+    fn sd_store(&self, real: &[u16], sd: &[u8], cgen: u32) {
+        if !self.cache_on {
+            return;
+        }
+        let mut c = self.cache.write();
+        if c.sd.len() > 8192 {
+            c.sd.clear();
+        }
+        c.sd.insert(upper(real), SdCacheEntry { stamp: Instant::now(), cgen, sd: sd.to_vec() });
+    }
+    fn sd_query(&self, real: &[u16], buf: &mut [u8]) -> Option<SdOut> {
+        if !self.cache_on {
+            return None;
+        }
+        let c = self.cache.read();
+        let e = c.sd.get(&upper(real))?;
+        if !self.fresh(e.stamp, e.cgen) {
+            return None;
+        }
+        if buf.len() < e.sd.len() {
+            return Some(SdOut::TooSmall(e.sd.len()));
+        }
+        buf[..e.sd.len()].copy_from_slice(&e.sd);
+        Some(SdOut::Len(e.sd.len()))
+    }
+    pub fn cache_store(&self, udir: W, names: HashMap<W, (usize, AttrData)>, cgen: u32) {
+        if !self.cache_on {
+            return;
+        }
+        let mut c = self.cache.write();
+        if c.dir.len() > 512 {
+            c.dir.clear();
+        }
+        c.dir.insert(udir, DirCacheEntry { stamp: Instant::now(), cgen, names });
+    }
+    /// Some(Some((branch, data))) = cached, Some(None) = known absent, None = unknown
+    fn cache_query(&self, upath: &[u16]) -> Option<Option<(usize, AttrData)>> {
+        if !self.cache_on || wstr::is_root(upath) {
+            return None;
+        }
+        let i = upath.iter().rposition(|&c| c == BS)?;
+        let udir = if i == 0 { vec![BS] } else { upper(&upath[..i]) };
+        let uname = upper(&upath[i + 1..]);
+        let c = self.cache.read();
+        let e = c.dir.get(&udir)?;
+        if !self.fresh(e.stamp, e.cgen) {
+            return None;
+        }
+        Some(e.names.get(&uname).copied())
+    }
+
+    // ---------------------------------------------------------------- whiteouts
+    pub fn load_whiteouts(&self) {
+        let _ = win::create_directory(&self.meta_root, None);
+        let _ = win::set_file_attributes(&self.meta_root, win::FILE_ATTRIBUTE_HIDDEN | win::FILE_ATTRIBUTE_SYSTEM);
+        delete_tree(&concat(&[&self.meta_root, &[BS], &w(TMP_DIR)]));
+        let (mut nh, mut no) = (0usize, 0usize);
+        let mut wo = self.wo.write();
+        load_dir(&self.meta_root, &[], &mut wo, &mut nh, &mut no);
+        drop(wo);
+        log!("loaded {} whiteouts, {} opaque markers from {}", nh, no, wstr::s(&self.meta_root));
+    }
+
+    /// lower branches cannot see urel (whiteout of urel or an ancestor, or an opaque ancestor)
+    pub fn lower_hidden(&self, urel: &[u16]) -> bool {
+        if urel.is_empty() {
+            return false;
+        }
+        let wo = self.wo.read();
+        if wo.hidden.is_empty() && wo.opaque.is_empty() {
+            return false;
+        }
+        let mut idx = 0;
+        loop {
+            let next = urel[idx..].iter().position(|&c| c == BS).map(|p| p + idx);
+            let prefix = match next {
+                None => urel,
+                Some(n) => &urel[..n],
+            };
+            if wo.hidden.contains(prefix) {
+                return true;
+            }
+            let Some(n) = next else { return false };
+            if wo.opaque.contains(prefix) {
+                return true;
+            }
+            idx = n + 1;
+        }
+    }
+    fn lower_blocked_for_children(&self, urel: &[u16]) -> bool {
+        if urel.is_empty() {
+            return false;
+        }
+        self.lower_hidden(urel) || self.wo.read().opaque.contains(urel)
+    }
+    fn has_whiteouts(&self) -> bool {
+        !self.wo.read().hidden.is_empty()
+    }
+    fn hidden_exact(&self, urel: &[u16]) -> bool {
+        self.wo.read().hidden.contains(urel)
+    }
+
+    fn touch_marker(&self, _g: &MetaGuard, rel: &[u16], tag: &str) -> std::io::Result<()> {
+        let p = self.meta_path(rel, tag);
+        for i in self.meta_root.len() + 1..p.len() {
+            if p[i] == BS {
+                let _ = win::create_directory(&p[..i], None);
+            }
+        }
+        win::create_file(
+            &p,
+            win::GENERIC_WRITE,
+            win::FILE_SHARE_READ | win::FILE_SHARE_DELETE,
+            None,
+            win::CREATE_ALWAYS,
+            win::FILE_ATTRIBUTE_NORMAL,
+        )
+        .map(drop)
+        .inspect_err(|e| log!("marker create failed {}: {}", wstr::s(&p), e))
+    }
+    fn delete_marker(&self, _g: &MetaGuard, rel: &[u16], tag: &str) {
+        let p = self.meta_path(rel, tag);
+        if let Err(e) = win::delete_file(&p) {
+            let c = e.raw_os_error().unwrap_or(0) as u32;
+            if c != ERROR_FILE_NOT_FOUND && c != ERROR_PATH_NOT_FOUND {
+                log!("marker delete failed {}: {}", wstr::s(&p), e);
+            }
+        }
+    }
+    fn delete_meta_subtree(&self, _g: &MetaGuard, rel: &[u16]) {
+        let d = concat(&[&self.meta_root, &[BS], rel]);
+        if win::get_attributes(&d).is_some_and(|a| a & win::FILE_ATTRIBUTE_DIRECTORY != 0) {
+            delete_tree(&d);
+        }
+        let pre = concat(&[&upper(rel), &[BS]]);
+        let mut wo = self.wo.write();
+        wo.hidden.retain(|k| !k.starts_with(&pre));
+        wo.opaque.retain(|k| !k.starts_with(&pre));
+    }
+    /// Hide the lower versions of `rel`: the marker is written to disk BEFORE the in-memory set
+    /// changes, and callers write it before they remove anything from upper.
+    fn add_whiteout(&self, g: &MetaGuard, rel: &[u16]) -> std::io::Result<()> {
+        self.invalidate_cache();
+        self.touch_marker(g, rel, HIDE_TAG)?;
+        self.wo.write().hidden.insert(upper(rel));
+        self.delete_meta_subtree(g, rel);
+        let had_opaque = self.wo.write().opaque.remove(&upper(rel));
+        if had_opaque {
+            self.delete_marker(g, rel, OPAQUE_TAG);
+        }
+        vlog!("whiteout + {}", wstr::s(rel));
+        Ok(())
+    }
+    fn remove_whiteout(&self, g: &MetaGuard, rel: &[u16]) {
+        self.wo.write().hidden.remove(&upper(rel));
+        self.delete_marker(g, rel, HIDE_TAG);
+        self.invalidate_cache();
+    }
+    fn add_opaque(&self, g: &MetaGuard, rel: &[u16]) {
+        self.invalidate_cache();
+        let _ = self.touch_marker(g, rel, OPAQUE_TAG);
+        self.wo.write().opaque.insert(upper(rel));
+        vlog!("opaque + {}", wstr::s(rel));
+    }
+    fn clear_opaque(&self, g: &MetaGuard, rel: &[u16]) {
+        let had = self.wo.write().opaque.remove(&upper(rel));
+        if had {
+            self.delete_marker(g, rel, OPAQUE_TAG);
+        }
+    }
+    fn lower_has_dir(&self, upath: &[u16]) -> bool {
+        (1..self.br.len()).any(|i| win::get_attr(&self.real_of(i, upath)).is_some_and(|d| d.is_dir()))
+    }
+    fn lower_exists(&self, upath: &[u16]) -> bool {
+        (1..self.br.len()).any(|i| win::get_attr(&self.real_of(i, upath)).is_some())
+    }
+    /// after a new entry appeared in upper at upath (create, rename target)
+    pub fn clear_whiteout_for_new_entry(&self, g: &MetaGuard, upath: &[u16]) {
+        let r = rel(upath);
+        let had = self.wo.write().hidden.remove(&upper(r));
+        if !had {
+            return;
+        }
+        self.delete_marker(g, r, HIDE_TAG);
+        self.delete_meta_subtree(g, r);
+        if self.lower_has_dir(upath) {
+            self.add_opaque(g, r); // the old lower dir stays invisible below the new entry
+        }
+    }
+
+    // ---------------------------------------------------------------- lookup
+    pub fn lookup(&self, upath: &[u16]) -> Option<Hit> {
+        if wstr::is_root(upath) {
+            let real = self.real_of(0, upath);
+            let data = win::get_attr(&real)?;
+            return Some(Hit { branch: 0, real, data });
+        }
+        let r = rel(upath);
+        if wstr::is_meta_rel(r) {
+            return None;
+        }
+        match self.cache_query(upath) {
+            Some(None) => return None,
+            Some(Some((b, data))) => return Some(Hit { branch: b, real: self.real_of(b, upath), data }),
+            None => {}
+        }
+        let mut lh: Option<bool> = None; // lazily computed lower_hidden
+        for i in 0..self.br.len() {
+            if i > 0 && self.has_rw && *lh.get_or_insert_with(|| self.lower_hidden(&upper(r))) {
+                return None;
+            }
+            let real = self.real_of(i, upath);
+            if let Some(data) = win::get_attr(&real) {
+                return Some(Hit { branch: i, real, data });
+            }
+        }
+        None
+    }
+
+    /// Like `lookup`, but probes with a READ_CONTROL handle and also reads the security
+    /// descriptor into `sd` (one CreateFile on the winning branch instead of two calls).
+    pub fn lookup_with_sd(&self, upath: &[u16], sd: &mut [u8]) -> Option<(Hit, SdOut)> {
+        let r = rel(upath);
+        let root = wstr::is_root(upath);
+        if !root && wstr::is_meta_rel(r) {
+            return None;
+        }
+        let nb = if root { 1 } else { self.br.len() };
+        let cgen = self.cache_gen();
+        let cq = self.cache_query(upath);
+        if let Some(None) = cq {
+            return None;
+        }
+        if let Some(Some((b, data))) = cq {
+            let real = self.real_of(b, upath);
+            if let Some(out) = self.sd_query(&real, sd) {
+                return Some((Hit { branch: b, real, data }, out));
+            }
+        }
+        let mut lh: Option<bool> = None;
+        for i in 0..nb {
+            if let Some(Some((b, _))) = cq {
+                if i != b {
+                    continue; // the cache says which branch wins
+                }
+            }
+            if i > 0 && self.has_rw && *lh.get_or_insert_with(|| self.lower_hidden(&upper(r))) {
+                return None;
+            }
+            let real = self.real_of(i, upath);
+            let f = match win::create_file(
+                &real,
+                win::READ_CONTROL | win::FILE_READ_ATTRIBUTES,
+                win::SHARE_ALL,
+                None,
+                win::OPEN_EXISTING,
+                win::FILE_FLAG_BACKUP_SEMANTICS,
+            ) {
+                Ok(f) => f,
+                Err(e) => {
+                    let c = e.raw_os_error().unwrap_or(0) as u32;
+                    if matches!(c, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_INVALID_NAME | ERROR_DIRECTORY) {
+                        continue;
+                    }
+                    // something else (sharing, access): fall back to the path based calls
+                    let Some(data) = win::get_attr(&real) else { continue };
+                    let out = sd_by_path(&real, sd);
+                    return Some((Hit { branch: i, real, data }, out));
+                }
+            };
+            let Ok(data) = win::info_by_handle(&f) else { continue };
+            let out = match win::kernel_object_security(&f, sd) {
+                Ok(n) => {
+                    self.sd_store(&real, &sd[..n], cgen);
+                    SdOut::Len(n)
+                }
+                Err((ERROR_INSUFFICIENT_BUFFER, need)) => SdOut::TooSmall(need),
+                Err((e, _)) => SdOut::Err(w32(e)),
+            };
+            return Some((Hit { branch: i, real, data }, out));
+        }
+        None
+    }
+
+    pub fn not_found(&self, upath: &[u16]) -> FspError {
+        let p = wstr::parent(upath);
+        if !wstr::is_root(upath) && !wstr::is_root(&p) && !self.lookup(&p).is_some_and(|h| h.is_dir()) {
+            return nt(st::OBJECT_PATH_NOT_FOUND);
+        }
+        nt(st::OBJECT_NAME_NOT_FOUND)
+    }
+
+    /// Enumerate the merged directory; `cb(entry, branch)` returns false to stop.
+    pub fn list_dir(&self, upath: &[u16], pattern: &[u16], mut cb: impl FnMut(&win::FindEntry, usize) -> bool) {
+        let r = rel(upath);
+        let urel = upper(r);
+        let lower_blocked = self.has_rw && self.lower_blocked_for_children(&urel);
+        let check_hidden = self.has_rw && self.has_whiteouts();
+        let single = self.br.len() == 1;
+        let mut seen: HashSet<W> = HashSet::with_capacity_and_hasher(64, Default::default());
+        let meta = w(META_DIR);
+        let mut ukey = W::new();
+        for i in 0..self.br.len() {
+            if i > 0 && lower_blocked {
+                break;
+            }
+            let dir_real = self.real_of(i, upath);
+            let mut search = dir_real.clone();
+            if search.last() != Some(&BS) {
+                search.push(BS);
+            }
+            search.extend_from_slice(pattern);
+            let mut stop = false;
+            let res = win::find_each(&search, true, |e| {
+                let n = e.name;
+                if n == [b'.' as u16] || n == [b'.' as u16, b'.' as u16] {
+                    return true;
+                }
+                if r.is_empty() && iequals(n, &meta) {
+                    return true;
+                }
+                if !single {
+                    ukey.clear();
+                    ukey.extend_from_slice(n);
+                    win::upper_in_place(&mut ukey);
+                    if seen.contains(&ukey) {
+                        return true;
+                    }
+                    if i > 0 && check_hidden {
+                        let full = if urel.is_empty() { ukey.clone() } else { concat(&[&urel, &[BS], &ukey]) };
+                        if self.hidden_exact(&full) {
+                            return true;
+                        }
+                    }
+                    seen.insert(ukey.clone());
+                }
+                if !cb(e, i) {
+                    stop = true;
+                    return false;
+                }
+                true
+            });
+            if res.is_err() {
+                if win::get_attr(&dir_real).is_some_and(|d| !d.is_dir()) {
+                    break; // shadowed by a file
+                }
+                continue;
+            }
+            if stop {
+                return;
+            }
+        }
+    }
+    pub fn dir_has_visible_children(&self, upath: &[u16]) -> bool {
+        let mut any = false;
+        self.list_dir(upath, &w("*"), |_, _| {
+            any = true;
+            false
+        });
+        any
+    }
+
+    // ---------------------------------------------------------------- file info
+    pub fn node_info(&self, n: &Node) -> R<FileInfo> {
+        if !n.is_dir {
+            let s = n.st.read();
+            if let Some(f) = &s.file {
+                return info_from_handle(f, n.index);
+            }
+            return match win::get_attr_err(&s.real) {
+                Ok(d) => Ok(info_from_data(&d, n.index)),
+                Err(_) if s.deleted => Err(nt(st::FILE_DELETED)),
+                Err(e) => Err(w32(e)),
+            };
+        }
+        let (key, real) = {
+            let s = n.st.read();
+            (s.key.clone(), s.real.clone())
+        };
+        if let Some(h) = self.lookup(&key) {
+            return Ok(info_from_data(&h.data, n.index));
+        }
+        if let Some(d) = win::get_attr(&real) {
+            return Ok(info_from_data(&d, n.index));
+        }
+        Ok(FileInfo { file_attributes: win::FILE_ATTRIBUTE_DIRECTORY, index_number: n.index, ..Default::default() })
+    }
+
+    // ---------------------------------------------------------------- handles / nodes
+    fn open_best(real: &[u16], upper_branch: bool) -> Result<(File, bool), u32> {
+        const UPPER: [u32; 4] = [
+            win::GENERIC_READ | win::GENERIC_WRITE,
+            win::GENERIC_READ | win::FILE_WRITE_ATTRIBUTES,
+            win::GENERIC_READ,
+            win::FILE_READ_ATTRIBUTES | win::READ_CONTROL | win::SYNCHRONIZE,
+        ];
+        const LOWER: [u32; 2] = [win::GENERIC_READ, win::FILE_READ_ATTRIBUTES | win::READ_CONTROL | win::SYNCHRONIZE];
+        let tries: &[u32] = if upper_branch { &UPPER } else { &LOWER };
+        let mut err = 0;
+        for &acc in tries {
+            match win::create_file(real, acc, win::SHARE_ALL, None, win::OPEN_EXISTING, win::FILE_FLAG_BACKUP_SEMANTICS) {
+                Ok(f) => return Ok((f, acc & win::GENERIC_WRITE != 0)),
+                Err(e) => {
+                    err = e.raw_os_error().unwrap_or(0) as u32;
+                    if err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION {
+                        break;
+                    }
+                }
+            }
+        }
+        Err(err)
+    }
+
+    /// open the backing handle lazily (attribute-only opens, e.g. stat, never need one)
+    pub fn ensure_handle(&self, n: &Node) -> R<()> {
+        if n.is_dir {
+            return Ok(());
+        }
+        {
+            let s = n.st.read();
+            if s.file.is_some() {
+                return Ok(());
+            }
+            if s.deleted {
+                return Err(nt(st::FILE_DELETED));
+            }
+        }
+        let mut s = n.st.write();
+        if s.file.is_some() {
+            return Ok(());
+        }
+        if s.deleted {
+            return Err(nt(st::FILE_DELETED));
+        }
+        let (f, wr) = Self::open_best(&s.real, s.branch == 0 && self.has_rw).map_err(w32)?;
+        s.file = Some(f);
+        s.writable = wr;
+        Ok(())
+    }
+
+    pub fn acquire_node(&self, key: &[u16], stream: &[u16], hit: &Hit, need_handle: bool, hit_is_fresh: bool) -> R<Arc<Node>> {
+        let ukey = upper(key);
+        let existing = {
+            let mut nodes = self.nodes.lock();
+            match nodes.get_mut(&ukey) {
+                Some(e) if !e.node.st.read().deleted => {
+                    e.refs += 1;
+                    Some(e.node.clone())
+                }
+                _ => None,
+            }
+        };
+        if let Some(n) = existing {
+            if need_handle {
+                if let Err(e) = self.ensure_handle(&n) {
+                    self.release_node(&n);
+                    return Err(e);
+                }
+            }
+            return Ok(n);
+        }
+        let is_dir = stream.is_empty() && hit.is_dir();
+        let main_key = &key[..key.len() - stream.len()];
+        let real = concat(&[&hit.real, stream]);
+        let mut file = None;
+        let mut writable = false;
+        if !is_dir && (need_handle || !stream.is_empty()) {
+            let (f, wr) = Self::open_best(&real, hit.branch == 0 && self.has_rw).map_err(w32)?;
+            file = Some(f);
+            writable = wr;
+        } else if !is_dir && !hit_is_fresh {
+            // attribute-only open: the file must exist, but no handle is kept
+            win::get_attr_err(&real).map_err(w32)?;
+        }
+        let node = Arc::new(Node {
+            is_dir,
+            stream: stream.to_vec(),
+            index: wstr::fnv(main_key),
+            st: RwLock::new(NodeState { key: key.to_vec(), ukey: ukey.clone(), branch: hit.branch, real, file, writable, deleted: false }),
+        });
+        let raced = {
+            let mut nodes = self.nodes.lock();
+            match nodes.get_mut(&ukey) {
+                Some(e) if !e.node.st.read().deleted => {
+                    e.refs += 1;
+                    Some(e.node.clone())
+                }
+                old => {
+                    if let Some(e) = old {
+                        e.node.st.write().deleted = true;
+                    }
+                    nodes.insert(ukey, NodeEntry { node: node.clone(), refs: 1 });
+                    None
+                }
+            }
+        };
+        match raced {
+            None => Ok(node),
+            Some(existing) => {
+                // lost a race: use the existing node (ours is dropped, closing its handle)
+                if need_handle {
+                    if let Err(e) = self.ensure_handle(&existing) {
+                        self.release_node(&existing);
+                        return Err(e);
+                    }
+                }
+                Ok(existing)
+            }
+        }
+    }
+
+    /// Register a node that Create made (refs = 1); an older node with the key is retired.
+    pub fn insert_new_node(&self, node: &Arc<Node>) {
+        let ukey = node.st.read().ukey.clone();
+        let mut nodes = self.nodes.lock();
+        if let Some(old) = nodes.get(&ukey) {
+            old.node.st.write().deleted = true;
+        }
+        nodes.insert(ukey, NodeEntry { node: node.clone(), refs: 1 });
+    }
+
+    pub fn release_node(&self, n: &Arc<Node>) {
+        let mut nodes = self.nodes.lock();
+        let ukey = n.st.read().ukey.clone();
+        if let Some(e) = nodes.get_mut(&ukey) {
+            if Arc::ptr_eq(&e.node, n) {
+                e.refs -= 1;
+                if e.refs == 0 {
+                    nodes.remove(&ukey);
+                }
+            }
+        }
+        // a node that is no longer in the table (deleted, replaced) is freed with its last Arc
+    }
+
+    // ---------------------------------------------------------------- copy-up
+    fn set_basic_by_path(real: &[u16], attrs: u32, c: u64, a: u64, wt: u64) -> std::io::Result<()> {
+        let f = win::create_file(
+            real,
+            win::FILE_WRITE_ATTRIBUTES | win::SYNCHRONIZE,
+            win::SHARE_ALL,
+            None,
+            win::OPEN_EXISTING,
+            win::FILE_FLAG_BACKUP_SEMANTICS,
+        )?;
+        win::set_basic(&f, attrs, c, a, wt)
+    }
+    pub fn set_basic_path(real: &[u16], attrs: u32, c: u64, a: u64, wt: u64) -> R<()> {
+        Self::set_basic_by_path(real, attrs, c, a, wt).map_err(io)
+    }
+
+    /// make sure directory upath exists in upper (copying attributes/times from the visible lower dir)
+    pub fn ensure_upper_dir(&self, _g: &MetaGuard, upath: &[u16]) -> R<()> {
+        if wstr::is_root(upath) {
+            return Ok(());
+        }
+        if let Some(d) = win::get_attr(&self.real_of(0, upath)) {
+            return if d.is_dir() { Ok(()) } else { Err(nt(st::OBJECT_PATH_NOT_FOUND)) };
+        }
+        let mut pos = 1;
+        loop {
+            let next = upath[pos..].iter().position(|&c| c == BS).map(|p| p + pos);
+            let cur = match next {
+                None => upath,
+                Some(n) => &upath[..n],
+            };
+            let mut real = self.real_of(0, cur);
+            match win::get_attr(&real) {
+                Some(d) => {
+                    if !d.is_dir() {
+                        return Err(nt(st::OBJECT_PATH_NOT_FOUND));
+                    }
+                }
+                None => {
+                    let hit = self.lookup(cur).filter(|h| h.is_dir()).ok_or_else(|| nt(st::OBJECT_PATH_NOT_FOUND))?;
+                    // (c) WinFsp passes rename paths with upper-cased parent components: take the
+                    // name case from the lower directory on disk, not from the request path.
+                    if let Some(disk) = win::disk_name(&hit.real) {
+                        let last = wstr::last_component(&real).to_vec();
+                        if iequals(&disk, &last) {
+                            real.truncate(real.len() - last.len());
+                            real.extend_from_slice(&disk);
+                        }
+                    }
+                    self.invalidate_cache();
+                    if let Err(e) = win::create_directory(&real, None) {
+                        if e.raw_os_error() != Some(ERROR_ALREADY_EXISTS as i32) {
+                            return Err(io(e));
+                        }
+                    }
+                    if let Err(e) = Self::set_basic_by_path(
+                        &real,
+                        hit.data.attrs & !win::FILE_ATTRIBUTE_REPARSE_POINT,
+                        hit.data.ctime,
+                        hit.data.atime,
+                        hit.data.mtime,
+                    ) {
+                        log!("copy-up dir attrs failed {}: {}", wstr::s(&real), e);
+                    }
+                    vlog!("copy-up dir {}", wstr::s(cur));
+                }
+            }
+            match next {
+                None => break,
+                Some(n) => pos = n + 1,
+            }
+        }
+        Ok(())
+    }
+
+    fn new_tmp(&self, _g: &MetaGuard) -> W {
+        let dir = concat(&[&self.meta_root, &[BS], &w(TMP_DIR)]);
+        let _ = win::create_directory(&dir, None);
+        let n = self.tmp_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        concat(&[&dir, &w(&format!("\\{}-{}-{}", win::current_pid(), n, t))])
+    }
+
+    /// Move `src` over `dst` (replace): MoveFileEx, and if an open target refuses it, a POSIX
+    /// rename through a handle (replaces even an open target, like NTFS does for POSIX renames).
+    fn move_replace(src: &[u16], dst: &[u16], replace: bool) -> std::io::Result<()> {
+        match win::move_file(src, dst, replace) {
+            Err(e) if replace && e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => win::rename_posix(src, dst, true),
+            r => r,
+        }
+    }
+
+    /// copy src_real to upper at dst_upath (atomic via temp + rename)
+    pub fn copy_file_to_upper(&self, g: &MetaGuard, src_real: &[u16], dst_upath: &[u16], with_data: bool, replace: bool) -> R<()> {
+        let sd = win::get_attr_err(src_real).map_err(w32)?;
+        self.ensure_upper_dir(g, &wstr::parent(dst_upath))?;
+        let tmp = self.new_tmp(g);
+        if with_data {
+            // CopyFileExW copies data, alternate data streams and attributes
+            win::copy_file(src_real, &tmp, true).map_err(io)?;
+        } else {
+            win::create_file(&tmp, win::GENERIC_WRITE, 0, None, win::CREATE_NEW, win::FILE_ATTRIBUTE_NORMAL).map_err(io)?;
+        }
+        let mut attrs = sd.attrs & !(win::FILE_ATTRIBUTE_REPARSE_POINT | win::FILE_ATTRIBUTE_DIRECTORY);
+        if attrs == 0 {
+            attrs = win::FILE_ATTRIBUTE_NORMAL;
+        }
+        if let Err(e) = Self::set_basic_by_path(&tmp, attrs, sd.ctime, sd.atime, sd.mtime) {
+            log!("copy-up attrs failed {}: {}", wstr::s(&tmp), e);
+        }
+        let dst = self.real_of(0, dst_upath);
+        self.invalidate_cache();
+        if let Err(e) = Self::move_replace(&tmp, &dst, replace) {
+            let _ = win::set_file_attributes(&tmp, win::FILE_ATTRIBUTE_NORMAL);
+            let _ = win::delete_file(&tmp);
+            return Err(io(e));
+        }
+        vlog!("copy-up{} {} -> {}", if with_data { "" } else { "(no data)" }, wstr::s(src_real), wstr::s(dst_upath));
+        Ok(())
+    }
+
+    /// ensure the node is backed by upper; swaps the shared handle for all opens
+    pub fn ensure_upper(&self, n: &Node, with_data: bool) -> R<()> {
+        if !self.has_rw {
+            return Err(nt(st::MEDIA_WRITE_PROTECTED));
+        }
+        {
+            let s = n.st.read();
+            if s.branch == 0 {
+                return if s.deleted { Err(nt(st::FILE_DELETED)) } else { Ok(()) };
+            }
+        }
+        let g = self.lock_meta();
+        self.ensure_upper_locked(&g, n, with_data)
+    }
+    fn ensure_upper_locked(&self, g: &MetaGuard, n: &Node, with_data: bool) -> R<()> {
+        if !self.has_rw {
+            return Err(nt(st::MEDIA_WRITE_PROTECTED));
+        }
+        let mut s = n.st.write();
+        if s.deleted {
+            return Err(nt(st::FILE_DELETED));
+        }
+        if s.branch == 0 {
+            return Ok(());
+        }
+        let main_key = s.key[..s.key.len() - n.stream.len()].to_vec();
+        if n.is_dir {
+            self.ensure_upper_dir(g, &s.key)?;
+        } else {
+            if n.stream.is_empty() {
+                // (verifier fix) the upper copy takes the file name's case from the lower file on
+                // disk, not from the opener's request path (opening Q.TXT must not rename q.txt)
+                let dst = with_disk_case(&s.key, &s.real);
+                self.copy_file_to_upper(g, &s.real, &dst, with_data, true)?;
+            } else if win::get_attr(&self.real_of(0, &main_key)).is_none() {
+                // copy up the whole main file (with all its streams)
+                let src = self.real_of(s.branch, &main_key);
+                let dst = with_disk_case(&main_key, &src);
+                self.copy_file_to_upper(g, &src, &dst, true, true)?;
+            }
+            let (f, wr) = Self::open_best(&self.real_of(0, &s.key), true).map_err(w32)?;
+            s.file = Some(f); // the old handle is closed here, after the new one is in place
+            s.writable = wr;
+        }
+        s.branch = 0;
+        s.real = self.real_of(0, &s.key);
+        Ok(())
+    }
+    pub fn ensure_writable(&self, n: &Node) -> R<()> {
+        if n.st.read().writable {
+            return Ok(());
+        }
+        let mut s = n.st.write();
+        if s.writable {
+            return Ok(());
+        }
+        if s.deleted {
+            return Err(nt(st::FILE_DELETED));
+        }
+        let (f, wr) = Self::open_best(&s.real, true).map_err(w32)?;
+        if !wr {
+            return Err(nt(st::ACCESS_DENIED));
+        }
+        s.file = Some(f);
+        s.writable = true;
+        Ok(())
+    }
+    /// ensure upath (a main file) is in upper, switching any open node
+    pub fn ensure_upper_path_locked(&self, g: &MetaGuard, upath: &[u16]) -> R<()> {
+        let hit = self.lookup(upath).ok_or_else(|| nt(st::OBJECT_NAME_NOT_FOUND))?;
+        if hit.branch == 0 {
+            return Ok(());
+        }
+        let n = self.acquire_node(upath, &[], &hit, true, false)?;
+        let r = self.ensure_upper_locked(g, &n, true);
+        self.release_node(&n);
+        r
+    }
+
+    /// materialize the whole visible subtree of a directory in upper
+    fn copy_up_tree(&self, g: &MetaGuard, upath: &[u16]) -> R<()> {
+        self.ensure_upper_dir(g, upath)?;
+        let mut ents: Vec<(W, usize, bool)> = Vec::new();
+        self.list_dir(upath, &w("*"), |e, b| {
+            ents.push((e.name.to_vec(), b, e.data.is_dir()));
+            true
+        });
+        for (name, b, dir) in ents {
+            let ch = wstr::child(upath, &name);
+            if dir {
+                self.copy_up_tree(g, &ch)?;
+            } else if b != 0 {
+                self.copy_file_to_upper(g, &self.real_of(b, &ch), &ch, true, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- delete
+    /// Called from Cleanup with the delete flag. With POSIX semantics (the volume flag is set)
+    /// this can happen while other handles are still open: the name goes away at once and the
+    /// open handles keep the data (the backing handle is kept until the last Close).
+    pub fn delete_node(&self, n: &Arc<Node>) -> R<()> {
+        if !self.has_rw {
+            return Err(nt(st::MEDIA_WRITE_PROTECTED));
+        }
+        let g = self.lock_meta();
+        if n.st.read().deleted {
+            return Ok(());
+        }
+        if !n.stream.is_empty() {
+            // a named stream must be removed in upper (copy-up the main file first)
+            self.ensure_upper_locked(&g, n, true)?;
+            let mut s = n.st.write();
+            s.file = None;
+            s.deleted = true;
+            let real = s.real.clone();
+            drop(s);
+            self.invalidate_cache();
+            return win::delete_file(&real).map_err(io);
+        }
+        let key = n.key();
+        if n.is_dir && self.dir_has_visible_children(&key) {
+            log!("delete skipped, directory not empty: {}", wstr::s(&key));
+            return Err(nt(st::DIRECTORY_NOT_EMPTY));
+        }
+        self.invalidate_cache();
+        let r = rel(&key).to_vec();
+        let lower_visible = !self.lower_hidden(&upper(&r)) && self.lower_exists(&key);
+        // (b) crash safety: the whiteout marker is written BEFORE anything is removed from upper.
+        // A crash in between leaves the upper entry visible (and the lower one hidden), never
+        // the old lower version resurrected.
+        if lower_visible {
+            self.touch_marker(&g, &r, HIDE_TAG).map_err(io)?;
+            self.wo.write().hidden.insert(upper(&r));
+            if TEST_CRASH_IN_DELETE.load(Ordering::Relaxed) {
+                // test hook (--test-crash-in-delete): die in the window between the two steps
+                log!("TEST: exiting after the whiteout of {} and before the upper delete", wstr::s(&key));
+                std::process::exit(99);
+            }
+        }
+        let ureal = self.real_of(0, &key);
+        if let Some(ud) = win::get_attr(&ureal) {
+            if let Err(e) = self.remove_upper(n, &ureal, &ud) {
+                if lower_visible {
+                    self.remove_whiteout(&g, &r); // roll back: nothing was deleted
+                }
+                log!("delete failed {}: {}", wstr::s(&ureal), e);
+                return Err(io(e));
+            }
+        }
+        if lower_visible {
+            // the rest of add_whiteout: drop markers below, and an opaque marker of the name
+            self.delete_meta_subtree(&g, &r);
+            self.clear_opaque(&g, &r);
+            vlog!("whiteout + {}", wstr::s(&r));
+        } else if n.is_dir {
+            self.clear_opaque(&g, &r);
+            self.delete_meta_subtree(&g, &r);
+        }
+        let ukey = {
+            let mut s = n.st.write();
+            s.deleted = true;
+            s.ukey.clone()
+        };
+        {
+            let mut nodes = self.nodes.lock();
+            if nodes.get(&ukey).is_some_and(|e| Arc::ptr_eq(&e.node, n)) {
+                nodes.remove(&ukey);
+            }
+        }
+        self.invalidate_cache();
+        vlog!("delete {}{}", wstr::s(&key), if lower_visible { " (whiteout)" } else { "" });
+        Ok(())
+    }
+    /// Remove the upper entry of a node. Files: POSIX delete through a new DELETE handle (the
+    /// name disappears at once and our backing handle stays valid); fallback: close the backing
+    /// handle and DeleteFileW (the C++ way).
+    fn remove_upper(&self, n: &Node, ureal: &[u16], ud: &AttrData) -> std::io::Result<()> {
+        if ud.is_dir() {
+            let mut r = win::remove_directory(ureal);
+            if r.is_err() && ud.attrs & win::FILE_ATTRIBUTE_READONLY != 0 {
+                let _ = win::set_file_attributes(ureal, win::FILE_ATTRIBUTE_DIRECTORY);
+                r = win::remove_directory(ureal);
+            }
+            return r;
+        }
+        let posix = win::create_file(
+            ureal,
+            win::DELETE | win::SYNCHRONIZE,
+            win::SHARE_ALL,
+            None,
+            win::OPEN_EXISTING,
+            win::FILE_FLAG_BACKUP_SEMANTICS,
+        )
+        .and_then(|f| win::set_posix_delete(&f));
+        if posix.is_ok() {
+            return Ok(());
+        }
+        n.st.write().file = None;
+        let mut r = win::delete_file(ureal);
+        if r.is_err() && ud.attrs & win::FILE_ATTRIBUTE_READONLY != 0 {
+            let _ = win::set_file_attributes(ureal, win::FILE_ATTRIBUTE_NORMAL);
+            r = win::delete_file(ureal);
+        }
+        r
+    }
+
+    // ---------------------------------------------------------------- rename
+    pub fn rename(&self, from: &[u16], to: &[u16], replace_if_exists: bool) -> R<()> {
+        if !self.has_rw {
+            return Err(nt(st::MEDIA_WRITE_PROTECTED));
+        }
+        if from.contains(&wstr::COLON) || to.contains(&wstr::COLON) {
+            return Err(nt(st::INVALID_PARAMETER));
+        }
+        if wstr::is_meta_rel(rel(to)) {
+            return Err(nt(st::ACCESS_DENIED));
+        }
+        let g = self.lock_meta();
+        let src = self.lookup(from).ok_or_else(|| nt(st::OBJECT_NAME_NOT_FOUND))?;
+        let same_name = iequals(from, to);
+        let mut replacing = false;
+        if !same_name {
+            if let Some(dst) = self.lookup(to) {
+                if !replace_if_exists {
+                    return Err(nt(st::OBJECT_NAME_COLLISION));
+                }
+                if dst.is_dir() {
+                    return Err(nt(st::ACCESS_DENIED));
+                }
+                replacing = true;
+            }
+            if !self.lookup(&wstr::parent(to)).is_some_and(|h| h.is_dir()) {
+                return Err(nt(st::OBJECT_PATH_NOT_FOUND));
+            }
+            if src.is_dir() && wstr::istarts_with(to, &concat(&[from, &[BS]])) {
+                return Err(nt(st::INVALID_PARAMETER));
+            }
+        }
+        let rel_old = rel(from).to_vec();
+        let rel_new = rel(to).to_vec();
+        let lower_had_old = !self.lower_hidden(&upper(&rel_old)) && self.lower_exists(from);
+        self.ensure_upper_dir(&g, &wstr::parent(to))?;
+        self.invalidate_cache();
+        let u_old = self.real_of(0, from);
+        let u_new = self.real_of(0, to);
+        let repl = replace_if_exists && !same_name;
+        if src.is_dir() {
+            if lower_had_old {
+                self.copy_up_tree(&g, from)?
+            } else {
+                self.ensure_upper_dir(&g, from)?
+            }
+            Self::move_replace(&u_old, &u_new, repl).map_err(io)?;
+            self.clear_opaque(&g, &rel_old);
+            self.delete_meta_subtree(&g, &rel_old);
+        } else if src.branch == 0 {
+            Self::move_replace(&u_old, &u_new, repl).map_err(io)?;
+        } else {
+            self.copy_file_to_upper(&g, &src.real, to, true, replacing || same_name)?;
+        }
+        if !same_name {
+            self.clear_whiteout_for_new_entry(&g, to);
+            if src.is_dir() && self.lower_has_dir(to) && !self.lower_hidden(&upper(&rel_new)) {
+                self.add_opaque(&g, &rel_new);
+            }
+            if lower_had_old {
+                self.add_whiteout(&g, &rel_old).map_err(io)?;
+            }
+        } else if src.is_dir() && lower_had_old {
+            self.add_opaque(&g, &rel_new); // case-only rename of a merged dir: upper copy is complete
+        }
+
+        // re-key open nodes; each key changes under that node's write lock
+        let u_from = upper(from);
+        let u_to = upper(to);
+        let mut nodes = self.nodes.lock();
+        if !same_name {
+            if let Some(v) = nodes.remove(&u_to) {
+                v.node.st.write().deleted = true;
+            }
+        }
+        let moved: Vec<W> = nodes
+            .keys()
+            .filter(|k| {
+                **k == u_from
+                    || (k.len() > u_from.len() && k.starts_with(&u_from) && (k[u_from.len()] == BS || k[u_from.len()] == wstr::COLON))
+            })
+            .cloned()
+            .collect();
+        let mut entries: Vec<NodeEntry> = moved.iter().filter_map(|k| nodes.remove(k)).collect();
+        for e in entries.drain(..) {
+            {
+                let mut s = e.node.st.write();
+                let nk = concat(&[to, &s.key[from.len()..]]);
+                let nr = self.real_of(0, &nk);
+                if !e.node.is_dir && s.branch != 0 && s.file.is_some() {
+                    match Self::open_best(&nr, true) {
+                        Ok((f, wr)) => {
+                            s.file = Some(f);
+                            s.writable = wr;
+                        }
+                        Err(err) => log!("reopen after rename failed {}: {}", wstr::s(&nr), err),
+                    }
+                }
+                s.ukey = upper(&nk);
+                s.key = nk;
+                s.branch = 0;
+                s.real = nr;
+            }
+            let k = e.node.st.read().ukey.clone();
+            nodes.insert(k, e);
+        }
+        drop(nodes);
+        vlog!("rename {} -> {}", wstr::s(from), wstr::s(to));
+        Ok(())
+    }
+
+    pub fn union_path_from_branch(&self, b: usize, rel_from_root: &[u16]) -> Option<W> {
+        if rel_from_root.is_empty() {
+            return Some(vec![BS]);
+        }
+        if b == 0 && wstr::is_meta_rel(rel_from_root) {
+            return None;
+        }
+        Some(concat(&[&[BS], rel_from_root]))
+    }
+}
+
+/// `upath` with its last component spelled as the existing file `src_real` is spelled on disk
+/// (only when the two names are equal ignoring case).
+fn with_disk_case(upath: &[u16], src_real: &[u16]) -> W {
+    let mut k = upath.to_vec();
+    if let Some(disk) = win::disk_name(src_real) {
+        let last = wstr::last_component(&k).to_vec();
+        if iequals(&disk, &last) {
+            k.truncate(k.len() - last.len());
+            k.extend_from_slice(&disk);
+        }
+    }
+    k
+}
+
+fn sd_by_path(real: &[u16], sd: &mut [u8]) -> SdOut {
+    match win::file_security(real, sd) {
+        Ok(n) => SdOut::Len(n),
+        Err((ERROR_INSUFFICIENT_BUFFER, need)) => SdOut::TooSmall(need),
+        Err((e, _)) => SdOut::Err(w32(e)),
+    }
+}
+pub fn get_sd(real: &[u16], sd: &mut [u8]) -> SdOut {
+    sd_by_path(real, sd)
+}
+
+fn load_dir(dir: &[u16], rel_prefix: &[u16], wo: &mut Whiteouts, nh: &mut usize, no: &mut usize) {
+    let mut subdirs: Vec<(W, W)> = Vec::new();
+    let hide = w(HIDE_TAG);
+    let opq = w(OPAQUE_TAG);
+    let tmp = w(TMP_DIR);
+    let _ = win::find_each(&concat(&[dir, &w("\\*")]), true, |e| {
+        let name = e.name;
+        if name == [b'.' as u16] || name == [b'.' as u16, b'.' as u16] {
+            return true;
+        }
+        let r = if rel_prefix.is_empty() { name.to_vec() } else { concat(&[rel_prefix, &[BS], name]) };
+        if e.data.is_dir() {
+            if !(rel_prefix.is_empty() && iequals(name, &tmp)) {
+                subdirs.push((concat(&[dir, &[BS], name]), r));
+            }
+        } else if wstr::ends_with(&r, &hide) {
+            wo.hidden.insert(upper(&r[..r.len() - hide.len()]));
+            *nh += 1;
+        } else if wstr::ends_with(&r, &opq) {
+            wo.opaque.insert(upper(&r[..r.len() - opq.len()]));
+            *no += 1;
+        }
+        true
+    });
+    for (d, r) in subdirs {
+        load_dir(&d, &r, wo, nh, no);
+    }
+}
+
+pub fn delete_tree(dir: &[u16]) {
+    let mut subdirs: Vec<W> = Vec::new();
+    let mut files: Vec<W> = Vec::new();
+    let _ = win::find_each(&concat(&[dir, &w("\\*")]), false, |e| {
+        let name = e.name;
+        if name == [b'.' as u16] || name == [b'.' as u16, b'.' as u16] {
+            return true;
+        }
+        let p = concat(&[dir, &[BS], name]);
+        if e.data.is_dir() {
+            subdirs.push(p)
+        } else {
+            files.push(p)
+        }
+        true
+    });
+    for f in files {
+        let _ = win::set_file_attributes(&f, win::FILE_ATTRIBUTE_NORMAL);
+        let _ = win::delete_file(&f);
+    }
+    for d in subdirs {
+        delete_tree(&d);
+    }
+    let _ = win::remove_directory(dir);
+}
+
+#[cfg(test)]
+mod tests;

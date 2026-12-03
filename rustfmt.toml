@@ -1,0 +1,4 @@
+# The imported code uses long lines. These two settings keep the formatting diff against the
+# imported sources small. Everything else is the rustfmt default.
+max_width = 140
+use_small_heuristics = "Max"

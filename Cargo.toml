@@ -1,0 +1,36 @@
+# Cargo workspace of WinUnionFs. The package data, the lints and the release profile live
+# here, so that every crate of the workspace shares them.
+
+[workspace]
+members = ["crates/winunionfs"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# The winfsp and winfsp-sys crates are GPL-3.0, so this program is GPL-3.0 too.
+license = "GPL-3.0-only"
+rust-version = "1.100"
+publish = false
+
+[workspace.lints.rust]
+# An `unsafe fn` body is not one big unsafe block: every unsafe operation needs its own block.
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+# Every `unsafe` block needs a `// SAFETY:` comment that says why it is sound.
+undocumented_unsafe_blocks = "deny"
+# Style lints that flag the imported lab code (9 + 1 + 1 places). The fixes would rewrite nested
+# `if` blocks in the delete, rename and copy-up paths and the loop that parses watcher records.
+# The behaviour would stay the same, but this baseline keeps the imported code as it is.
+# Revisit when that code is changed anyway.
+collapsible_if = "allow"
+while_let_loop = "allow"
+chunks_exact_to_as_chunks = "allow"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false
+strip = "symbols"
