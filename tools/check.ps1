@@ -1,0 +1,113 @@
+# check.ps1 - one command to run before a commit.
+#
+# Usage:
+#   pwsh -NoProfile -File tools\check.ps1             format, lint, unit tests, docs, progress
+#   pwsh -NoProfile -File tools\check.ps1 -System     the same plus release build and all system tests
+#   pwsh -NoProfile -File tools\check.ps1 -System -Drive R
+#
+# Steps without -System:
+#   lint      tools\build.ps1 -Check: cargo fmt --check, then clippy on all targets (warnings are errors)
+#   unit      tools\test.ps1 -Suite unit (cargo test)
+#   docs      tools\docs.ps1: StrictDoc export to .work\docs without warnings
+#   progress  tools\progress.py --check --strict: basic rules, plus a linked test for each
+#             "Verified" requirement and a linked source location for each "Implemented" or
+#             "Verified" one
+#
+# With -System, the unit step is replaced by two steps, and the progress check is stricter:
+#   build     tools\build.ps1 (release build); the step fails when the output has a warning
+#   system    tools\test.ps1 -Suite all -NoBuild (unit tests, battery on the drive and on a folder
+#             mount, extra, rust, crash); it also writes the StrictDoc test reports in
+#             docs\test-reports. The drive letter (-Drive, default T) must be free.
+#   progress  also --require-passing-tests: each "Verified" requirement needs a passing test
+#             result and no failed one, or (when its VERIFICATION names an automated check)
+#             that check passed in this call
+#
+# The script runs every step it can, prints a table at the end and exits with 1 when a step
+# failed. The system step is skipped when the build failed. The names of the passed steps that
+# are automated checks (build, lint, docs, system) go to progress.py --checks-passed.
+#
+# @relation(REQ-PRJ-03, scope=file)
+param(
+    [switch]$System,
+    [string]$Drive = 'T'
+)
+
+$ErrorActionPreference = 'Stop'
+$Root = Split-Path -Parent $PSScriptRoot
+$Tools = $PSScriptRoot
+$env:PYTHONUTF8 = '1'
+$results = [System.Collections.Generic.List[object]]::new()
+$passed = [System.Collections.Generic.List[string]]::new()
+
+# Runs a script in a child pwsh, shows its output, and records PASS or FAIL.
+# -FailOnWarning: also FAIL when an output line starts with "warning" (cargo warnings).
+function Invoke-Step([string]$Name, [string]$Script, [string[]]$Arguments = @(), [switch]$FailOnWarning) {
+    Write-Host ''
+    Write-Host "==================== $Name ====================" -ForegroundColor Cyan
+    $start = Get-Date
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $warnings = 0
+    try {
+        & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Tools $Script) @Arguments 2>&1 | ForEach-Object {
+            $line = "$_"
+            if ($line -match '^\s*warning\b') { $warnings++ }
+            Write-Host $line
+        }
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $old }
+    $ok = ($code -eq 0) -and -not ($FailOnWarning -and $warnings -gt 0)
+    $note = "exit code $code"
+    if ($FailOnWarning) { $note += ", $warnings warning line(s)" }
+    $results.Add([pscustomobject]@{ Step = $Name; Result = $(if ($ok) { 'PASS' } else { 'FAIL' }); Seconds = [int]((Get-Date) - $start).TotalSeconds; Note = $note })
+    if ($ok) { $passed.Add($Name) }
+    return $ok
+}
+
+function Skip-Step([string]$Name, [string]$Why) {
+    $results.Add([pscustomobject]@{ Step = $Name; Result = 'SKIP'; Seconds = 0; Note = $Why })
+}
+
+$null = Invoke-Step 'lint' 'build.ps1' @('-Check')
+if (-not $System) {
+    $null = Invoke-Step 'unit' 'test.ps1' @('-Suite', 'unit')
+} else {
+    # test.ps1 -Suite all runs the unit tests too.
+    if (Invoke-Step 'build' 'build.ps1' -FailOnWarning) {
+        $null = Invoke-Step 'system' 'test.ps1' @('-Suite', 'all', '-Drive', $Drive, '-NoBuild')
+    } else {
+        Skip-Step 'system' 'the release build failed'
+    }
+}
+$null = Invoke-Step 'docs' 'docs.ps1'
+
+# The progress check (StrictDoc's index of the documents, the markers and the test reports).
+Write-Host ''
+Write-Host '==================== progress ====================' -ForegroundColor Cyan
+$python = Join-Path $Root '.venv\Scripts\python.exe'
+$checks = @($passed | Where-Object { $_ -in 'build', 'lint', 'docs', 'system' }) -join ','
+$progressArgs = @((Join-Path $Tools 'progress.py'), '--check', '--strict', '--checks-passed', $checks)
+if ($System) { $progressArgs += '--require-passing-tests' }
+$start = Get-Date
+if (Test-Path -LiteralPath $python) {
+    & $python @progressArgs
+    $code = $LASTEXITCODE
+} else {
+    Write-Host "StrictDoc is not installed in .venv (see tools\docs.ps1)."
+    $code = 2
+}
+$results.Add([pscustomobject]@{
+        Step = 'progress'; Result = $(if ($code -eq 0) { 'PASS' } else { 'FAIL' }); Seconds = [int]((Get-Date) - $start).TotalSeconds
+        Note = "exit code $code" + $(if ($System) { ', with passing test results' } else { '' })
+    })
+
+Write-Host ''
+Write-Host '==================== summary ====================' -ForegroundColor Cyan
+$results | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+$failed = @($results | Where-Object { $_.Result -ne 'PASS' })
+if ($failed.Count -gt 0) {
+    Write-Host ("CHECK FAILED: " + (($failed | ForEach-Object { "$($_.Step) ($($_.Result))" }) -join ', ')) -ForegroundColor Red
+    exit 1
+}
+Write-Host ('CHECK PASSED' + $(if ($System) { ' (with all system tests)' } else { ' (without the system tests; add -System for them)' })) -ForegroundColor Green
+exit 0

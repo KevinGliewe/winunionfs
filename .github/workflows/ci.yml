@@ -1,10 +1,13 @@
 # CI for WinUnionFs on a Windows runner: build, rustfmt, clippy and the unit tests.
 #
-# NOTE: this workflow has not run on GitHub yet. It was written to match the local scripts, but
-# the WinFsp download URL and the runner image are not tested. Check the first run carefully.
+# NOTE: this workflow has not run on GitHub yet. It was written to match the local scripts. The
+# WinFsp download URL and its SHA-256 were checked against the WinFsp releases page on GitHub
+# (release v2.2, "WinFsp 2026") on 2026-12-03, but the runner image and the steps are not
+# tested. Check the first run carefully.
 #
 # The system tests (battery, extra, rust, crash) are not run here: they mount a file system,
-# which needs WinFsp's driver on the runner. Run them locally with tools\test.ps1.
+# which needs WinFsp's driver on the runner. Run them locally with tools\check.ps1 -System.
+# The StrictDoc step therefore runs the progress check without --require-passing-tests.
 
 name: ci
 
@@ -18,7 +21,9 @@ permissions:
 env:
   # WinFsp release from the project's own GitHub page. ADDLOCAL=ALL also installs the
   # "Developer" feature (headers and import library), which the build needs.
-  WINFSP_MSI_URL: https://github.com/winfsp/winfsp/releases/download/v2.0/winfsp-2.0.23075.msi
+  WINFSP_MSI_URL: https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi
+  # SHA-256 as published on the release page (and in the asset digest of the GitHub API).
+  WINFSP_MSI_SHA256: 36CE01F9EEDBBE6842B7FB4BEDC79D7D4F71983E8ACEB6877B46A07B331C7E19
 
 jobs:
   build-and-test:
@@ -34,7 +39,8 @@ jobs:
         shell: pwsh
         run: |
           Invoke-WebRequest -Uri $env:WINFSP_MSI_URL -OutFile winfsp.msi
-          Get-FileHash winfsp.msi -Algorithm SHA256 | Format-List
+          $hash = (Get-FileHash winfsp.msi -Algorithm SHA256).Hash
+          if ($hash -ne $env:WINFSP_MSI_SHA256) { throw "winfsp.msi has SHA-256 $hash, expected $env:WINFSP_MSI_SHA256" }
           $p = Start-Process msiexec.exe -ArgumentList '/i', 'winfsp.msi', '/qn', 'ADDLOCAL=ALL' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "WinFsp setup failed with exit code $($p.ExitCode)" }
 
@@ -56,6 +62,21 @@ jobs:
       - name: Unit tests
         shell: pwsh
         run: ./tools/test.ps1 -Suite unit
+
+      # StrictDoc from the hash-locked requirements, then the export (no warnings allowed) and
+      # the progress check with the link rules. In a pwsh step only the exit code of the last
+      # command counts, so each command is checked on its own.
+      - name: Requirements export and progress check
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .venv\Scripts\python.exe -m pip install --require-hashes -r tools\strictdoc\requirements.lock.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tools/docs.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .venv\Scripts\python.exe tools\progress.py --check --strict
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Upload test results
         if: always()

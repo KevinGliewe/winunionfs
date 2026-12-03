@@ -18,7 +18,9 @@ WinUnionFs is a union file system for Windows, written in Rust on top of
 Version 0.1.0 is the baseline. It is the Rust port from an earlier lab, imported without a change
 in behaviour. On this baseline, the shared test battery gives 47 of 48 checks passed. The one
 failure (C8, hard links) is a known limit of WinFsp. The extra checks (9 of 9), the Rust port
-checks (6 of 6) and the crash-delete check pass. The CI workflow has not run on GitHub yet.
+checks (6 of 6) and the crash-delete check pass. The status of every requirement is in `docs\`;
+`tools\progress.py` prints the current counts (see "Requirements and progress").
+The CI workflow has not run on GitHub yet.
 
 ## Prerequisites
 
@@ -74,17 +76,51 @@ visible only in the same Windows logon session.
 
 ## Test
 
+Before a commit, run one command:
+
+```powershell
+pwsh -NoProfile -File tools\check.ps1           # format, lint, unit tests, docs export, progress check
+pwsh -NoProfile -File tools\check.ps1 -System   # also release build and all system tests (drive T:)
+```
+
+It prints a table of the steps and exits with 1 when one failed. The single test suites:
+
 ```powershell
 pwsh -NoProfile -File tools\test.ps1                        # all suites, union on drive T:
 pwsh -NoProfile -File tools\test.ps1 -Suite unit            # cargo test only, no mount
-pwsh -NoProfile -File tools\test.ps1 -Suite battery -FolderMount -Drive R
+pwsh -NoProfile -File tools\test.ps1 -Suite battery-folder -Drive R
 ```
 
-Suites: `unit` (cargo test), `battery` (48 checks), `extra` (X1-X9), `rust` (R1-R6), `crash`
-(CD1). Each mount suite makes a fresh test fixture in `.work\runs\`, mounts it, runs the checks
-and unmounts. Each suite writes `.work\results\<suite>.json` (ID, title, status and detail per
-check) and `<suite>.junit.xml`. The exit code is not 0 when a check fails that is not on the list
-of expected failures in `tests\system\expected-failures.txt`. See `tests\system\README.md`.
+Suites: `unit` (cargo test), `battery` (48 checks on a drive), `battery-folder` (the same on a
+folder mount), `extra` (X1-X9), `rust` (R1-R6), `crash` (CD1). Each mount suite makes a fresh
+test fixture in `.work\runs\`, mounts it, runs the checks and unmounts. Each suite writes
+`.work\results\<suite>.json` (ID, title, status and detail per check) and `<suite>.junit.xml`.
+The exit code is not 0 when a check fails that is not on the list of expected failures in
+`tests\system\expected-failures.txt`. A check script that runs longer than `-TimeoutMinutes`
+(default 30) is ended, and its suite fails. See `tests\system\README.md`.
+
+## Requirements and progress
+
+[StrictDoc](https://strictdoc.readthedocs.io) is a tool that keeps requirements in text files and
+links them to code and tests. The documents are in `docs\`: goals (`01_goals.sdoc`), requirements
+(`02_requirements.sdoc`), open items (`03_open_items.sdoc`) and milestones
+(`04_milestones.sdoc`). Each requirement has a STATUS and a MILESTONE:
+
+- **Verified**: a linked test proves it and passed in the last full run, or an automated check
+  (lint, build) enforces it and passed.
+- **Implemented**: the code exists, but no linked test proves the whole requirement yet.
+- **In progress**, **Backlog**: work not done yet. **Not planned**: a reason is given.
+
+Code and tests point to requirements with `@relation(REQ-...)` markers in comments. The system
+tests write their results for StrictDoc to `docs\test-reports\` (git ignores them).
+
+```powershell
+python -m venv .venv                                              # once
+.venv\Scripts\python.exe -m pip install --require-hashes -r tools\strictdoc\requirements.lock.txt
+.venv\Scripts\python.exe tools\progress.py                        # status counts per milestone and goal
+pwsh -NoProfile -File tools\docs.ps1                              # HTML export to .work\docs
+pwsh -NoProfile -File tools\docs.ps1 -Serve                       # web server on 127.0.0.1:5111
+```
 
 ## Known limits
 
