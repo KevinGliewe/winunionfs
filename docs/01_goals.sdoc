@@ -1,0 +1,131 @@
+[DOCUMENT]
+TITLE: WinUnionFs goals
+UID: DOC-GOALS
+ROOT: True
+
+[GRAMMAR]
+IMPORT_FROM_FILE: winunionfs.sgra
+
+[TEXT]
+STATEMENT: >>>
+This document lists the goals of WinUnionFs. WinUnionFs is a union file system
+for Windows. A union file system merges several folders into one view. Each
+such folder is called a *branch*. WinUnionFs is written in Rust and runs on top
+of WinFsp. WinFsp is a driver and library that lets a normal user-mode program
+act as a Windows file system.
+
+Goals G1 to G7 come from unionfs-fuse, the Linux program that WinUnionFs
+follows. Goals PG1 and PG2 are project goals. They do not come from
+unionfs-fuse. They are the parents of the quality and delivery requirements.
+
+Every requirement in the other documents points to one goal (or to another
+requirement) through a Parent relation. A goal has no status of its own. Its
+progress is the progress of the requirements below it. Run
+``tools\progress.py`` to see it.
+<<<
+
+[[SECTION]]
+TITLE: Goals from unionfs-fuse
+
+[GOAL]
+UID: G1
+TITLE: Merge several branches into one view
+STATEMENT: >>>
+WinUnionFs shall show several branches as one merged folder tree. When the same
+name exists in more than one branch, the entry of the first branch in priority
+order wins.
+<<<
+RATIONALE: >>>
+This is the basic function of every union file system.
+<<<
+
+[GOAL]
+UID: G2
+TITLE: Each branch is read-only or writable
+STATEMENT: >>>
+Each branch shall be either read-only or writable. WinUnionFs shall never
+change a read-only branch.
+<<<
+COMMENT: >>>
+The present design allows one writable branch, the *upper* branch. It must be
+the first branch. All other branches are read-only *lower* branches.
+<<<
+
+[GOAL]
+UID: G3
+TITLE: Copy-on-write
+STATEMENT: >>>
+A change to a file that exists only in a lower branch shall go to the upper
+branch. The lower branch shall never change.
+<<<
+COMMENT: >>>
+*Copy-on-write* (also *copy-up*) means: before the first change, WinUnionFs
+copies the lower file to the upper branch and then changes the copy.
+<<<
+
+[GOAL]
+UID: G4
+TITLE: Whiteouts keep deleted lower files deleted
+STATEMENT: >>>
+A file or folder that is deleted through the merged view shall stay deleted,
+also when it still exists in a lower branch, and also after a new mount.
+<<<
+COMMENT: >>>
+A *whiteout* is a small marker file in the upper branch. It records that a name
+was deleted, so that the lower version stays hidden.
+<<<
+
+[GOAL]
+UID: G5
+TITLE: Live changes in the branches
+STATEMENT: >>>
+A change made directly in a branch folder while the union is mounted shall show
+up in the merged view.
+<<<
+
+[GOAL]
+UID: G6
+TITLE: Every program can use the merged view
+STATEMENT: >>>
+Every Windows program shall be able to use the merged view like a normal
+folder. The merged view is a real drive letter or a real folder.
+<<<
+
+[GOAL]
+UID: G7
+TITLE: User mode, no reboot
+STATEMENT: >>>
+WinUnionFs shall run as a normal user-mode program. The only setup step is a
+one-time installation of WinFsp. No reboot is needed.
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Project goals
+
+[GOAL]
+UID: PG1
+TITLE: Dependable and fast enough for daily use
+STATEMENT: >>>
+WinUnionFs shall not lose or corrupt data, shall not crash, and shall be fast
+enough that people use it for daily work.
+<<<
+RATIONALE: >>>
+This goal is the parent of the speed, memory, code safety and crash consistency
+requirements. It does not come from unionfs-fuse.
+<<<
+
+[GOAL]
+UID: PG2
+TITLE: Maintainable and releasable
+STATEMENT: >>>
+The project shall have automatic tests, continuous integration and a release
+process, so that others can build, check and install WinUnionFs.
+<<<
+RATIONALE: >>>
+This goal is the parent of the test, tracking and release requirements. It does
+not come from unionfs-fuse.
+<<<
+
+[[/SECTION]]

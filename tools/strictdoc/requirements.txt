@@ -1,0 +1,8 @@
+# StrictDoc, the requirements and progress tracking tool of this repository.
+# Pinned to one exact release. The full lock file with hashes of every
+# dependency is requirements.lock.txt in this folder.
+#
+# strictdoc 0.33.0, released 2026-12-02 on PyPI.
+# Wheel strictdoc-0.33.0-py3-none-any.whl
+# SHA-256 251ce19a60b2f23f141b4e7e0f414e74a3a960c0778e03e5848177b5f508e91b
+strictdoc==0.33.0

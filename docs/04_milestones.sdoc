@@ -1,0 +1,111 @@
+[DOCUMENT]
+TITLE: WinUnionFs milestones
+UID: DOC-MILESTONES
+
+[GRAMMAR]
+IMPORT_FROM_FILE: winunionfs.sgra
+
+[TEXT]
+STATEMENT: >>>
+Each requirement has a MILESTONE field with one of the values M0 to M5. This
+document says what each milestone covers and when it is done.
+
+Where to see the progress:
+
+- ``tools\progress.py`` prints the status counts in total and per milestone,
+  the counts below each goal, and the open items.
+- The "Project statistics" screen of the HTML export (``tools\docs.ps1``)
+  shows the same counts. On the web server (``tools\docs.ps1 -Serve``) each
+  count links to the search screen, which lists the matching requirements.
+- The search screen also takes queries such as
+  ``(node.is_requirement() and node["MILESTONE"] == "M1")``.
+
+A milestone is done when every requirement in it has the status Verified or
+Not planned.
+<<<
+
+[[SECTION]]
+TITLE: M0 Foundation
+
+[TEXT]
+STATEMENT: >>>
+Scope: the repository, the imported code, the imported tests, and this
+tracking. All requirements that the lab version already meets belong to M0.
+
+Done when: the code builds in the repository, the system tests ran here, and
+each provisional "Verified" status is confirmed or corrected.
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: M1 Crash consistency
+
+[TEXT]
+STATEMENT: >>>
+Scope: the crash windows and robustness items OPEN-01 to OPEN-05 and OPEN-10,
+and the unit tests of OPEN-17.
+
+OPEN-17 (unit tests) runs alongside all milestones. It is placed in M1 because
+the crash fixes change the order of steps in the core logic, and that change
+needs unit tests first.
+
+Done when: a crash test exists for each window and passes, and the kill test of
+OPEN-04 loses no reported delete.
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: M2 WinFsp crate gaps
+
+[TEXT]
+STATEMENT: >>>
+Scope: OPEN-06 to OPEN-08, the gaps of the winfsp crate. Each one needs a fix
+in the crate or a maintained patch.
+
+Done when: the unsafe cast and the exact version pin are gone, large security
+descriptors work, and notifications no longer go through the polling timer.
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: M3 Speed and benchmarks
+
+[TEXT]
+STATEMENT: >>>
+Scope: OPEN-18 (benchmark harness in the repository) and OPEN-09 (folder
+listing speed). OPEN-18 comes first, because OPEN-09 needs repeatable
+measurements.
+
+Done when: the benchmark runs from the repository and REQ-PERF-01 and
+REQ-MEM-01 are Verified.
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: M4 Features
+
+[TEXT]
+STATEMENT: >>>
+Scope: OPEN-11 (operations on one path), OPEN-13 (start at logon) and OPEN-14
+(option parity with unionfs-fuse). OPEN-12 (hard links) is also filed here, with
+the status Not planned.
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: M5 Release
+
+[TEXT]
+STATEMENT: >>>
+Scope: OPEN-15 (release process) and OPEN-16 (continuous integration).
+
+Done when: a versioned release with checksums exists and every change runs
+through continuous integration.
+<<<
+
+[[/SECTION]]

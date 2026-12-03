@@ -1,0 +1,437 @@
+[DOCUMENT]
+TITLE: WinUnionFs open items
+UID: DOC-OPEN
+
+[GRAMMAR]
+IMPORT_FROM_FILE: winunionfs.sgra
+
+[TEXT]
+STATEMENT: >>>
+Each open item is written as a requirement: the STATEMENT says what shall be
+true when the item is done. The COMMENT describes the present gap and its
+evidence. New items start with STATUS Backlog.
+
+A *crash window* is a short time between two steps of one operation. If the
+process is killed inside this window, the branches are left in a state that no
+complete operation would leave. "Found by code reading" means that the window
+was seen in the code but has not been reproduced by a test.
+<<<
+
+[[SECTION]]
+TITLE: M1 Crash consistency
+
+[REQUIREMENT]
+UID: OPEN-01
+STATUS: Backlog
+MILESTONE: M1
+TITLE: No crash window when a deleted folder is created again
+STATEMENT: >>>
+When a deleted folder is created again, a kill of the process at any point
+shall not make old lower content visible below that folder.
+<<<
+VERIFICATION: >>>
+Test: a crash test that stops the process between the marker steps (test
+option like ``--test-crash-in-delete``), then a remount and a listing.
+<<<
+COMMENT: >>>
+Gap: the code removes the ``_HIDDEN~`` marker before it writes the
+``_OPAQUE~`` marker. A kill between the two steps leaves neither marker, so the
+old lower content shows again. Found by code reading, not reproduced.
+Possible fix: write the opaque marker first.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-DEL-03
+
+[REQUIREMENT]
+UID: OPEN-02
+STATUS: Backlog
+MILESTONE: M1
+TITLE: No crash window when a lower-only file is renamed
+STATEMENT: >>>
+When a file that exists only in a lower branch is renamed, a kill of the
+process at any point shall leave the file visible under exactly one of the two
+names.
+<<<
+VERIFICATION: >>>
+Test: a crash test with a stop between copy-up and whiteout, then a remount.
+<<<
+COMMENT: >>>
+Gap: the rename copies the file up under the new name before it writes the
+whiteout for the old name. A kill in between leaves the file visible under both
+names. Found by code reading, not reproduced.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-COW-03
+
+[REQUIREMENT]
+UID: OPEN-03
+STATUS: Backlog
+MILESTONE: M1
+TITLE: No crash window when a folder is renamed
+STATEMENT: >>>
+When a folder is renamed, a kill of the process at any point shall not bring
+back deleted children and shall not show the folder under both names.
+<<<
+VERIFICATION: >>>
+Test: a crash test with a stop after the child markers are dropped, then a
+remount.
+<<<
+COMMENT: >>>
+Gap: the rename of a folder drops the markers of its children before it writes
+the whiteout for the old name. Found by code reading, not reproduced.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-COW-03
+
+[REQUIREMENT]
+UID: OPEN-04
+STATUS: Backlog
+MILESTONE: M1
+TITLE: A delete that was reported as done is never lost
+STATEMENT: >>>
+After a delete call has returned success to the program, a kill of the
+WinUnionFs process shall not bring the deleted name back.
+<<<
+VERIFICATION: >>>
+Test: the kill-during-delete probe of the lab (40 kills) with 0 lost deletes.
+<<<
+COMMENT: >>>
+Gap: in 6 of 40 kills a delete was lost although DeleteFile had already
+returned success. Cause: WinFsp finishes a delete only when the file is closed
+(Cleanup); when the process dies, WinFsp completes the pending Cleanup without
+the file system. Found by the second engineer. Completed deletes never came
+back, and no old lower text came back. To investigate: record the whiteout
+earlier, for example when the delete flag is set.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-DEL-05
+
+[REQUIREMENT]
+UID: OPEN-05
+STATUS: Backlog
+MILESTONE: M1
+TITLE: The branch watcher restarts after an error
+STATEMENT: >>>
+When ReadDirectoryChangesW fails with an error other than a buffer overflow,
+the watcher thread shall start watching again and drop all cached data of that
+branch.
+<<<
+VERIFICATION: >>>
+Test: a fault injection that makes the watcher call fail once, then L1 to L5.
+<<<
+COMMENT: >>>
+Gap: the watcher thread ends for good after such an error. Live changes then
+show only after the cache timeouts, and no one is told. Found by code reading.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-LIVE-01
+
+[REQUIREMENT]
+UID: OPEN-10
+STATUS: Backlog
+MILESTONE: M1
+TITLE: Panic guard for the watcher threads
+STATEMENT: >>>
+A panic in a watcher thread shall be caught, logged, and followed by a restart
+of the watcher.
+<<<
+VERIFICATION: >>>
+Test: a fault injection that panics in a watcher thread; L1 must pass
+afterwards.
+<<<
+COMMENT: >>>
+Gap: catch_unwind covers only the file system callbacks (inside the winfsp
+crate). A panic in a watcher thread ends that thread without notice.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-CODE-03
+
+[REQUIREMENT]
+UID: OPEN-17
+STATUS: Backlog
+MILESTONE: M1
+TITLE: Unit tests for the union logic
+STATEMENT: >>>
+The core union logic (lookup, priority, whiteouts, opaque markers, copy-up and
+rename planning) shall have unit tests that run with ``cargo test`` without
+WinFsp.
+<<<
+VERIFICATION: >>>
+Test: ``cargo test``; a coverage report of the core module.
+<<<
+RATIONALE: >>>
+Unit tests find errors faster than the system tests, and they are needed to
+change the crash order of OPEN-01 to OPEN-04 safely. This item runs alongside
+the other milestones; it is placed in M1 because the crash fixes need it first.
+<<<
+COMMENT: >>>
+Gap: unit tests cover little of the logic. The repository has first unit test
+files for the union and string modules; their coverage is not measured.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG2
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: M2 WinFsp crate gaps
+
+[REQUIREMENT]
+UID: OPEN-06
+STATUS: Backlog
+MILESTONE: M2
+TITLE: Large security descriptors
+STATEMENT: >>>
+A file whose security descriptor (its permission list) is larger than 1024
+bytes shall open through the merged view like any other file.
+<<<
+VERIFICATION: >>>
+Test: give a lower file an access list with many entries (more than 1024 bytes)
+and open it through the union.
+<<<
+COMMENT: >>>
+Gap: such a file gives "access denied". The winfsp crate cannot report the
+needed buffer size from GetSecurityByName, and WinFsp would retry forever with
+its 1024-byte buffer. The present code refuses the open on purpose (fail safe)
+and logs it once. Needed: a fix in the crate (the winfsp_wrs crate handles this
+case) or a maintained patch.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G6
+
+[REQUIREMENT]
+UID: OPEN-07
+STATUS: Backlog
+MILESTONE: M2
+TITLE: Cache timeouts without an unsafe cast
+STATEMENT: >>>
+All five cache timeouts shall reach WinFsp through the safe API of the winfsp
+crate, without an unsafe cast and without an exact version pin.
+<<<
+VERIFICATION: >>>
+Inspection; a test that measures that a direct branch change shows after the
+folder information timeout and not after the file information timeout.
+<<<
+COMMENT: >>>
+Gap: the crate never sets VolumeParams.Version, so WinFsp ignores four of the
+five timeouts (folder, volume, security and stream information). The code works
+around this with one unsafe cast to the raw struct, and the crate version is
+pinned with "=" so the cast stays sound. Wanted: a fix in the crate or a
+maintained patch.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-CLI-04
+
+[REQUIREMENT]
+UID: OPEN-08
+STATUS: Backlog
+MILESTONE: M2
+TITLE: Direct change notifications
+STATEMENT: >>>
+Change notifications shall go to WinFsp directly from the place where the
+change is found, not through a polling timer, and a failed NotifyBegin shall
+not be followed by NotifyEnd.
+<<<
+VERIFICATION: >>>
+Test: L6 and C4 with the new path; inspection of the notify code.
+<<<
+COMMENT: >>>
+Gap: notifications run on a 10 ms polling timer of the winfsp crate, because
+the crate keeps the WinFsp file system pointer private. The timer calls
+NotifyEnd after a failed NotifyBegin, and it has no panic guard.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-LIVE-03
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: M3 Speed and benchmarks
+
+[REQUIREMENT]
+UID: OPEN-09
+STATUS: Backlog
+MILESTONE: M3
+TITLE: Folder listing as fast as the C++ version
+STATEMENT: >>>
+Listing a folder with 1000 entries shall be at most 3 percent slower than with
+the C++ version, in paired benchmark runs.
+<<<
+VERIFICATION: >>>
+Measurement: listdir_1000 of the micro benchmark, A-B-B-A order, several passes
+on a quiet machine.
+<<<
+COMMENT: >>>
+Gap: in paired runs the Rust version was 9 to 21 percent slower; in an isolated
+test both were equal (1594 against 1584 microseconds). The time inside the
+ReadDirectory handler was also equal. Cause unknown. The 3 percent limit is a
+proposal.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-PERF-01
+
+[REQUIREMENT]
+UID: OPEN-18
+STATUS: Backlog
+MILESTONE: M3
+TITLE: Benchmark harness in the repository
+STATEMENT: >>>
+The repository shall contain the benchmark scripts and a command that measures
+the speed and memory of REQ-PERF-01 and REQ-MEM-01 and writes the results to a
+file.
+<<<
+VERIFICATION: >>>
+Test: one run of the benchmark command from a clean checkout.
+<<<
+COMMENT: >>>
+Gap: the benchmark harness lives only in the lab.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-PERF-01
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: M4 Features
+
+[REQUIREMENT]
+UID: OPEN-11
+STATUS: Backlog
+MILESTONE: M4
+TITLE: Operations on one path do not interleave
+STATEMENT: >>>
+Operations on the same path that run at the same time shall give a result that
+some serial order of the same operations would also give.
+<<<
+VERIFICATION: >>>
+Analysis of each check-then-act sequence; a stress test with parallel create,
+delete and rename on the same names.
+<<<
+COMMENT: >>>
+Gap: some operations first check a state and then act on it (check-then-act)
+without holding one lock for both steps. Needs analysis. R6 and C11 pass, but
+they do not target this.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG1
+
+[REQUIREMENT]
+UID: OPEN-12
+STATUS: Not planned
+MILESTONE: M4
+TITLE: Hard links
+STATEMENT: >>>
+Programs shall be able to create hard links inside the merged view.
+<<<
+VERIFICATION: >>>
+Test: C8.
+<<<
+COMMENT: >>>
+Not planned: WinFsp does not implement hard links (Windows error 50, "not
+supported"). A user-mode file system on WinFsp cannot fix this. C8 is the only
+battery check that fails, also for the C++ version.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G6
+
+[REQUIREMENT]
+UID: OPEN-13
+STATUS: Backlog
+MILESTONE: M4
+TITLE: Start at logon
+STATEMENT: >>>
+A user shall be able to set up WinUnionFs so that a configured union mounts
+when the user logs on, without administrator rights.
+<<<
+VERIFICATION: >>>
+Test: set up, log off and on, check the mount.
+<<<
+COMMENT: >>>
+Gap: there is no Windows service mode and no start-at-logon mode. A per-user
+start (for example a scheduled task at logon) fits goal G7 better than a
+service, because a drive mounted without elevation is visible only in its own
+logon session.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G7
+
+[REQUIREMENT]
+UID: OPEN-14
+STATUS: Backlog
+MILESTONE: M4
+TITLE: Option parity with unionfs-fuse is analysed
+STATEMENT: >>>
+The options of unionfs-fuse shall be compared with the options of WinUnionFs,
+and a requirement shall be written for each option that WinUnionFs should
+support.
+<<<
+VERIFICATION: >>>
+Inspection: the comparison table and the new requirements in this document.
+<<<
+COMMENT: >>>
+Gap: the comparison has not been made.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-CLI-04
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: M5 Release
+
+[REQUIREMENT]
+UID: OPEN-15
+STATUS: Backlog
+MILESTONE: M5
+TITLE: Release process
+STATEMENT: >>>
+Each release shall have a version number, a reproducible build, published
+SHA-256 checksums and an installer or package.
+<<<
+VERIFICATION: >>>
+Inspection of one release; rebuild and compare the checksum.
+<<<
+COMMENT: >>>
+Gap: there is no release process yet.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG2
+
+[REQUIREMENT]
+UID: OPEN-16
+STATUS: Backlog
+MILESTONE: M5
+TITLE: Continuous integration
+STATEMENT: >>>
+Every change to the main branch shall be built, linted and unit-tested
+automatically, and the result shall be visible.
+<<<
+VERIFICATION: >>>
+Inspection: one green run and one red run of the pipeline.
+<<<
+COMMENT: >>>
+Gap: continuous integration has not run yet. The system tests need WinFsp and a
+mount, so they may need a self-hosted Windows runner.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG2
+
+[[/SECTION]]

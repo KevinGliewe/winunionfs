@@ -1,0 +1,1180 @@
+[DOCUMENT]
+TITLE: WinUnionFs requirements
+UID: DOC-REQ
+
+[GRAMMAR]
+IMPORT_FROM_FILE: winunionfs.sgra
+
+[TEXT]
+STATEMENT: >>>
+This document lists what WinUnionFs shall do and how well. Each requirement
+names the tests or checks that prove it in the VERIFICATION field.
+
+Terms:
+
+- *Branch*: one folder that takes part in the union.
+- *Upper branch*: the one writable branch. It is given with ``--rw`` and is the
+  first branch.
+- *Lower branch*: a read-only branch, given with ``--ro``.
+- *Merged view* or *union*: the drive letter or folder where WinUnionFs shows
+  the branches as one tree.
+- *Copy-up*: copying a lower file to the upper branch before its first change.
+- *Whiteout*: a marker file in the upper branch that hides a deleted lower
+  entry.
+- *Opaque marker*: a marker file that stops the merge of lower content below a
+  folder that was deleted and created again.
+
+Test IDs:
+
+- M, W, D, L, C, P and I numbers (for example M1 or D3) are the 48 checks of
+  the shared union test battery.
+- X1 to X9 are the extra checks taken over from the C++ lab.
+- R1 to R6 are the checks written for the Rust version.
+- "crash_delete" is the crash test for an interrupted delete.
+
+The tests are being imported into ``tests\system``. Until they ran in this
+repository, the STATUS "Verified" is *provisional*. It rests on the results of
+the lab and of an independent second engineer: battery 47 of 48 pass (only C8
+fails), X 9 of 9 pass, R 6 of 6 pass, crash_delete pass.
+<<<
+
+[[SECTION]]
+TITLE: Merged view
+
+[REQUIREMENT]
+UID: REQ-MRG-01
+STATUS: Verified
+MILESTONE: M0
+TITLE: Merged listing
+STATEMENT: >>>
+A listing of a folder in the merged view shall contain every name that exists
+in that folder in any branch, each name exactly once.
+<<<
+VERIFICATION: >>>
+Test: M1 (root listing), M3 (sub-folder listing), M9 (1000 entries).
+<<<
+COMMENT: >>>
+Provisional. Lab: M1, M3 and M9 pass on the drive mount and on the folder
+mount.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G1
+
+[REQUIREMENT]
+UID: REQ-MRG-02
+STATUS: Verified
+MILESTONE: M0
+TITLE: First branch wins
+STATEMENT: >>>
+When a name exists in more than one branch, the merged view shall show the
+entry, the content and the size of the branch with the highest priority. The
+priority is the order on the command line: the upper branch first, then the
+lower branches in the given order.
+<<<
+VERIFICATION: >>>
+Test: M2, M10.
+<<<
+COMMENT: >>>
+Provisional. Lab: M2 and M10 pass.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G1
+
+[REQUIREMENT]
+UID: REQ-MRG-03
+STATUS: Verified
+MILESTONE: M0
+TITLE: Folders merge at every depth
+STATEMENT: >>>
+When a folder exists in more than one branch, the merged view shall merge the
+content of all these folders, at every depth.
+<<<
+VERIFICATION: >>>
+Test: M3.
+<<<
+COMMENT: >>>
+Provisional. Lab: M3 passes.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G1
+
+[REQUIREMENT]
+UID: REQ-MRG-04
+STATUS: Verified
+MILESTONE: M0
+TITLE: Names are case-insensitive and keep their case
+STATEMENT: >>>
+The merged view shall find names without regard to upper and lower case, and
+it shall show each name in the case in which it is stored.
+<<<
+VERIFICATION: >>>
+Test: M4, X6.
+<<<
+RATIONALE: >>>
+Windows programs expect the behaviour of NTFS.
+<<<
+COMMENT: >>>
+Provisional. Lab: M4 and X6 pass.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G1
+
+[REQUIREMENT]
+UID: REQ-MRG-05
+STATUS: Verified
+MILESTONE: M0
+TITLE: File content and names are exact
+STATEMENT: >>>
+A file read through the merged view shall have the same bytes as the file in
+the winning branch. This includes empty files, large files, and names with
+Unicode characters and spaces.
+<<<
+VERIFICATION: >>>
+Test: M5 (Unicode and spaces), M6 (large file, SHA-256 compare), M8 (empty
+file).
+<<<
+COMMENT: >>>
+Provisional. Lab: M5, M6 and M8 pass.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G1
+
+[REQUIREMENT]
+UID: REQ-MRG-06
+STATUS: Verified
+MILESTONE: M0
+TITLE: Caches never show old sizes after a write
+STATEMENT: >>>
+After a write through the merged view, the next query shall return the new
+file size, even when the lookup cache is on.
+<<<
+VERIFICATION: >>>
+Test: X1.
+<<<
+COMMENT: >>>
+Provisional. Lab: X1 passes. The lookup cache remembers which branch has a
+name. It lives at most as long as the folder information timeout.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G1
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Branches
+
+[REQUIREMENT]
+UID: REQ-BR-01
+STATUS: Verified
+MILESTONE: M0
+TITLE: Lower branches never change
+STATEMENT: >>>
+WinUnionFs shall not create, change, rename or delete any file or folder in a
+lower branch.
+<<<
+VERIFICATION: >>>
+Test: I1 (lower branches compared with their manifest after the whole
+battery), X9; every W and D check also checks that the lower file is intact.
+<<<
+COMMENT: >>>
+Provisional. Lab: I1 and X9 pass.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G2
+
+[REQUIREMENT]
+UID: REQ-BR-02
+STATUS: Verified
+MILESTONE: M0
+TITLE: New entries go to the upper branch
+STATEMENT: >>>
+A file or folder created through the merged view shall be created in the upper
+branch only.
+<<<
+VERIFICATION: >>>
+Test: W1 (new file), W6 (new folders with files).
+<<<
+COMMENT: >>>
+Provisional. Lab: W1 and W6 pass.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G2
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Copy-on-write
+
+[REQUIREMENT]
+UID: REQ-COW-01
+STATUS: Verified
+MILESTONE: M0
+TITLE: Copy-up before the first change
+STATEMENT: >>>
+When a file that exists only in a lower branch is changed through the merged
+view, WinUnionFs shall first copy the whole file to the upper branch and then
+apply the change to the copy.
+<<<
+VERIFICATION: >>>
+Test: W2 (append), W3 (overwrite in the middle), W4 (truncate and rewrite),
+W9 (change one byte of a large file).
+<<<
+COMMENT: >>>
+Provisional. Lab: W2, W3, W4 and W9 pass. The copy is written to a temporary
+file and then renamed, so a half-written copy never becomes visible.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G3
+
+[REQUIREMENT]
+UID: REQ-COW-02
+STATUS: Verified
+MILESTONE: M0
+TITLE: Atomic save works
+STATEMENT: >>>
+A program that saves a file by writing a temporary file and then replacing the
+old file (os.replace) shall leave the new content under the old name.
+<<<
+VERIFICATION: >>>
+Test: W5.
+<<<
+COMMENT: >>>
+Provisional. Lab: W5 passes.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G3
+
+[REQUIREMENT]
+UID: REQ-COW-03
+STATUS: Verified
+MILESTONE: M0
+TITLE: Rename of lower files and folders
+STATEMENT: >>>
+A rename through the merged view of a file or folder that exists in a lower
+branch shall show the entry, with all its content, under the new name only.
+<<<
+VERIFICATION: >>>
+Test: W7 (file), W8 (folder with a sub-folder), X7 (folder with a nested
+tree).
+<<<
+COMMENT: >>>
+Provisional. Lab: W7, W8 and X7 pass. Known crash windows of rename: see
+OPEN-02 and OPEN-03.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G3
+
+[REQUIREMENT]
+UID: REQ-COW-04
+STATUS: Verified
+MILESTONE: M0
+TITLE: Copy-up keeps the name case of the lower entry
+STATEMENT: >>>
+When copy-up creates a file or folder in the upper branch, the new entry shall
+have the name case of the lower entry on disk, not the case that the program
+used to open it.
+<<<
+VERIFICATION: >>>
+Test: R3 (folders). Inspection and the verifier probe of the lab (files).
+<<<
+COMMENT: >>>
+Provisional. Lab: R3 passes. The second engineer found that files took the
+case of the opener and fixed it; the fixed version passed the battery again.
+A test in this repository for the file case is still missing.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G3
+
+[REQUIREMENT]
+UID: REQ-COW-05
+STATUS: Verified
+MILESTONE: M0
+TITLE: Times and attributes can be changed
+STATEMENT: >>>
+Setting the change time and the read-only attribute of a lower file through
+the merged view shall work, and clearing them shall work.
+<<<
+VERIFICATION: >>>
+Test: W10.
+<<<
+COMMENT: >>>
+Provisional. Lab: W10 passes.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G3
+
+[REQUIREMENT]
+UID: REQ-COW-06
+STATUS: Verified
+MILESTONE: M0
+TITLE: Open files survive copy-up
+STATEMENT: >>>
+A memory-mapped view or a running program file that was opened from a lower
+branch shall keep working when the same file is copied up.
+<<<
+VERIFICATION: >>>
+Test: X3 (memory-mapped view), X4 (running program).
+<<<
+COMMENT: >>>
+Provisional. Lab: X3 and X4 pass.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G3
+
+[REQUIREMENT]
+UID: REQ-COW-07
+STATUS: Verified
+MILESTONE: M0
+TITLE: POSIX rename over an open file
+STATEMENT: >>>
+A POSIX rename (a rename with POSIX semantics) onto a file that is open
+elsewhere shall replace that file, as on NTFS. A classic replace onto an open
+file shall fail, as on NTFS.
+<<<
+VERIFICATION: >>>
+Test: R5.
+<<<
+COMMENT: >>>
+Provisional. Lab: R5 passes.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G3
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Delete and whiteouts
+
+[REQUIREMENT]
+UID: REQ-DEL-01
+STATUS: Verified
+MILESTONE: M0
+TITLE: Deleted lower files disappear
+STATEMENT: >>>
+A delete through the merged view of a file that exists in a lower branch shall
+remove the name from the merged view. This holds for a normal delete and for a
+file opened with FILE_FLAG_DELETE_ON_CLOSE.
+<<<
+VERIFICATION: >>>
+Test: D1, X5.
+<<<
+COMMENT: >>>
+Provisional. Lab: D1 and X5 pass.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G4
+
+[REQUIREMENT]
+UID: REQ-DEL-02
+STATUS: Verified
+MILESTONE: M0
+TITLE: Recursive delete of a merged folder
+STATEMENT: >>>
+A recursive delete of a folder that exists in several branches shall remove
+the folder and all its content from the merged view.
+<<<
+VERIFICATION: >>>
+Test: D2.
+<<<
+COMMENT: >>>
+Provisional. Lab: D2 passes.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G4
+
+[REQUIREMENT]
+UID: REQ-DEL-03
+STATUS: Verified
+MILESTONE: M0
+TITLE: A name created again shows only new content
+STATEMENT: >>>
+When a deleted file or folder is created again through the merged view, the
+merged view shall show only the new content, never the old lower content.
+<<<
+VERIFICATION: >>>
+Test: D3 (file), D4 (folder), X6 (created again in another case).
+<<<
+COMMENT: >>>
+Provisional. Lab: D3, D4 and X6 pass. Crash window: see OPEN-01.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G4
+
+[REQUIREMENT]
+UID: REQ-DEL-04
+STATUS: Verified
+MILESTONE: M0
+TITLE: Deletes and copy-ups survive a new mount
+STATEMENT: >>>
+After the union is stopped and mounted again on the same branches, deleted
+names shall stay deleted and copied-up files shall keep their changed content.
+<<<
+VERIFICATION: >>>
+Test: D5.
+<<<
+COMMENT: >>>
+Provisional. Lab: D5 passes.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G4
+
+[REQUIREMENT]
+UID: REQ-DEL-05
+STATUS: Verified
+MILESTONE: M0
+TITLE: Whiteout first, then remove
+STATEMENT: >>>
+To delete a name that also exists in a lower branch, WinUnionFs shall write the
+whiteout before it removes the upper entry. If the removal fails, it shall
+remove the whiteout again.
+<<<
+VERIFICATION: >>>
+Test: R4 (rollback), crash_delete (the process is stopped between the two
+steps; after a new mount the old lower text must not come back).
+<<<
+RATIONALE: >>>
+With this order a crash can at worst leave the upper version visible. The old
+lower version can never come back.
+<<<
+COMMENT: >>>
+Provisional. Lab: R4 and crash_delete pass. crash_delete uses the test option
+``--test-crash-in-delete``, which ends the process right after the whiteout is
+written. A delete that is under way when the process is killed can still be
+lost: see OPEN-04.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G4
+
+[REQUIREMENT]
+UID: REQ-DEL-06
+STATUS: Verified
+MILESTONE: M0
+TITLE: POSIX delete of open files
+STATEMENT: >>>
+A file that is deleted while other handles are open shall disappear from the
+merged view at once, its name shall be free for a new file at once, and the
+open handles shall still read the old data.
+<<<
+VERIFICATION: >>>
+Test: R1 (upper file), R2 (lower file).
+<<<
+RATIONALE: >>>
+This is how NTFS behaves on current Windows versions.
+<<<
+COMMENT: >>>
+Provisional. Lab: R1 and R2 pass. The option ``--no-posix`` turns this off. The
+file then stays visible until the last handle is closed.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G4
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Live changes in the branches
+
+[REQUIREMENT]
+UID: REQ-LIVE-01
+STATUS: Verified
+MILESTONE: M0
+TITLE: Direct changes in lower branches show up
+STATEMENT: >>>
+While the union is mounted, a file that is created, changed, grown or deleted
+directly in a lower branch shall show the change in the merged view within the
+test timeout.
+<<<
+VERIFICATION: >>>
+Test: L1 (create), L2 (change), L3 (delete), L5 (create in a sub-folder), X2
+(create, grow, delete).
+<<<
+COMMENT: >>>
+Provisional. Lab: L1, L2, L3, L5 and X2 pass; latencies were 0 to 6 ms. The
+watcher thread can stop for good after an error: see OPEN-05.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G5
+
+[REQUIREMENT]
+UID: REQ-LIVE-02
+STATUS: Verified
+MILESTONE: M0
+TITLE: Direct changes in the upper branch show up
+STATEMENT: >>>
+While the union is mounted, a file that is written directly into the upper
+branch shall show up in the merged view.
+<<<
+VERIFICATION: >>>
+Test: L4.
+<<<
+COMMENT: >>>
+Provisional. Lab: L4 passes.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G5
+
+[REQUIREMENT]
+UID: REQ-LIVE-03
+STATUS: Verified
+MILESTONE: M0
+TITLE: Programs that watch the union get change notifications
+STATEMENT: >>>
+A program that watches a folder of the merged view with
+ReadDirectoryChangesW shall be told about a change, both for a change made
+through the union and for a direct change in a branch.
+<<<
+VERIFICATION: >>>
+Test: L6 (direct change in a lower branch), C4 (change through the union).
+<<<
+COMMENT: >>>
+Provisional. Lab: L6 and C4 pass. The notifications go through a 10 ms timer
+of the winfsp crate: see OPEN-08.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G5
+
+[REQUIREMENT]
+UID: REQ-LIVE-04
+STATUS: Implemented
+MILESTONE: M0
+TITLE: Without the watcher, changes show after the cache timeouts
+STATEMENT: >>>
+With the option ``--no-watch``, a direct change in a branch shall show in the
+merged view at the latest when the cache timeouts have passed.
+<<<
+VERIFICATION: >>>
+Test: none yet. Needed: run L1 to L5 with ``--no-watch`` and a wait of one
+timeout.
+<<<
+COMMENT: >>>
+Code exists. No test has run this mode.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G5
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Use by programs
+
+[REQUIREMENT]
+UID: REQ-APP-01
+STATUS: Verified
+MILESTONE: M0
+TITLE: Drive letter and folder mounts share one state
+STATEMENT: >>>
+WinUnionFs shall show the merged view on a drive letter, on an empty folder
+path, or on both at the same time, and all mount points of one process shall
+show the same state.
+<<<
+VERIFICATION: >>>
+Test: the full battery on a drive letter and on a folder mount; X8.
+<<<
+COMMENT: >>>
+Provisional. Lab: 47 of 48 on the drive and 47 of 48 on the folder mount (only
+C8 fails); X8 passes.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G6
+
+[REQUIREMENT]
+UID: REQ-APP-02
+STATUS: Verified
+MILESTONE: M0
+TITLE: Memory-mapped files
+STATEMENT: >>>
+Programs shall be able to read existing files and write new files through
+memory mapping.
+<<<
+VERIFICATION: >>>
+Test: C1 (read), C2 (write to a new file).
+<<<
+COMMENT: >>>
+Provisional. Lab: C1 and C2 pass.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G6
+
+[REQUIREMENT]
+UID: REQ-APP-03
+STATUS: Verified
+MILESTONE: M0
+TITLE: Locks and share modes
+STATEMENT: >>>
+Byte-range locks and share modes shall work as on NTFS: a conflicting lock or
+open shall be refused.
+<<<
+VERIFICATION: >>>
+Test: C3.
+<<<
+COMMENT: >>>
+Provisional. Lab: C3 passes.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G6
+
+[REQUIREMENT]
+UID: REQ-APP-04
+STATUS: Verified
+MILESTONE: M0
+TITLE: Common tools work in the merged view
+STATEMENT: >>>
+Programs can start from the merged view, and git, robocopy, cmd ``dir`` and
+PowerShell ``Get-ChildItem`` shall work in it.
+<<<
+VERIFICATION: >>>
+Test: M7 (program starts), C5 (git init, add, commit), C6 (robocopy), C10
+(cmd and PowerShell listings).
+<<<
+COMMENT: >>>
+Provisional. Lab: M7, C5, C6 and C10 pass.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G6
+
+[REQUIREMENT]
+UID: REQ-APP-05
+STATUS: Verified
+MILESTONE: M0
+TITLE: Long paths
+STATEMENT: >>>
+Paths longer than 260 characters shall work in the merged view.
+<<<
+VERIFICATION: >>>
+Test: C7.
+<<<
+COMMENT: >>>
+Provisional. Lab: C7 passes.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G6
+
+[REQUIREMENT]
+UID: REQ-APP-06
+STATUS: Verified
+MILESTONE: M0
+TITLE: Alternate data streams
+STATEMENT: >>>
+Programs shall be able to write and read an alternate data stream (a named
+second content stream of an NTFS file) in the merged view.
+<<<
+VERIFICATION: >>>
+Test: C9.
+<<<
+COMMENT: >>>
+Provisional. Lab: C9 passes.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G6
+
+[REQUIREMENT]
+UID: REQ-APP-07
+STATUS: Verified
+MILESTONE: M0
+TITLE: Concurrent use
+STATEMENT: >>>
+Several processes and threads that use the merged view at the same time shall
+not lose files or see a broken tree.
+<<<
+VERIFICATION: >>>
+Test: C11 (100 files from 4 writer processes), R6 (folder renames while 4
+threads read file information).
+<<<
+COMMENT: >>>
+Provisional. Lab: C11 and R6 pass. Operations on one path are not fully
+serialized: see OPEN-11.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G6
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Command line and operation
+
+[REQUIREMENT]
+UID: REQ-CLI-01
+STATUS: Verified
+MILESTONE: M0
+TITLE: Branch options
+STATEMENT: >>>
+The program shall take the upper branch with ``--rw DIR`` and each lower branch
+with ``--ro DIR``. ``--rw`` must come first and may be given at most once. The
+order of the options shall set the branch priority.
+<<<
+VERIFICATION: >>>
+Test: every battery run mounts with these options; M2 checks the priority.
+<<<
+COMMENT: >>>
+Provisional. Lab: the battery mounts upper, lowerA and lowerB this way.
+Without ``--rw`` the union has no writable branch; no test covers that mode.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G2
+
+[REQUIREMENT]
+UID: REQ-CLI-02
+STATUS: Verified
+MILESTONE: M0
+TITLE: Mount points
+STATEMENT: >>>
+The option ``-m MOUNTPOINT`` shall take a drive letter (for example ``S:``) or
+a folder path that does not exist yet. It may be given more than once.
+<<<
+VERIFICATION: >>>
+Test: battery on a drive letter and on a folder mount; X8.
+<<<
+COMMENT: >>>
+Provisional. A drive that is mounted without administrator rights is visible
+only in the Windows logon session that mounted it.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G6
+
+[REQUIREMENT]
+UID: REQ-CLI-03
+STATUS: Verified
+MILESTONE: M0
+TITLE: Clean stop
+STATEMENT: >>>
+``winunionfs --stop PID`` shall make the instance with that process ID unmount
+and end, and shall return 0 when it has ended. Ctrl+C in the console of the
+instance shall also unmount it.
+<<<
+VERIFICATION: >>>
+Test: D5 (the remount stops the instance with --stop and starts it again).
+<<<
+COMMENT: >>>
+Provisional. The stop signal is the named event
+``Local\WinUnionFsNative-stop-PID``, the same as in the C++ version. Exit code
+2 means "no such instance", 3 means "did not end in time". Ctrl+C is not
+tested.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G7
+
+[REQUIREMENT]
+UID: REQ-CLI-04
+STATUS: Implemented
+MILESTONE: M0
+TITLE: Tuning and diagnostic options
+STATEMENT: >>>
+The program shall accept these options: ``--file-info-timeout``,
+``--dir-info-timeout``, ``--volume-info-timeout``, ``--security-timeout`` (in
+milliseconds, default 1000), ``--threads N``, ``--no-watch``, ``--no-purge``,
+``--no-lookup-cache``, ``--no-posix``, ``--log FILE``, ``--verbose`` and
+``--stats``. The options ``-d`` and ``-D`` shall be accepted and have no effect.
+<<<
+VERIFICATION: >>>
+Test: none per option yet. Needed: one start per option and a short check of
+its effect.
+<<<
+COMMENT: >>>
+Code exists. The battery runs only with the default options. Four of the five
+timeouts depend on a workaround: see OPEN-07.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G6
+
+[REQUIREMENT]
+UID: REQ-CLI-05
+STATUS: Implemented
+MILESTONE: M0
+TITLE: Wrong use prints the usage
+STATEMENT: >>>
+When an option is unknown or its value is missing or not a number, the program
+shall print the usage text and end with exit code 2.
+<<<
+VERIFICATION: >>>
+Test: none yet. Needed: a unit test of the argument parser.
+<<<
+COMMENT: >>>
+Code exists (found by code reading).
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G6
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: On-disk format
+
+[TEXT]
+STATEMENT: >>>
+The on-disk format is the way WinUnionFs records deletions in the upper branch.
+The Rust version uses the same format as the earlier C++ version
+(WinUnionFsNative), so both can mount the same branches one after the other.
+<<<
+
+[REQUIREMENT]
+UID: REQ-FMT-01
+STATUS: Verified
+MILESTONE: M0
+TITLE: Metadata folder
+STATEMENT: >>>
+WinUnionFs shall keep all marker files in the folder ``.unionfs`` at the root
+of the upper branch, under the same relative path as the entry they describe,
+and the merged view shall not show this folder.
+<<<
+VERIFICATION: >>>
+Test: M1 (the root listing must not contain unexpected names), D5.
+<<<
+COMMENT: >>>
+Provisional. Lab: M1 and D5 pass.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G4
+
+[REQUIREMENT]
+UID: REQ-FMT-02
+STATUS: Verified
+MILESTONE: M0
+TITLE: Whiteout marker name
+STATEMENT: >>>
+The whiteout for the deleted entry ``REL`` shall be the empty file
+``.unionfs\REL_HIDDEN~`` in the upper branch.
+<<<
+VERIFICATION: >>>
+Test: D1, D5, crash_delete (looks for the marker file).
+<<<
+COMMENT: >>>
+Provisional. Lab: D1, D5 and crash_delete pass.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G4
+
+[REQUIREMENT]
+UID: REQ-FMT-03
+STATUS: Verified
+MILESTONE: M0
+TITLE: Opaque marker name
+STATEMENT: >>>
+When a deleted folder ``REL`` is created again and a lower branch still has a
+folder with that name, WinUnionFs shall write the empty file
+``.unionfs\REL_OPAQUE~``. Below an opaque folder the merged view shall show
+only upper content.
+<<<
+VERIFICATION: >>>
+Test: D4.
+<<<
+COMMENT: >>>
+Provisional. Lab: D4 passes. Crash window: see OPEN-01.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G4
+
+[REQUIREMENT]
+UID: REQ-FMT-04
+STATUS: Implemented
+MILESTONE: M0
+TITLE: Compatible with the C++ version
+STATEMENT: >>>
+Branches written by the C++ version shall mount correctly with the Rust
+version, and the other way round.
+<<<
+VERIFICATION: >>>
+Test: the format cross-check of the lab (create, delete and re-create with one
+version, check with the other).
+<<<
+COMMENT: >>>
+Lab: the cross-check passed in both directions. This repository does not
+contain the C++ program, so the check cannot run here yet.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G4
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Quality
+
+[REQUIREMENT]
+UID: REQ-PERF-01
+STATUS: Implemented
+MILESTONE: M0
+TITLE: Speed within 2.5 times plain NTFS
+STATEMENT: >>>
+On the lab benchmark, the geometric mean of the six ratios union time to NTFS
+time (create 2000 files, list and stat, read 2000 files, sequential read,
+sequential write, delete 2000 files) shall be at most 2.5.
+<<<
+VERIFICATION: >>>
+Measurement: the lab benchmark on a drive mount, four passes, median.
+Battery P1 to P4 report further ratios but have no limit.
+<<<
+RATIONALE: >>>
+A user-mode file system adds a kernel-to-user round trip to each call. The C++
+version reached 2.21, so 2.5 leaves room but catches real slowdowns.
+<<<
+COMMENT: >>>
+Lab: measured 2.22 (C++ 2.21); on a folder mount 2.46. The benchmark harness
+is not in this repository yet (OPEN-18), so the status stays Implemented. One
+listing benchmark is slower than C++: see OPEN-09.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG1
+
+[REQUIREMENT]
+UID: REQ-MEM-01
+STATUS: Implemented
+MILESTONE: M0
+TITLE: Memory use
+STATEMENT: >>>
+During the lab benchmark, the working set of the WinUnionFs process shall stay
+below 32 MB.
+<<<
+VERIFICATION: >>>
+Measurement: process working set and private bytes after each benchmark pass.
+<<<
+RATIONALE: >>>
+The limit is about twice the measured value. It is a proposal made when this
+tracking was set up; review it when the benchmark is in the repository.
+<<<
+COMMENT: >>>
+Lab: working set 13.6 to 13.8 MB, private bytes 8.8 to 9.1 MB, 177 handles, 41
+threads (C++: 15.1 to 15.4 MB, 10.5 to 10.6 MB).
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG1
+
+[REQUIREMENT]
+UID: REQ-CODE-01
+STATUS: Implemented
+MILESTONE: M0
+TITLE: Every unsafe block has a SAFETY comment
+STATEMENT: >>>
+Every ``unsafe`` block shall have a ``// SAFETY:`` comment that says why it is
+sound, and ``cargo clippy -- -W clippy::undocumented_unsafe_blocks`` shall
+report nothing.
+<<<
+VERIFICATION: >>>
+Inspection and lint run: clippy with ``-W clippy::undocumented_unsafe_blocks``.
+<<<
+COMMENT: >>>
+Lab: 59 unsafe blocks with 81 lines and 1 unsafe function; the lint reported
+nothing; confirmed by the second engineer. The lint has not run in this
+repository yet.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG1
+
+[REQUIREMENT]
+UID: REQ-CODE-02
+STATUS: Implemented
+MILESTONE: M0
+TITLE: No unsafe operation without an unsafe block
+STATEMENT: >>>
+The crate root shall set ``#![deny(unsafe_op_in_unsafe_fn)]``.
+<<<
+VERIFICATION: >>>
+Inspection; the build fails if the rule is broken.
+<<<
+RATIONALE: >>>
+Then each unsafe operation inside an unsafe function needs its own block and
+its own SAFETY comment.
+<<<
+COMMENT: >>>
+Lab: set in the crate root. The only unsafe function is the console control
+handler.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG1
+
+[REQUIREMENT]
+UID: REQ-CODE-03
+STATUS: Implemented
+MILESTONE: M0
+TITLE: No panic crosses into WinFsp
+STATEMENT: >>>
+A panic in a file system callback shall not unwind into WinFsp. It shall end
+the request with an error status instead.
+<<<
+VERIFICATION: >>>
+Inspection: the winfsp crate runs each callback inside catch_unwind and
+returns STATUS_NONCONTINUABLE_EXCEPTION.
+<<<
+RATIONALE: >>>
+Unwinding a Rust panic through C code is undefined behaviour.
+<<<
+COMMENT: >>>
+The watcher threads are not covered: see OPEN-10. The crate's notification
+timer has no guard either: see OPEN-08.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG1
+
+[REQUIREMENT]
+UID: REQ-CODE-04
+STATUS: Implemented
+MILESTONE: M0
+TITLE: Unsafe code stays in few places
+STATEMENT: >>>
+Unsafe code shall be limited to the safe wrappers around Win32 calls and to the
+documented workarounds for gaps of the winfsp crate. The core union logic and
+the callbacks shall contain no unsafe code.
+<<<
+VERIFICATION: >>>
+Inspection: search for ``unsafe`` per module.
+<<<
+COMMENT: >>>
+Lab: 56 blocks in win.rs (Win32 wrappers), 2 in memo.rs and 1 in main.rs (crate
+gaps); union.rs, fs.rs, watch.rs, wstr.rs and log.rs have none. The module
+layout in this repository may differ; check again after the import.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG1
+
+[REQUIREMENT]
+UID: REQ-SYS-01
+STATUS: Implemented
+MILESTONE: M0
+TITLE: Supported systems
+STATEMENT: >>>
+WinUnionFs shall run on 64-bit Windows 10 version 22H2 (build 19045) and later
+with WinFsp 2.x.
+<<<
+VERIFICATION: >>>
+Test: the battery on each supported system.
+<<<
+COMMENT: >>>
+Lab: tested only on Windows 10 Pro build 19045 with WinFsp 2.2. Windows 11 and
+other WinFsp 2.x versions are not tested, so the status stays Implemented.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G7
+
+[REQUIREMENT]
+UID: REQ-SYS-02
+STATUS: Verified
+MILESTONE: M0
+TITLE: No administrator rights and no reboot
+STATEMENT: >>>
+WinUnionFs shall mount and unmount without administrator rights and without a
+reboot, when WinFsp is installed. It shall find the WinFsp library through the
+registry, so no file has to be copied next to the program.
+<<<
+VERIFICATION: >>>
+Test: every system test starts WinUnionFs from a session without
+administrator rights.
+<<<
+COMMENT: >>>
+Provisional. Lab: all runs were made without elevation. The program loads
+``winfsp-x64.dll`` only when it is first needed (delay load) and reads the
+WinFsp folder from the registry, read only.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G7
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Repository and tracking
+
+[REQUIREMENT]
+UID: REQ-PRJ-01
+STATUS: In progress
+MILESTONE: M0
+TITLE: Code and build in the repository
+STATEMENT: >>>
+The repository shall contain the WinUnionFs code, and ``tools\build.ps1`` shall
+build it with the pinned Rust toolchain without warnings.
+<<<
+VERIFICATION: >>>
+Test: a clean build with ``tools\build.ps1``.
+<<<
+COMMENT: >>>
+The import of the lab code is under way.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG2
+
+[REQUIREMENT]
+UID: REQ-PRJ-02
+STATUS: In progress
+MILESTONE: M0
+TITLE: System tests in the repository
+STATEMENT: >>>
+The repository shall contain the battery, the X, R and crash tests in
+``tests\system``, and ``tools\test.ps1`` shall run them against a fresh mount
+and report a result per test ID.
+<<<
+VERIFICATION: >>>
+Test: one full run of ``tools\test.ps1``.
+<<<
+COMMENT: >>>
+The import of the tests is under way. When they ran here, the provisional
+"Verified" statuses are confirmed or changed.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG2
+
+[REQUIREMENT]
+UID: REQ-PRJ-03
+STATUS: Implemented
+MILESTONE: M0
+TITLE: Requirements and progress are tracked in StrictDoc
+STATEMENT: >>>
+All requirements, their status and their milestone shall be kept in
+``docs\*.sdoc``, and ``tools\progress.py --check`` shall pass.
+<<<
+VERIFICATION: >>>
+Test: ``tools\progress.py --check``; ``tools\docs.ps1`` builds the HTML export
+without warnings.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG2
+- TYPE: File
+  VALUE: tools/progress.py
+
+[[/SECTION]]

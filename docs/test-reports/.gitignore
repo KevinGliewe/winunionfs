@@ -1,0 +1,7 @@
+# JUnit XML test reports go here (for example system.pytest.junit.xml).
+# StrictDoc reads them as test result documents; tools\progress.py joins the
+# results to the requirements. They are generated files, so git ignores them.
+# StrictDoc reads only the .gitignore in the repository root, so this file
+# does not hide the reports from StrictDoc.
+*
+!.gitignore
