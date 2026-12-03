@@ -1,0 +1,65 @@
+# CI for WinUnionFs on a Windows runner: build, rustfmt, clippy and the unit tests.
+#
+# NOTE: this workflow has not run on GitHub yet. It was written to match the local scripts, but
+# the WinFsp download URL and the runner image are not tested. Check the first run carefully.
+#
+# The system tests (battery, extra, rust, crash) are not run here: they mount a file system,
+# which needs WinFsp's driver on the runner. Run them locally with tools\test.ps1.
+
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  # WinFsp release from the project's own GitHub page. ADDLOCAL=ALL also installs the
+  # "Developer" feature (headers and import library), which the build needs.
+  WINFSP_MSI_URL: https://github.com/winfsp/winfsp/releases/download/v2.0/winfsp-2.0.23075.msi
+
+jobs:
+  build-and-test:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install WinFsp with the developer files
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri $env:WINFSP_MSI_URL -OutFile winfsp.msi
+          Get-FileHash winfsp.msi -Algorithm SHA256 | Format-List
+          $p = Start-Process msiexec.exe -ArgumentList '/i', 'winfsp.msi', '/qn', 'ADDLOCAL=ALL' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "WinFsp setup failed with exit code $($p.ExitCode)" }
+
+      # rustup reads rust-toolchain.toml and installs that version with rustfmt and clippy.
+      - name: Show the Rust toolchain
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          rustc -V
+
+      - name: Release build
+        shell: pwsh
+        run: ./tools/build.ps1
+
+      - name: rustfmt and clippy
+        shell: pwsh
+        run: ./tools/build.ps1 -Check
+
+      - name: Unit tests
+        shell: pwsh
+        run: ./tools/test.ps1 -Suite unit
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: .work/results/

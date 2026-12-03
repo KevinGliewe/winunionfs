@@ -1,0 +1,5 @@
+# Checks that are known to fail. tools\test.ps1 and results.py read this file; it is the only
+# list of expected failures. A failed check whose ID is listed here does not make the test run
+# fail. One ID per line, then a short reason. Lines that start with '#' are comments.
+
+C8  Hard links. WinFsp does not implement them (Windows error 50, "request not supported"). A user-mode file system cannot fix this.
