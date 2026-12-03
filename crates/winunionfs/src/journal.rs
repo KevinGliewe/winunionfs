@@ -4,10 +4,15 @@
 //! Why: WinFsp runs a delete only in the Cleanup callback, when the file is closed. When the
 //! file system process dies, the WinFsp driver completes a pending Cleanup without the file
 //! system, so the program is told that the delete worked although nothing was done (OPEN-04).
-//! The journal closes this gap: the intent is written when the delete is requested (SetDelete, or
-//! the Cleanup of a handle opened with FILE_DELETE_ON_CLOSE), before the callback returns. The
-//! next mount finishes every intent that is still open. The file is cut back when it grows (see
-//! `COMPACT_AT`), also while intents stay open.
+//! The journal closes this gap: the intent is written when the delete is requested with
+//! SetDelete(true) (DeleteFile, RemoveDirectory, SetFileInformationByHandle), before the callback
+//! returns. The next mount finishes every intent that is still open. The file is cut back when it
+//! grows (see `COMPACT_AT`), also while intents stay open.
+//!
+//! A handle opened with FILE_DELETE_ON_CLOSE writes no intent, in no callback. Its delete is done
+//! when the Cleanup with the delete flag has run; a kill before that leaves the file in place (the
+//! old view, as on NTFS, where the name stays until the last handle closes). So the next mount
+//! never deletes a file because of such an open (REQ-CRASH-04).
 //!
 //! The file is `upper\.unionfs\.copyup_TMP~\delete-intents.log`. It lies in the copy-up temp
 //! folder on purpose: both WinUnionFs versions delete that folder when they mount, so the C++

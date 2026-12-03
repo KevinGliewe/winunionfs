@@ -1,5 +1,5 @@
-r"""Crash-window checks CW1-CW11: the process is killed in the middle of a change, then the union
-is mounted again and the merged view must be sound.
+r"""Crash-window checks CW1-CW13: the process is killed in the middle of a change, then the union
+is mounted again and the merged view must be sound. CW14 checks the journal without a kill.
 
     python -I crash_windows.py --exe <winunionfs.exe> --drive T: --work <dir> [--json <out.json>] [--only CW3,CW7]
 
@@ -11,7 +11,7 @@ plus a lookup of names that must stay hidden ("probes"). The view must be the vi
 operation or the view after it. Each check also checks that the lower branch did not change.
 
 A kill is simulated by the process ending itself at the named point (std::process::exit, which
-ends all threads at once). CW10 kills the process from outside (TerminateProcess by PID).
+ends all threads at once). CW10 and CW12 kill the process from outside (TerminateProcess by PID).
 
 The checks and the windows (see the crash-state table in docs\02_requirements.sdoc):
   CW1   a deleted folder is created again (OPEN-01)
@@ -21,15 +21,18 @@ The checks and the windows (see the crash-state table in docs\02_requirements.sd
   CW5   a merged folder is renamed (OPEN-03)
   CW6   a merged folder is renamed to another case only (new window)
   CW7   a delete that DeleteFile/RemoveDirectory reported as done (OPEN-04)
-  CW8   a delete through FILE_FLAG_DELETE_ON_CLOSE (OPEN-04)
+  CW8   a delete through FILE_FLAG_DELETE_ON_CLOSE, kill in the Cleanup: old view before the
+        delete starts (files and folders in one or both branches; OPEN-21)
   CW9   a kill inside SetDelete, after the intent is recorded (OPEN-04)
   CW10  a delete request that was taken back, and one that was not, then a hard kill (OPEN-04)
   CW11  a copy-up (the copy is complete in the temp folder, not moved yet); the temp folder is
         empty after the new mount
   CW12  a FILE_FLAG_DELETE_ON_CLOSE handle closed while a second handle stays open, then a hard
-        kill (OPEN-21 case 1)
+        kill: the old view (also after a write through the second handle); without a kill the
+        file is gone when the second handle closes
   CW13  a FILE_FLAG_DELETE_ON_CLOSE open that WinFsp refuses (sharing violation); the process
-        dies in the Close of that open (OPEN-21 case 3)
+        dies in the Close of that open: nothing is deleted
+  CW14  no FILE_FLAG_DELETE_ON_CLOSE sequence writes a line to the delete-intent journal
 
 Exit code 1 when a check failed. --json writes {"checks": [{"id", "title", "status", "detail",
 "seconds", "function"}]} like the other suites.
@@ -312,24 +315,45 @@ def set_disposition(h, delete):
         raise OSError(ctypes.get_last_error(), "SetFileInformationByHandle failed")
 
 
-def cw8_delete_on_close_survives_a_kill():
-    """CW8: a file opened with FILE_FLAG_DELETE_ON_CLOSE and closed; the process dies in Cleanup.
-    After the next mount the name is gone (upper-only and lower-only file).
+def cw8_delete_on_close_kill_before_the_delete():
+    """CW8: an entry opened with FILE_FLAG_DELETE_ON_CLOSE as its only handle and closed; the
+    process dies in the Cleanup that deletes it. A delete-on-close handle records no delete
+    intent (REQ-CRASH-04): its delete is done only when that Cleanup has run.
 
-    @relation(OPEN-04, REQ-CRASH-04, REQ-CRASH-06, scope=function)
+    - kill at cleanup.before-delete (before the delete starts): after the next mount the OLD
+      view shows exactly, for a file only in upper, a file only in lower, a file in both
+      branches, and an empty folder only in upper, only in lower and in both branches. The
+      CloseHandle of the program returned success (checked): this is the accepted gap of
+      OPEN-21, and the check proves that it leaves the old view and no half state.
+    - kill at delete.after-whiteout (the whiteout is written, the upper entry not yet removed):
+      OLD for a file and a folder in both branches (the upper entry wins); NEW for a file and a
+      folder only in lower (the whiteout is the whole delete). No intent makes the next mount
+      finish anything.
+
+    @relation(OPEN-21, REQ-CRASH-04, REQ-CRASH-06, scope=function)
     """
     def setup(lab):
         lab.put("up", "u.tmp", "U")
         lab.put("lo", "l.tmp", "L")
+        lab.put("lo", "b.tmp", "LOWER")
+        lab.put("up", "b.tmp", "UPPER")
+        for root, names in ((lab.upper, ("du", "db")), (lab.lower, ("dl", "db"))):
+            for d in names:
+                os.makedirs(os.path.join(root, d))
 
     def doc(path):
         h = open_handle(path, GENERIC_READ | DELETE, FILE_FLAG_DELETE_ON_CLOSE)
-        k32.CloseHandle(h)
+        if not k32.CloseHandle(h):
+            raise OSError(ctypes.get_last_error(), "CloseHandle failed")
+    cases = [(n, "cleanup.before-delete", "before") for n in ("u.tmp", "l.tmp", "b.tmp", "du", "dl", "db")]
+    cases += [("b.tmp", "delete.after-whiteout", "before"), ("db", "delete.after-whiteout", "before"),
+              ("l.tmp", "delete.after-whiteout", "after"), ("dl", "delete.after-whiteout", "after")]
     out = []
-    for name in ("u.tmp", "l.tmp"):
-        state, detail = run_window("CW8", "cleanup.before-delete", setup, None, lambda lab, n=name: doc(lab.u(n)),
+    for name, point, want in cases:
+        state, detail = run_window("CW8", point, setup, None, lambda lab, n=name: doc(lab.u(n)),
                                    lambda v, n=name: without(v, n))
-        assert state == "after", f"{name}: the delete-on-close came back ({detail})"
+        assert "returned" in detail, f"{name}: CloseHandle did not return success ({detail}); the check proves nothing"
+        assert state == want, f"{name} at {point}: expected the {'old' if want == 'before' else 'new'} view ({detail})"
         out.append(f"{name}: {detail}")
     return "; ".join(out)
 
@@ -417,14 +441,59 @@ def open_shared(path, access, share, flags=0):
     return h, None
 
 
-def cw12_delete_on_close_with_a_second_handle():
-    """CW12: a file is opened twice; the handle opened with FILE_FLAG_DELETE_ON_CLOSE is closed
-    while the other handle stays open, so WinFsp has the delete pending (a new open fails with
-    error 5). Then the process is killed from outside (TerminateProcess by PID). After the next
-    mount the name is gone (upper-only and lower-only file).
+GENERIC_WRITE = 0x40000000
+FILE_END = 2
+k32.WriteFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+k32.SetFilePointerEx.argtypes = [wintypes.HANDLE, ctypes.c_longlong, ctypes.c_void_p, wintypes.DWORD]
+k32.FlushFileBuffers.argtypes = [wintypes.HANDLE]
 
-    @relation(OPEN-04, OPEN-21, REQ-CRASH-04, REQ-CRASH-06, scope=function)
-    """
+
+def append_and_flush(h, data):
+    """Writes `data` at the end of the file through handle `h`, then FlushFileBuffers: the data
+    has reached the file system process (and its upper file) when this returns."""
+    if not k32.SetFilePointerEx(h, 0, None, FILE_END):
+        raise OSError(ctypes.get_last_error(), "SetFilePointerEx failed")
+    n = wintypes.DWORD(0)
+    buf = ctypes.create_string_buffer(data, len(data))
+    if not k32.WriteFile(h, buf, len(data), ctypes.byref(n), None) or n.value != len(data):
+        raise OSError(ctypes.get_last_error(), "WriteFile failed")
+    if not k32.FlushFileBuffers(h):
+        raise OSError(ctypes.get_last_error(), "FlushFileBuffers failed")
+
+
+def journal_path(lab):
+    return os.path.join(lab.upper, ".unionfs", ".copyup_TMP~", "delete-intents.log")
+
+
+def journal_lines(lab):
+    """The lines of the delete-intent journal of the union (none when the file does not exist;
+    the journal is made at the first delete request). Readable while mounted: the file system
+    opens it with FILE_SHARE_READ."""
+    p = journal_path(lab)
+    if not os.path.exists(p):
+        return []
+    with open(p, encoding="utf-8", errors="replace") as f:
+        return [ln for ln in f.read().splitlines() if ln.strip()]
+
+
+def open_intent_lines(lines):
+    """The `I` lines whose intent no later `D` line closed (what the next mount would finish)."""
+    live = {}
+    for ln in lines:
+        f = ln.split(" ")
+        if f[0] == "I" and len(f) > 1:
+            live[f[1]] = ln
+        elif f[0] == "D" and len(f) > 1:
+            live.pop(f[1], None)
+    return list(live.values())
+
+
+def hidden_marker(lab, name):
+    return os.path.exists(os.path.join(lab.upper, ".unionfs", name + "_HIDDEN~"))
+
+
+def cw12_run(kill, write):
+    """One run of CW12 (see there). Returns a short detail text."""
     lab = Lab("CW12")
     lab.put("up", "u.tmp", "U")
     lab.put("lo", "l.tmp", "L")
@@ -433,27 +502,83 @@ def cw12_delete_on_close_with_a_second_handle():
     m = lab.mount
     m.start()
     hs = []
+    expect = {"keep.txt": "K"}
     try:
-        for name in ("u.tmp", "l.tmp"):
-            hs.append(open_handle(lab.u(name), GENERIC_READ))
+        for name, old in (("u.tmp", "U"), ("l.tmp", "L")):
+            h2 = open_handle(lab.u(name), GENERIC_READ | (GENERIC_WRITE if write else 0))
+            hs.append(h2)
             k32.CloseHandle(open_handle(lab.u(name), GENERIC_READ | DELETE, FILE_FLAG_DELETE_ON_CLOSE))
             h, err = open_shared(lab.u(name), GENERIC_READ, SHARE_ALL)
             if h is not None:
                 k32.CloseHandle(h)
             assert err == ERROR_ACCESS_DENIED, f"{name}: WinFsp does not have the delete pending (open gave {err}); the check proves nothing"
-        m.kill()
+            if write:
+                append_and_flush(h2, b"+W")
+            expect[name] = old + ("+W" if write else "")
+        lines = journal_lines(lab)
+        assert lines == [], f"a delete-on-close handle wrote to the journal: {lines}"
+        if kill:
+            m.kill()
+        else:
+            for h in hs:
+                k32.CloseHandle(h)
+            hs.clear()
+            gone = [n for n in ("u.tmp", "l.tmp") if os.path.exists(lab.u(n))]
+            assert gone == [], f"the last handle closed, but these names are still there: {gone}"
+            expect = {"keep.txt": "K"}
     finally:
         for h in hs:
             k32.CloseHandle(h)
-        m.kill()
-    m.start()
-    try:
-        v = view(lab, [])
-    finally:
-        m.stop()
+        if m.running():
+            if kill:
+                m.kill()
+            else:
+                m.stop()
+    if kill:
+        left = open_intent_lines(journal_lines(lab))
+        assert left == [], f"the killed run left delete intents that the next mount would finish: {left}"
+    for rnd in (1, 2):
+        m.start()
+        try:
+            v = view(lab, [])
+            lines = journal_lines(lab)
+        finally:
+            m.stop()
+        assert v == expect, f"mount {rnd} after the {'kill' if kill else 'close'}: view {v}, expected {expect}"
+        assert lines == [], f"mount {rnd}: journal lines {lines}"
+        if kill:
+            marks = [n for n in ("u.tmp", "l.tmp") if hidden_marker(lab, n)]
+            assert marks == [], f"mount {rnd}: whiteout markers for {marks}"
     assert tree(lab.lower) == lower_before, "the lower branch changed"
-    assert v == {"keep.txt": "K"}, f"view after the kill: {v}"
-    return "delete pending in WinFsp at the kill: both files gone after the next mount"
+    if not kill:
+        return "no kill: both files gone when the second handle closed, and after two new mounts"
+    return (f"kill{' after a write' if write else ''}: old view after two new mounts "
+            f"(u.tmp={expect['u.tmp']!r}, l.tmp={expect['l.tmp']!r}), no whiteout marker, no journal record")
+
+
+def cw12_delete_on_close_with_a_second_handle():
+    """CW12: a file is opened twice; the handle opened with FILE_FLAG_DELETE_ON_CLOSE is closed
+    while the second handle stays open, so WinFsp has the delete pending (a new open fails with
+    error 5). Upper-only file and lower-only file.
+
+    Rule (REQ-CRASH-04): a delete-on-close handle records no delete intent; on Windows the delete
+    happens when the last handle closes, and until then the name still exists. So:
+
+    - kill (TerminateProcess by PID) while the second handle is open: after the next mount the
+      OLD view shows exactly: the file with its full content, no whiteout marker for it, and no
+      journal record that a later mount would finish (checked on the killed run's journal and
+      again after a second mount).
+    - the same with "+W" written through the second handle (and flushed) after the delete-on-close
+      handle closed: the expected content is the old content plus "+W" (U+W, L+W; the lower file
+      is copied up by the write). Why: the write completed and reached the upper file before the
+      kill, a kill undoes no completed write, and the delete never happened, so the old view of
+      the delete is the file with this content.
+    - control without a kill: when the second handle closes, the last Cleanup deletes the file;
+      it is gone and stays gone after two new mounts.
+
+    @relation(OPEN-21, REQ-CRASH-04, REQ-CRASH-06, scope=function)
+    """
+    return "; ".join([cw12_run(True, False), cw12_run(True, True), cw12_run(False, False)])
 
 
 def cw13_refused_delete_on_close_open():
@@ -504,6 +629,106 @@ def cw13_refused_delete_on_close_open():
     return "; ".join(out)
 
 
+def cw14_delete_on_close_writes_no_journal_line():
+    """CW14: no delete-on-close sequence writes a line to the delete-intent journal. One mount,
+    for an upper-only and a lower-only file each, with and without a write:
+
+    - refused: a holder handle without FILE_SHARE_DELETE (the write goes through it), then an
+      open with FILE_FLAG_DELETE_ON_CLOSE that WinFsp refuses (error 32); the file stays.
+    - sole: the delete-on-close handle is the only handle (the write goes through it); it closes
+      and the file is gone.
+    - second: a second handle is open, the delete-on-close handle (the write goes through it)
+      closes, the delete is pending (error 5), then the second handle closes and the file is gone.
+    - an empty upper-only and an empty lower-only folder, deleted through a delete-on-close
+      handle that is their only handle.
+
+    After every sequence the journal has no line (the file is not even made). A control with
+    SetDelete(true) then shows that the check sees an intent when one is written. The view after
+    a new mount is the expected one.
+
+    @relation(REQ-CRASH-04, scope=function)
+    """
+    lab = Lab("CW14")
+    seqs = [(case, write, branch) for case in ("refused", "sole", "second") for write in (False, True)
+            for branch in ("up", "lo")]
+    names = {s: f"{s[0]}-{'w' if s[1] else 'r'}-{s[2]}.txt" for s in seqs}
+    for s, name in names.items():
+        lab.put(s[2], name, "DATA")
+    lab.put("up", "ctl.txt", "CTL")
+    dirs = (("dir-up", lab.upper), ("dir-lo", lab.lower))
+    for d, root in dirs:
+        os.makedirs(os.path.join(root, d))
+    lower_before = tree(lab.lower)
+    expect = {"ctl.txt": "CTL"}
+    m = lab.mount
+    m.start()
+    try:
+        for (case, write, _branch), name in names.items():
+            p = lab.u(name)
+            acc = GENERIC_READ | (GENERIC_WRITE if write else 0)
+            if case == "refused":
+                holder, err = open_shared(p, acc, FILE_SHARE_READ_WRITE)
+                assert holder is not None, f"{name}: the holder handle failed ({err})"
+                try:
+                    if write:
+                        append_and_flush(holder, b"+W")
+                    h, err = open_shared(p, GENERIC_READ | DELETE, SHARE_ALL, FILE_FLAG_DELETE_ON_CLOSE)
+                    if h is not None:
+                        k32.CloseHandle(h)
+                    assert h is None and err == ERROR_SHARING_VIOLATION, f"{name}: the open gave {err}, not a refusal"
+                finally:
+                    k32.CloseHandle(holder)
+                expect[name] = "DATA" + ("+W" if write else "")
+                assert os.path.exists(p), f"{name}: a refused open deleted the file"
+            else:
+                second = open_handle(p, GENERIC_READ) if case == "second" else None
+                try:
+                    h = open_handle(p, acc | DELETE, FILE_FLAG_DELETE_ON_CLOSE)
+                    if write:
+                        append_and_flush(h, b"+W")
+                    k32.CloseHandle(h)
+                    if second is not None:
+                        h, err = open_shared(p, GENERIC_READ, SHARE_ALL)
+                        if h is not None:
+                            k32.CloseHandle(h)
+                        assert err == ERROR_ACCESS_DENIED, f"{name}: the delete is not pending (open gave {err})"
+                        lines = journal_lines(lab)
+                        assert lines == [], f"{name}: journal lines while the delete is pending: {lines}"
+                finally:
+                    if second is not None:
+                        k32.CloseHandle(second)
+                assert not os.path.exists(p), f"{name}: still there after the last handle closed"
+            lines = journal_lines(lab)
+            assert lines == [], f"after {name}: journal lines {lines}"
+        for d, _root in dirs:  # an empty folder, the delete-on-close handle as its only handle
+            k32.CloseHandle(open_handle(lab.u(d), GENERIC_READ | DELETE, FILE_FLAG_DELETE_ON_CLOSE))
+            assert not os.path.exists(lab.u(d)), f"{d}: still there after its only handle closed"
+            lines = journal_lines(lab)
+            assert lines == [], f"after {d}: journal lines {lines}"
+        assert not os.path.exists(journal_path(lab)), "the journal file was made, although no delete was requested"
+        h = open_handle(lab.u("ctl.txt"), GENERIC_READ | DELETE)
+        try:
+            set_disposition(h, True)
+            ctl = open_intent_lines(journal_lines(lab))
+            set_disposition(h, False)
+        finally:
+            k32.CloseHandle(h)
+        assert len(ctl) == 1, f"control: SetDelete(true) did not show as one open intent: {ctl}"
+        v = view(lab, [])
+    finally:
+        m.stop()
+    assert v == expect, f"view: {v}, expected {expect}"
+    m.start()
+    try:
+        v2 = view(lab, [])
+    finally:
+        m.stop()
+    assert v2 == expect, f"view after a new mount: {v2}, expected {expect}"
+    assert tree(lab.lower) == lower_before, "the lower branch changed"
+    return (f"{len(seqs)} file sequences and {len(dirs)} folder deletes: no journal line; control SetDelete: "
+            "1 open intent; view correct after a new mount")
+
+
 CHECKS = [
     ("CW1", "a deleted folder created again: no old lower content at any kill", cw1_folder_created_again),
     ("CW2", "a folder renamed onto a deleted folder name: no old lower content at any kill", cw2_folder_renamed_onto_deleted_name),
@@ -512,12 +737,13 @@ CHECKS = [
     ("CW5", "a merged folder renamed: no deleted child back, never under both names", cw5_merged_folder_renamed),
     ("CW6", "a merged folder renamed to another case: no deleted child back", cw6_merged_folder_case_rename),
     ("CW7", "a delete reported as done before the kill does not come back", cw7_reported_delete_survives_a_kill),
-    ("CW8", "a delete-on-close reported as done before the kill does not come back", cw8_delete_on_close_survives_a_kill),
+    ("CW8", "a kill in the Cleanup of a delete-on-close leaves the old view (OPEN-21)", cw8_delete_on_close_kill_before_the_delete),
     ("CW9", "a kill inside SetDelete leaves the old or the new view", cw9_kill_inside_set_delete),
     ("CW10", "a delete request taken back is not finished after a hard kill; an open one is", cw10_withdrawn_request_and_hard_kill),
     ("CW11", "a kill during a copy-up leaves the old content and no temp copy", cw11_copy_up),
-    ("CW12", "a delete-on-close pending behind a second handle is finished after a hard kill", cw12_delete_on_close_with_a_second_handle),
+    ("CW12", "a delete-on-close pending behind a second handle: old view after a hard kill, gone without one", cw12_delete_on_close_with_a_second_handle),
     ("CW13", "a delete-on-close open that WinFsp refused deletes nothing after a kill", cw13_refused_delete_on_close_open),
+    ("CW14", "no delete-on-close sequence writes a line to the delete-intent journal", cw14_delete_on_close_writes_no_journal_line),
 ]
 
 

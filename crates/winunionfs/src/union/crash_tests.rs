@@ -483,20 +483,20 @@ fn withdrawn_delete_requests_are_not_finished() {
     assert_eq!(v.len(), 2, "{v:?}");
 }
 
-/// The Cleanup of a FILE_DELETE_ON_CLOSE handle records the intent like SetDelete(true) (fs.rs
-/// calls `request_delete`), and it stays while other handles of the node stay open: a kill then
-/// finishes the delete at the next mount. (The system checks CW8, CW12 and CW13 run the WinFsp
-/// side: the open itself records nothing.)
-/// @relation(OPEN-04, OPEN-21, REQ-CRASH-04, REQ-CRASH-06)
+/// A SetDelete(true) through one handle stays recorded when that handle closes while another
+/// handle of the file stays open (WinFsp deletes only at the last Cleanup): a kill then finishes
+/// the delete at the next mount. (A FILE_DELETE_ON_CLOSE handle records nothing at all; the
+/// system checks CW8, CW12, CW13 and CW14 cover that side.)
+/// @relation(OPEN-04, REQ-CRASH-04, REQ-CRASH-06)
 #[test]
-fn delete_on_close_is_finished_at_the_next_mount() {
+fn set_delete_pending_behind_a_second_handle_is_finished() {
     let lab = Lab::new();
     lab.put("lo", "tmp.txt", "T");
     {
         let u = lab.mount();
         let n = node(&u, "\\tmp.txt", false);
         let second = node(&u, "\\tmp.txt", false); // another handle of the same file
-        u.request_delete(&n, true); // Cleanup of the delete-on-close handle
+        u.request_delete(&n, true); // SetDelete(true) through the first handle
         u.release_node(&n); // its Close: the other handle stays open
         assert_eq!(u.open_intents(), 1);
         drop(second); // the process dies here

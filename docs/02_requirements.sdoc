@@ -570,8 +570,10 @@ Terms:
   branch. The test option ``--test-crash-at NAME`` ends the process there
   (REQ-CRASH-05).
 - *Delete intent*: a record in the journal file (REQ-FMT-05) that says "this
-  entry shall be deleted". It is written when a program asks for a delete and
-  closed when the delete is done or taken back.
+  entry shall be deleted". It is written when a program asks for a delete
+  with SetDelete (DeleteFile, RemoveDirectory, a delete disposition); a handle
+  opened with FILE_DELETE_ON_CLOSE writes none (REQ-CRASH-04). It is closed
+  when the delete is done or taken back.
 
 The rule for every change: after a kill at any point, the next mount shows
 (a) the view before the change, or (b) the view after it, or (c) a state that
@@ -586,24 +588,37 @@ of this version or later:
 - Lower content that was hidden (deleted, or below a folder that was deleted
   and created again) does not become visible.
 - No entry is visible under two names after a rename.
-- A delete of a file or folder that returned success (DeleteFile,
-  RemoveDirectory, a delete disposition set with SetFileInformationByHandle,
-  the close of a handle opened with FILE_DELETE_ON_CLOSE, also while other
-  handles of the file stay open) stays done.
-- A delete that was asked for but not finished (other handles were still
-  open) is finished at the next mount, unless the program had taken it back.
-- An open with FILE_DELETE_ON_CLOSE that WinFsp refused (for example with a
-  sharing violation) deletes nothing.
+- A delete of a file or folder through SetDelete (DeleteFile,
+  RemoveDirectory, a delete disposition set with SetFileInformationByHandle)
+  that returned success stays done.
+- A delete asked for with SetDelete but not finished (other handles were
+  still open) is finished at the next mount, unless the program had taken it
+  back.
+- A handle opened with FILE_DELETE_ON_CLOSE never makes the next mount delete
+  anything: such a handle writes no delete intent, in no callback. Its delete
+  is done when the Cleanup with the delete flag has run (at the close of the
+  last handle of the file). A kill before that Cleanup starts the delete
+  shows the old view: the file is there with its content. This holds for an open that WinFsp refused (for
+  example with a sharing violation) and for a handle that closed while a
+  second handle of the file stayed open: on Windows the name exists until the
+  last handle closes, and plain NTFS shows the same after a system crash at
+  that moment.
 
 What is not guaranteed:
 
 - Power loss and operating system crashes (OPEN-20).
 - The gaps of the delete-intent journal (OPEN-21): the delete of a named
-  stream; and a kill while the close of a FILE_DELETE_ON_CLOSE handle is on
-  its way from the driver to the file system, before the Cleanup callback has
-  written the intent (the program's CloseHandle then still returns success).
-- A delete when the journal file cannot be made (logged: "cannot create the
-  delete-intent journal").
+  stream; and a kill between the CloseHandle of the last handle of a file
+  whose delete-on-close is pending (the FILE_DELETE_ON_CLOSE handle itself or
+  a later handle) and the end of the Cleanup that deletes it: the program's
+  CloseHandle returns success, but the file is back after the next mount (the
+  old view).
+- A pending SetDelete whose entry is copied up or renamed at the moment of
+  the kill (OPEN-23).
+- A delete when the journal file cannot be made or written (logged: "cannot
+  create the delete-intent journal", "journal write failed"), or when the
+  upper entry has no readable file ID (logged: "delete intent not recorded,
+  no file ID").
 - Attributes and times of a folder that a copy-up created in the upper
   branch, if the kill comes between the creation and the copy of the
   attributes.
@@ -639,16 +654,27 @@ step always shows "old", a kill after the last step "new".
         entry; 3 drop the markers below
       - 1: old (the upper entry wins), and the open intent makes the next
         mount finish the delete: new; 2, 3: new
-    * - Delete through WinFsp (any of the three rows above)
-      - 0 SetDelete, or the Cleanup of a handle opened with
-        FILE_DELETE_ON_CLOSE, writes the intent ``[setdelete.after-intent]``;
-        Cleanup ``[cleanup.before-delete]`` runs the delete; 4 close the
-        intent. The open with FILE_DELETE_ON_CLOSE writes nothing; its Close
-        (``[close.doc-handle]``, also for an open that WinFsp refused) changes
-        no intent
+    * - Delete through WinFsp with SetDelete (DeleteFile, RemoveDirectory,
+        SetFileInformationByHandle; any of the three rows above)
+      - 0 SetDelete writes the intent ``[setdelete.after-intent]``; Cleanup
+        ``[cleanup.before-delete]`` runs the delete; 4 close the intent
       - 0: the next mount finishes the delete: new (the delete was asked
         for); 4: new. A kill before Cleanup ran: WinFsp reports the delete as
         done, and the next mount finishes it: new
+    * - Delete through WinFsp with FILE_DELETE_ON_CLOSE (any of the three
+        rows above)
+      - no intent, in no callback: the Open writes nothing; the Cleanup of
+        the last handle ``[cleanup.before-delete]`` runs the delete; the
+        Close (``[close.doc-handle]``, also for an open that WinFsp refused)
+        changes nothing
+      - before the Cleanup with the delete flag has run (also at
+        ``[cleanup.before-delete]``, and while a second handle keeps the
+        delete pending): old, although CloseHandle may have returned
+        (OPEN-21); during the delete steps: as in the rows above, except
+        that no intent makes the next mount finish the delete, so a kill at
+        ``[delete.after-whiteout]`` stays old for an entry in upper and lower
+        (the upper entry wins) and is new for an entry only in lower (the
+        whiteout is the whole delete); CW8 checks both
     * - Delete of a folder with content
       - one delete per entry, from the bottom up; each is one change
       - per entry as above
@@ -705,7 +731,8 @@ step always shows "old", a kill after the last step "new".
 The unit tests in ``crates\winunionfs\src\union\crash_tests.rs`` stop each of
 these changes at each of its crash points and load the result again; the
 crash-window tests CW1 to CW13 do the same with a real mount and a real end
-of the process.
+of the process; CW14 checks that no FILE_DELETE_ON_CLOSE sequence writes to
+the journal.
 <<<
 
 [REQUIREMENT]
@@ -789,11 +816,14 @@ more rename in the upper branch (see REQ-PERF-01 and the M1 entry of the
 change log for the measurement).
 <<<
 COMMENT: >>>
-New in M1 (OPEN-02). Decision on 2026-12-03: the measured cost (renames of
-lower-only files 11 to 13 percent slower than on main; three paired benches
-against the exe built from main gave medians of 1.111, 1.129 and 1.107 for 500
-small files, see the change log) is above the 10 percent aim for M1 and is
-accepted. An independent code review found no
+New in M1 (OPEN-02). Decision on 2026-12-03: the measured cost is above the
+10 percent aim for M1 and is accepted. Measured last on 2026-12-03 with the
+final M1 code (8 paired alternating rounds against the exe built from main,
+see the change log): renames of 500 lower-only files of 100 bytes 1.031 s ->
+1.132 s, median of the paired ratios 1.106 (1.081 to 1.139); 100 lower-only
+files of 256 KB 1.103 (1.069 to 1.138). Three earlier paired benches gave
+medians of 1.111, 1.129 and 1.107 for the 500 small files. Renames of upper
+files are not slower (0.989). An independent code review found no
 cheaper order that is sound without a repair step; a rename record in the
 journal would be cheaper, but after a kill the earlier C++ program would then
 show the file under no name.
@@ -806,63 +836,89 @@ RELATIONS:
 UID: REQ-CRASH-04
 STATUS: Verified
 MILESTONE: M1
-TITLE: A delete is recorded when it is asked for
+TITLE: A delete is recorded when it is asked for with SetDelete
 STATEMENT: >>>
-When a program asks to delete a file or folder (SetDelete with the delete
-flag, or the close of a handle opened with FILE_DELETE_ON_CLOSE, that is the
-Cleanup of that handle), WinUnionFs shall write a delete intent to the journal
-before the callback returns. The open with FILE_DELETE_ON_CLOSE itself, and
-the Close of any handle, shall write no intent. The intent shall name the
-entry: the file ID of the upper entry, or "lower only". It shall be updated
-when the entry is copied up or renamed, and closed when the delete is done,
-when the program takes the request back (SetDelete without the delete flag,
-on any handle of the entry), or when the last handle of the entry closes
-without a delete.
+When a program asks to delete a file or folder with SetDelete and the delete
+flag (DeleteFile, RemoveDirectory, or a delete disposition set with
+SetFileInformationByHandle), WinUnionFs shall write a delete intent to the
+journal before the callback returns. The intent shall name the entry: the
+file ID of the upper entry, or "lower only". It shall be updated when the
+entry is copied up or renamed, and closed when the delete is done, when the
+program takes the request back (SetDelete without the delete flag, on any
+handle of the entry), or when the last handle of the entry closes without a
+delete.
+
+A handle opened with FILE_DELETE_ON_CLOSE shall write no delete intent, in
+no callback (Open, Cleanup, Close). Its delete is done when the Cleanup with
+the delete flag has run. A kill before that Cleanup starts the delete shall
+leave the old view (the entry is there with its content); a kill during the
+delete steps shall leave the old or the new view (crash-state table). The
+next mount shall delete nothing because of such an open.
+
+Not covered by the journal: the delete of a named stream gets no intent
+(OPEN-21); a kill while the entry of a pending SetDelete is copied up or
+renamed can lose that delete (OPEN-23); no intent is written when the
+journal file cannot be made or written, or when the upper entry has no
+readable file ID (each logged). Note: after a kill between the CloseHandle
+of the last handle of a file whose delete-on-close is pending (the
+FILE_DELETE_ON_CLOSE handle itself or a later handle) and the end of the
+Cleanup that deletes it, the file is back although CloseHandle returned; by
+the rule above this is the old view (OPEN-21, CW8).
 <<<
 VERIFICATION: >>>
-Test: CW7, CW8, CW9, CW10, CW12, CW13; the unit tests ``union::crash_tests``
+Test: CW7, CW9, CW10 (SetDelete); CW8, CW12, CW13, CW14 (FILE_DELETE_ON_CLOSE:
+a kill in the Cleanup, with CloseHandle checked to return success, for a file
+and an empty folder each only in upper, only in lower and in both branches,
+and a kill at ``delete.after-whiteout`` for both-branch and lower-only
+entries; a kill while a second handle keeps the delete pending; a refused
+open; no journal line and no journal file in 12 file sequences and 2 folder
+deletes); the unit tests ``union::crash_tests``
 (``requested_delete_is_finished_at_the_next_mount``,
 ``withdrawn_delete_requests_are_not_finished``,
-``delete_on_close_is_finished_at_the_next_mount``,
+``set_delete_pending_behind_a_second_handle_is_finished``,
 ``intent_follows_copy_up_and_rename``, ``a_replaced_node_closes_its_intent``)
 and ``journal::tests::journal_is_cut_back_while_an_intent_stays_open``.
 <<<
 RATIONALE: >>>
 WinFsp runs a delete only in Cleanup. When the process dies, the WinFsp
 driver completes a pending Cleanup without the file system, so the program is
-told that the delete worked although nothing was done (OPEN-04). The intent
-is written before that can happen.
+told that the delete worked although nothing was done (OPEN-04). For
+SetDelete the intent is written before that can happen.
 
-Why not at the open with FILE_DELETE_ON_CLOSE: WinFsp checks the share access
-only after the Open callback. When it refuses the open, it sends only a
-Close, and a kill before that Close would make the next mount delete a file
-whose open failed (CW13). WinFsp sets its delete-pending flag in the Cleanup
-of the FILE_DELETE_ON_CLOSE handle, also when other handles stay open; so the
-intent is written there and kept like a SetDelete(true) (CW12). For this,
-WinFsp must send the Cleanup of every handle: PostCleanupWhenModifiedOnly is
-off (app.rs).
+Why FILE_DELETE_ON_CLOSE writes no intent: on Windows the delete of such a
+handle happens when the last handle of the file closes; until then the name
+still exists (the file is "delete pending"). So a file that is back after a
+kill before that moment is the old view, which the crash rule allows; plain
+NTFS shows the same after a system crash at that moment. An intent in the
+Open is wrong: WinFsp checks the share access only after the Open callback,
+and when it refuses the open (it then sends only a Close), a kill before that
+Close made the next mount delete a file nobody deleted (CW13). An intent in
+the Cleanup of the handle needs a Cleanup for every handle
+(PostCleanupWhenModifiedOnly off), which costs time on every open and close
+(see the comment).
 <<<
 COMMENT: >>>
-New in M1; the FILE_DELETE_ON_CLOSE part was changed after the M1 checks
-(2026-12-03): before, the intent was written in the Open callback and closed
-with the Close of the handle, which deleted a file after a refused open (a
-checker reproduced it with a crash point) and lost a pending delete when the
-handle closed while other handles stayed open (reproduced with a hard kill).
-Not covered: see OPEN-21. Like WinFsp's own file node, the delete request
-belongs to the entry, not to one handle: SetDelete without the delete flag on
-any handle takes it back. The intent costs one line written to the open
-journal file, and for an entry without a known file ID one open of that entry
-(measured: 2 to 3 percent on deletes, see the change log). The Cleanup of
-every handle costs one more round trip to the file system per closed handle.
-Measured against the exe built from main (paired benches, see the change
-log): a loop of stat calls 10 to 14 percent slower (medians 1.143 over 7
-rounds and 1.097 over 5 rounds), creates, deletes and listings within 2
-percent. Decision on 2026-12-03 (second fix round after the M1 checks): this
-cost is above the 10 percent aim for M1 and is accepted for M1, because the
-only other setting (PostCleanupWhenModifiedOnly on) loses a pending delete
-behind a second handle (CW12 fails with it), and the WinFsp interface has no
-other way to learn of the Cleanup of one handle while others stay open. A
-cheaper way is OPEN-28. The lead confirms this decision with the commit.
+New in M1. Decision on 2026-12-03 (lead): PostCleanupWhenModifiedOnly is on
+(app.rs, as on main), and a FILE_DELETE_ON_CLOSE handle writes no intent. The way that
+was rejected: write the intent in the Cleanup of the FILE_DELETE_ON_CLOSE
+handle and turn PostCleanupWhenModifiedOnly off, so that a delete pending
+behind a second handle survives a kill. Its cost, measured in three
+independent paired runs against the exe built from main: stat calls 9 to 14
+percent slower, reading small files about 4 percent slower. A cost of about
+10 percent on every open and close without a change is not accepted for this
+case, because the result of a kill there (the file is back) is the old view.
+The earlier ways, for the record: the first M1 state (never released) wrote
+the intent in the Open callback; a checker showed that it deleted a file
+after a refused open and a kill (CW13 fails with that build).
+
+Like WinFsp's own file node, a SetDelete request belongs to the entry, not to
+one handle: SetDelete without the delete flag on any handle takes it back.
+The intent costs one line written to the open journal file, and for an entry
+without a known file ID one open of that entry. Measured on 2026-12-03 with
+this code (8 paired alternating rounds against the exe built from main, see
+the change log): deletes 1.8 to 2.5 percent slower (medians of the paired
+ratios 1.025 for upper files, 1.018 for lower files); stat calls 0.997 and
+reading small files 0.996, so the cost of the rejected way is gone.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -891,7 +947,9 @@ New in M1. The crash points are listed in ``crash.rs`` (``POINTS``). Without
 the option a crash point reads one atomic flag and does nothing else
 (inspection of ``crash::point``; the speed numbers of M1 show no cost). The
 process ends through ``std::process::exit``: all threads end at once, as with
-a kill, and the WinFsp DLL does no volume clean-up at process exit.
+a kill. Unlike TerminateProcess, the DLL detach code then runs; whether
+WinFsp's detach code touches the volume was not checked (``crash.rs``). CW10,
+CW12 and RK1 use a real kill.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -913,7 +971,8 @@ request. A kill during this repair shall leave a state that the next mount
 repairs in the same way.
 <<<
 VERIFICATION: >>>
-Test: CW7, CW8, CW10, CW11, CW12, CW13, CD1; the unit tests
+Test: CW7, CW10, CW11, CD1 (the mount finishes recorded intents); CW8, CW12,
+CW13 (without an intent the mount deletes nothing); the unit tests
 ``union::crash_tests`` (``repair_leaves_changed_entries_alone``,
 ``half_done_repair_is_finished_by_the_next_mount``),
 ``journal::tests::parse_keeps_only_open_intents`` and

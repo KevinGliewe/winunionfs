@@ -26,8 +26,8 @@
 #   extra           extra checks X1-X9 (drive, plus a folder mount for X8)
 #   rust            Rust port checks R1-R6
 #   crash           crash in the middle of a delete (CD1)
-#   crashwin        crash windows CW1-CW11: the process ends at a named crash point, then a new
-#                   mount must show the old or the new view (crash_windows.py, own branches)
+#   crashwin        crash windows CW1-CW14: the process ends at a named crash point or is killed,
+#                   then a new mount must show the old or the new view (crash_windows.py, own branches)
 #   kill            random kills RK1: random changes, the process is killed at random moments,
 #                   each new mount is compared with a model (random_kill.py, own branches)
 #   watchfault      watcher faults WF1-WF6: a watch request fails, a watch cannot start, a watcher

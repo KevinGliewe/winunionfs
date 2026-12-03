@@ -158,10 +158,10 @@ pub fn run() -> ! {
             .persistent_acls(true)
             .named_streams(true)
             .read_only_volume(!u.has_rw)
-            // off: the Cleanup of every handle must reach the file system, so that the Cleanup
-            // of a FILE_DELETE_ON_CLOSE handle records the delete intent also when other handles
-            // stay open (fs.rs cleanup, REQ-CRASH-04)
-            .post_cleanup_when_modified_only(false)
+            // on: WinFsp sends a Cleanup only when the handle changed the file or deletes it.
+            // A FILE_DELETE_ON_CLOSE handle records no delete intent (fs.rs cleanup,
+            // REQ-CRASH-04), so no Cleanup of an unchanged handle is needed.
+            .post_cleanup_when_modified_only(true)
             .pass_query_directory_pattern(true)
             .pass_query_directory_filename(true)
             .flush_and_purge_on_cleanup(purge)

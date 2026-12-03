@@ -32,7 +32,8 @@ pub const POINTS: &[&str] = &[
     // SetDelete: the delete intent is recorded, the callback has not returned yet
     "setdelete.after-intent",
     // Close of a handle that was opened with FILE_DELETE_ON_CLOSE (also one whose open WinFsp
-    // refused after the Open callback, for example with a sharing violation)
+    // refused after the Open callback, for example with a sharing violation); such a handle
+    // records no delete intent, so the next mount must delete nothing (check CW13)
     "close.doc-handle",
     // create (fs.rs): the new upper entry exists, the markers of the name are not changed yet
     "create.after-entry",

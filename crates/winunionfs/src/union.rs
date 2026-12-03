@@ -127,9 +127,9 @@ pub struct NodeState {
     pub deleted: bool,
     /// The file ID of the upper entry when it is known (from the lookup handle); 0 = unknown.
     pub file_id: u64,
-    /// SetDelete(true) was called, or a FILE_DELETE_ON_CLOSE handle had its Cleanup, and no
-    /// SetDelete(false) took it back (the delete-pending flag of WinFsp's file node, which is
-    /// per file, not per handle).
+    /// SetDelete(true) was called and no SetDelete(false) took it back (the delete disposition
+    /// of WinFsp's file node, which is per file, not per handle). A FILE_DELETE_ON_CLOSE handle
+    /// never sets it.
     pub del_disp: bool,
     /// The number of the open delete intent in the journal; 0 = none.
     pub intent: u64,
@@ -510,10 +510,10 @@ impl Union {
         }
     }
 
-    /// `on` = the program asks for the delete (SetDelete(true): SetFileInformation with the
-    /// delete disposition, as DeleteFile and RemoveDirectory do; or the Cleanup of a handle
-    /// opened with FILE_DELETE_ON_CLOSE), `!on` = it takes the request back (SetDelete(false)).
-    /// Like WinFsp's file node, the pending delete belongs to the node, not to the handle.
+    /// SetDelete: `on` = the program asks for the delete (SetFileInformation with the delete
+    /// disposition, as DeleteFile and RemoveDirectory do), `!on` = it takes the request back.
+    /// Like WinFsp's file node, the disposition belongs to the node, not to the handle. A handle
+    /// opened with FILE_DELETE_ON_CLOSE never calls this (it records no intent, see fs.rs).
     /// @relation(REQ-CRASH-04)
     pub fn request_delete(&self, n: &Node, on: bool) {
         if !self.has_rw {

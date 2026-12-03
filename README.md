@@ -20,7 +20,9 @@ in behaviour. On this baseline, the shared test battery gives 47 of 48 checks pa
 failure (C8, hard links) is a known limit of WinFsp. The extra checks (9 of 9), the Rust port
 checks (6 of 6) and the crash-delete check pass. Milestone M1 (crash consistency) has started:
 a kill of the process no longer makes hidden lower content visible, shows an entry under two
-names, or loses a delete that returned success (see the change log). The status of every
+names, or loses a delete through DeleteFile, RemoveDirectory or a delete disposition that
+returned success. A delete through FILE_FLAG_DELETE_ON_CLOSE is done when its Cleanup has run;
+a kill before that leaves the file in place (see "Known limits" and the change log). The status of every
 requirement is in `docs\`;
 `tools\progress.py` prints the current counts (see "Requirements and progress").
 The CI workflow has not run on GitHub yet.
@@ -96,7 +98,7 @@ pwsh -NoProfile -File tools\test.ps1 -Suite battery-folder -Drive R
 
 Suites: `unit` (cargo test), `battery` (48 checks on a drive), `battery-folder` (the same on a
 folder mount), `extra` (X1-X9), `rust` (R1-R6), `crash` (CD1), `crashwin` (crash windows
-CW1-CW11), `kill` (random kills RK1; `-Kills N`, default 20; the M1 acceptance run uses 200 or
+CW1-CW14), `kill` (random kills RK1; `-Kills N`, default 20; the M1 acceptance run uses 200 or
 more), `watchfault` (watcher faults WF1-WF6), and, not in `all`, `crosscheck` (FX1-FX3 with the earlier C++ program; `-CppExe PATH`).
 Each mount suite makes a fresh test fixture in `.work\runs\`, mounts it, runs the checks and
 unmounts.
@@ -137,13 +139,18 @@ pwsh -NoProfile -File tools\docs.ps1 -Serve                       # web server o
 - A security descriptor larger than 1 KB makes an open fail with "access denied". The `winfsp`
   crate cannot report a too small buffer to WinFsp, so the union refuses instead of looping.
 - Changes made directly in a branch show up through a 10 ms notification timer, not at once.
-- If the file system process is killed, a delete that returned success stays done at the next
-  mount by WinUnionFs (M1, delete-intent journal), and a lower file never reappears where an
-  upper file was removed. Not covered (see OPEN-21 and OPEN-23 in `docs/03_open_items.sdoc`):
-  the delete of a named stream; a kill while the close of a delete-on-close handle is on its way
-  to the file system; a pending delete whose file is being copied up or renamed at the moment of
-  the kill; a journal file that cannot be made; and a next mount by the earlier C++ program,
-  which removes the journal. A power loss is not covered (OPEN-20).
+- If the file system process is killed, a delete through DeleteFile, RemoveDirectory or a delete
+  disposition (SetFileInformationByHandle) that returned success stays done at the next mount by
+  WinUnionFs (M1, delete-intent journal), and a lower file never reappears where an upper file
+  was removed. A handle opened with FILE_FLAG_DELETE_ON_CLOSE writes no journal record: its
+  delete is done when the Cleanup of the last handle has run. A kill before that leaves the file
+  in place (the old view), also when the program's CloseHandle of the last handle had already
+  returned. The mount never deletes a file because of such an open. Not covered (see OPEN-21 and
+  OPEN-23 in `docs/03_open_items.sdoc`): the delete of a named stream; a pending delete whose
+  file is being copied up or renamed at the moment of the kill; a journal file that cannot be
+  made or written, or an upper entry without a readable file ID; and a next mount by the earlier
+  C++ program, which removes the journal. A power loss is not covered
+  (OPEN-20).
 - Running unmodified on other machines: the scripts are tested on one Windows 10 machine only.
 
 ## License
