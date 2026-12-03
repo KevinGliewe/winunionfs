@@ -37,6 +37,8 @@ fn usage() -> ! {
          \x20 --no-lookup-cache  do not cache which branch wins per name (cache lives at most dir-info-timeout ms)\n\
          \x20 --stats       print per-operation counts and handler time at shutdown\n\
          \x20 --log FILE    append the log to FILE instead of stderr\n\
+         \x20 --test-crash-at NAME[#N]  tests only: end the process at a named crash point (see crash.rs)\n\
+         \x20 --test-fault NAME[#N[+]]  tests only: a fault in the branch watchers (see fault.rs); repeatable\n\
          \x20 -d FLAGS / -D FILE        accepted for compatibility; the winfsp crate prints its debug log only when built with its \"debug\" feature\n"
     );
     std::process::exit(2)
@@ -86,7 +88,7 @@ fn set_v1_params(vp: &mut VolumeParams) {
 /// POSIX unlink and rename, starts the branch watchers (or not, with `--no-watch`) and waits
 /// for the stop event (`--stop` or Ctrl+C). The volume parameters make the union look like NTFS
 /// to programs (case-insensitive, case-preserving, named streams, persistent ACLs).
-/// @relation(REQ-APP-01, REQ-APP-04, REQ-CLI-02, REQ-CLI-03, REQ-DEL-06, REQ-LIVE-01, REQ-LIVE-04, REQ-SYS-01, REQ-SYS-02)
+/// @relation(REQ-APP-01, REQ-APP-04, REQ-CLI-02, REQ-CLI-03, REQ-DEL-06, REQ-LIVE-01, REQ-LIVE-04, REQ-SYS-01, REQ-SYS-02, OPEN-10)
 pub fn run() -> ! {
     let args: Vec<String> = std::env::args().collect();
     let is_dir = |f: &[u16]| win::get_attributes(f).is_some_and(|at| at & win::FILE_ATTRIBUTE_DIRECTORY != 0);
@@ -107,15 +109,17 @@ pub fn run() -> ! {
             std::process::exit(2);
         }
     };
-    if o.test_crash_in_delete {
-        union::TEST_CRASH_IN_DELETE.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some((name, nth)) = o.test_crash_at.clone() {
+        crate::crash::arm(name, nth);
     }
+    log::install_panic_hook();
     if o.verbose {
         log::VERBOSE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let (fito, dito, vito, sito, threads) = (o.file_info_timeout, o.dir_info_timeout, o.volume_info_timeout, o.security_timeout, o.threads);
     let (watch, purge, stats, cache_on, posix) = (o.watch, o.purge, o.stats, o.cache_on, o.posix);
     let (mounts, branches) = (o.mounts, o.branches);
+    let faults = Arc::new(crate::fault::Faults::new(o.test_faults));
     fs::STATS.store(stats, std::sync::atomic::Ordering::Relaxed);
 
     if winfsp::winfsp_init().is_err() {
@@ -190,7 +194,7 @@ pub fn run() -> ! {
         }
     }
 
-    let watchers = if ok && watch { watch::spawn(u.clone(), stop_arc.clone()) } else { Vec::new() };
+    let watchers = if ok && watch { watch::spawn(u.clone(), stop_arc.clone(), faults) } else { watch::Watchers::none() };
     if ok {
         let desc: String = u.br.iter().map(|b| format!(" {} {}", if b.rw { "RW" } else { "RO" }, wstr::s(&b.root))).collect();
         log!(
@@ -207,9 +211,7 @@ pub fn run() -> ! {
         log!("stopping");
     }
     stop_arc.set();
-    for t in watchers {
-        let _ = t.join();
-    }
+    watchers.join();
     // dropping a host unmounts it, stops its dispatcher and its notify timer
     drop(hosts);
     if stats {

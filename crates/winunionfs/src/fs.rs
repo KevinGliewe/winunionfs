@@ -23,6 +23,8 @@ use crate::{log, memo};
 pub struct Desc {
     node: Arc<Node>,
     dir: DirBuffer,
+    /// Opened with FILE_DELETE_ON_CLOSE: the node has a delete intent while this handle is open.
+    doc: bool,
 }
 
 pub struct MountFs {
@@ -39,6 +41,7 @@ const FILE_EXECUTE: u32 = 0x20;
 const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
 const BUFFER_OVERFLOW: u32 = 0x8000_0005;
 const FSP_CLEANUP_DELETE: u32 = 0x1;
+const FILE_DELETE_ON_CLOSE: u32 = 0x1000;
 
 // ------------------------------------------------------------------ --stats
 pub static STATS: AtomicBool = AtomicBool::new(false);
@@ -78,8 +81,16 @@ fn pattern_is_safe_for_win32(p: &[u16]) -> bool {
 static SD_TOO_BIG_LOGGED: AtomicBool = AtomicBool::new(false);
 
 impl MountFs {
-    fn new_desc(node: Arc<Node>) -> Desc {
-        Desc { node, dir: DirBuffer::new() }
+    /// A new handle. With FILE_DELETE_ON_CLOSE, the delete intent is recorded before the open
+    /// returns: the delete happens in the Cleanup of this handle, and WinFsp reports that
+    /// Cleanup as done even when the process dies first.
+    /// @relation(REQ-CRASH-04)
+    fn new_desc(&self, node: Arc<Node>, create_options: u32) -> Desc {
+        let doc = create_options & FILE_DELETE_ON_CLOSE != 0 && self.u.has_rw;
+        if doc {
+            self.u.delete_on_close(&node, true);
+        }
+        Desc { node, dir: DirBuffer::new(), doc }
     }
 }
 
@@ -168,12 +179,12 @@ impl FileSystemContext for MountFs {
         if no_handle {
             // attribute-only open or directory: the lookup we just did is the file info
             *file_info.as_mut() = info_from_data(&hit.data, node.index);
-            return Ok(Self::new_desc(node));
+            return Ok(self.new_desc(node, create_options));
         }
         match u.node_info(&node) {
             Ok(fi) => {
                 *file_info.as_mut() = fi;
-                Ok(Self::new_desc(node))
+                Ok(self.new_desc(node, create_options))
             }
             Err(e) => {
                 u.release_node(&node);
@@ -182,8 +193,12 @@ impl FileSystemContext for MountFs {
         }
     }
 
+    /// @relation(REQ-CRASH-04)
     fn close(&self, context: Desc) {
         let _t = StTimer::new(3);
+        if context.doc {
+            self.u.delete_on_close(&context.node, false);
+        }
         self.u.release_node(&context.node);
     }
 
@@ -235,15 +250,7 @@ impl FileSystemContext for MountFs {
                 is_dir: false,
                 stream: stream.clone(),
                 index: wstr::fnv(&main),
-                st: parking_lot::RwLock::new(union::NodeState {
-                    ukey: wstr::upper(&key),
-                    key,
-                    branch: 0,
-                    real,
-                    file: Some(f),
-                    writable: true,
-                    deleted: false,
-                }),
+                st: parking_lot::RwLock::new(union::NodeState::new(key, 0, real, Some(f), true)),
             });
         } else {
             let g = u.lock_meta();
@@ -257,48 +264,14 @@ impl FileSystemContext for MountFs {
             if !parent_ok {
                 return Err(nt(st::OBJECT_PATH_NOT_FOUND));
             }
-            u.ensure_upper_dir(&g, &parent)?;
+            let file = u.create_entry(&g, &main, is_dir, file_attributes, security_descriptor)?;
             let real = u.real_of(0, &main);
-            u.invalidate_cache();
-            let mut file = None;
-            if is_dir {
-                win::create_directory(&real, security_descriptor).map_err(io)?;
-                let a = file_attributes & !(win::FILE_ATTRIBUTE_DIRECTORY | win::FILE_ATTRIBUTE_NORMAL);
-                if a != 0 {
-                    let _ = win::set_file_attributes(&real, a);
-                }
-            } else {
-                let mut a = file_attributes & !win::FILE_ATTRIBUTE_DIRECTORY;
-                if a == 0 {
-                    a = win::FILE_ATTRIBUTE_NORMAL;
-                }
-                file = Some(
-                    win::create_file(
-                        &real,
-                        win::GENERIC_READ | win::GENERIC_WRITE,
-                        win::SHARE_ALL,
-                        security_descriptor,
-                        win::CREATE_NEW,
-                        a | win::FILE_FLAG_BACKUP_SEMANTICS,
-                    )
-                    .map_err(io)?,
-                );
-            }
-            u.clear_whiteout_for_new_entry(&g, &main);
             let writable = file.is_some();
             node = Arc::new(Node {
                 is_dir,
                 stream: W::new(),
                 index: wstr::fnv(&main),
-                st: parking_lot::RwLock::new(union::NodeState {
-                    ukey: wstr::upper(&main),
-                    key: main.clone(),
-                    branch: 0,
-                    real,
-                    file,
-                    writable,
-                    deleted: false,
-                }),
+                st: parking_lot::RwLock::new(union::NodeState::new(main.clone(), 0, real, file, writable)),
             });
             crate::vlog!("create {}{}", wstr::s(&main), if is_dir { " (dir)" } else { "" });
         }
@@ -306,7 +279,7 @@ impl FileSystemContext for MountFs {
         match u.node_info(&node) {
             Ok(fi) => {
                 *file_info.as_mut() = fi;
-                Ok(Self::new_desc(node))
+                Ok(self.new_desc(node, create_options))
             }
             Err(e) => {
                 u.release_node(&node);
@@ -316,11 +289,14 @@ impl FileSystemContext for MountFs {
     }
 
     /// A delete (also FILE_FLAG_DELETE_ON_CLOSE) happens here, when WinFsp sets the delete flag.
-    /// @relation(REQ-DEL-01, REQ-DEL-06)
+    /// The delete intent was recorded earlier (SetDelete or the open), so a kill before or
+    /// during this callback is finished at the next mount.
+    /// @relation(REQ-DEL-01, REQ-DEL-06, REQ-CRASH-04)
     fn cleanup(&self, context: &Desc, _file_name: Option<&U16CStr>, flags: u32) {
         if flags & FSP_CLEANUP_DELETE == 0 {
             return;
         }
+        crate::crash::point("cleanup.before-delete");
         if let Err(e) = self.u.delete_node(&context.node) {
             log!("delete failed for {}: 0x{:08x}", wstr::s(&context.node.key()), e.to_ntstatus());
         }
@@ -555,14 +531,16 @@ impl FileSystemContext for MountFs {
     }
 
     /// A folder can be deleted only when its merged listing is empty (a recursive delete removes
-    /// the children first).
-    /// @relation(REQ-DEL-02)
+    /// the children first). When the checks pass, the delete intent is recorded before this
+    /// returns; SetDelete(false) takes it back.
+    /// @relation(REQ-DEL-02, REQ-CRASH-04)
     fn set_delete(&self, context: &Desc, _file_name: &U16CStr, delete_file: bool) -> R<()> {
         // the crate has no CanDelete; SetDelete(true) does the CanDelete checks
+        let u = &*self.u;
         if !delete_file {
+            u.request_delete(&context.node, false);
             return Ok(());
         }
-        let u = &*self.u;
         if !u.has_rw {
             return Err(nt(st::MEDIA_WRITE_PROTECTED));
         }
@@ -581,6 +559,8 @@ impl FileSystemContext for MountFs {
                 return Err(nt(st::CANNOT_DELETE));
             }
         }
+        u.request_delete(n, true);
+        crate::crash::point("setdelete.after-intent");
         Ok(())
     }
 

@@ -22,7 +22,7 @@ TITLE: M1 Crash consistency
 
 [REQUIREMENT]
 UID: OPEN-01
-STATUS: Backlog
+STATUS: Verified
 MILESTONE: M1
 TITLE: No crash window when a deleted folder is created again
 STATEMENT: >>>
@@ -30,18 +30,25 @@ When a deleted folder is created again, a kill of the process at any point
 shall not make old lower content visible below that folder.
 <<<
 VERIFICATION: >>>
-Test: a crash test that stops the process between the marker steps (test
-option like ``--test-crash-in-delete``), then a remount and a listing.
+Test: CW1 (mkdir over a deleted lower folder, kills at
+``create.after-entry``, ``newentry.after-opaque`` and
+``newentry.after-unhide``), CW2 (a folder renamed onto the deleted name, kills
+at ``rename.after-move`` and the two ``newentry`` points), RK1 (random
+kills); the unit tests ``union::crash_tests::kill_while_a_deleted_folder_is_created_again``,
+``kill_while_a_file_takes_the_name_of_a_deleted_folder`` and
+``kill_while_a_folder_is_renamed_onto_a_deleted_name``.
 <<<
 COMMENT: >>>
-Gap: ``Union::clear_whiteout_for_new_entry`` in union.rs removes the
-``_HIDDEN~`` marker (``delete_marker``) before it writes the ``_OPAQUE~``
-marker (``add_opaque``). A kill between the two steps leaves neither marker,
-so the old lower content shows again below the new folder. The same function
-runs for the target of a rename (``Union::rename``), so a folder renamed onto
-a deleted name has the same window. Found by code reading and confirmed by a
-second reading on 2026-12-03, not reproduced. Possible fix: write the opaque
-marker first.
+Done in M1 (2026-12-03). ``Union::clear_whiteout_for_new_entry`` now writes
+the opaque marker first, then removes the whiteout, then the markers below
+(REQ-CRASH-02); if the opaque marker cannot be written, the whiteout stays.
+The create code moved from ``fs.rs`` to ``Union::create_entry`` so that the
+unit tests run it. Evidence: CW1, CW2 and RK1 passed in this repository on
+2026-12-03, and so did the unit tests. With the old order put back, the
+three unit tests fail at ``newentry.after-unhide`` (tried on 2026-12-03, then
+reverted). A file created on the name of a deleted lower folder had the same
+window: the old children were reachable by their full path through the new
+file's name; the same fix closes it.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -49,7 +56,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: OPEN-02
-STATUS: Backlog
+STATUS: Verified
 MILESTONE: M1
 TITLE: No crash window when a lower-only file is renamed
 STATEMENT: >>>
@@ -58,14 +65,25 @@ process at any point shall leave the file visible under exactly one of the two
 names.
 <<<
 VERIFICATION: >>>
-Test: a crash test with a stop between copy-up and whiteout, then a remount.
+Test: CW3 (kills at ``copyup.after-temp``, ``rename.after-copyup``,
+``rename.after-whiteout``, ``rename.after-move``), CW4 (a file in upper and
+lower), RK1; the unit tests ``union::crash_tests::kill_while_a_lower_file_is_renamed``,
+``kill_while_a_lower_file_replaces_another``,
+``kill_while_a_lower_file_is_renamed_onto_a_deleted_name`` and
+``kill_while_a_file_in_both_branches_is_renamed``.
 <<<
 COMMENT: >>>
-Gap: ``Union::rename`` in union.rs copies the file up under the new name
-(``copy_file_to_upper``) before it writes the whiteout for the old name
-(``add_whiteout``, the last step). A kill in between leaves the file visible
-under both names. Found by code reading and confirmed by a second reading on
-2026-12-03, not reproduced.
+Done in M1 (2026-12-03). ``Union::rename`` now copies the lower file up under
+its OLD name, writes the whiteout of the old name, and then moves the upper
+copy to the new name in one step (REQ-CRASH-01, REQ-CRASH-03). Every state
+on disk shows the file under exactly one name. A file that is in upper and
+lower had a window of its own (the old lower text showed under the old name
+after a kill between the move and the whiteout); it is closed the same way
+and tested by CW4. Evidence: CW3, CW4 and RK1 passed in this repository on
+2026-12-03, and so did the unit tests; with the whiteout moved back behind the
+move, five unit tests fail (tried on 2026-12-03, then reverted). Cost: a
+rename of a lower-only file does one more rename in the upper branch; see the
+change log for the numbers.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -73,7 +91,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: OPEN-03
-STATUS: Backlog
+STATUS: Verified
 MILESTONE: M1
 TITLE: No crash window when a folder is renamed
 STATEMENT: >>>
@@ -81,11 +99,30 @@ When a folder is renamed, a kill of the process at any point shall not bring
 back deleted children and shall not show the folder under both names.
 <<<
 VERIFICATION: >>>
-Test: a crash test with a stop after the child markers are dropped, then a
-remount.
+Test: CW5 (a merged folder with a deleted child, kills at
+``rename.after-whiteout``, ``rename.after-move`` and
+``rename.after-old-markers``), CW6 (a case-only rename of a merged folder),
+RK1; the unit tests ``union::crash_tests::kill_while_a_merged_folder_is_renamed``,
+``kill_while_a_merged_folder_changes_case`` and
+``kill_while_an_upper_folder_is_renamed``.
 <<<
 COMMENT: >>>
-Gap: for a folder that also exists in a lower branch, ``Union::rename`` in
+Done in M1 (2026-12-03). The whiteout of the old name is now written before
+the move (REQ-CRASH-01); at that time the upper copy of the folder is complete
+(``copy_up_tree``), so the whiteout changes nothing in the view. The markers
+below the old name are dropped only after the move. A case-only rename of a
+merged folder had a window that this item did not name: the markers below the
+folder were dropped before the opaque marker was written, so deleted children
+came back after a kill. Now the opaque marker comes first (REQ-CRASH-02).
+Evidence: CW5, CW6 and RK1 passed in this repository on 2026-12-03, and so did
+the unit tests.
+
+While testing CW6, another fault showed (not a crash window): a case-only
+rename to the all-upper-case name (``md`` to ``MD``) does nothing and reports
+success, because WinFsp keeps the open name in upper case and skips the
+rename. See OPEN-22.
+
+The gap before M1, for the record: for a folder that also exists in a lower branch, ``Union::rename`` in
 union.rs copies the folder tree up (``copy_up_tree``), moves the upper folder
 to the new name (``move_replace``), drops the markers of its children
 (``delete_meta_subtree``) and only then writes the whiteout for the old name
@@ -101,25 +138,53 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: OPEN-04
-STATUS: Backlog
+STATUS: Verified
 MILESTONE: M1
 TITLE: A delete that was reported as done is never lost
 STATEMENT: >>>
-After a delete call has returned success to the program, a kill of the
-WinUnionFs process shall not bring the deleted name back.
+After DeleteFile, RemoveDirectory, a delete disposition set with
+SetFileInformationByHandle, or the close of the last handle of a file opened
+with FILE_DELETE_ON_CLOSE has returned success to the program, a kill of the
+WinUnionFs process shall not bring the deleted file or folder back at the
+next mount by WinUnionFs. (Split on 2026-12-03: the cases that the delete
+intents do not cover are OPEN-21.)
 <<<
 VERIFICATION: >>>
-Test: the kill-during-delete probe of the lab (40 kills) with 0 lost deletes.
+Test: CW7 (the process dies in Cleanup before it deleted anything; DeleteFile
+and RemoveDirectory return success; an upper-only, a lower-only and a
+both-sides file and a lower folder), CW8 (FILE_DELETE_ON_CLOSE), CW10 (a hard
+kill by PID with a delete disposition pending), CD1, RK1 (random kills: no
+delete that returned success may come back); the unit tests
+``union::crash_tests::requested_delete_is_finished_at_the_next_mount`` and
+``delete_on_close_is_finished_at_the_next_mount``.
 <<<
 COMMENT: >>>
-Gap: in 6 of 40 kills a delete was lost although DeleteFile had already
-returned success (lab file ``verify\results\killdel2-kd3.json``). Cause:
-WinFsp finishes a delete only when the file is closed (Cleanup). WinUnionFs
-writes the whiteout only there (``cleanup`` in fs.rs calls
-``Union::delete_node`` in union.rs). When the process dies, WinFsp completes
-the pending Cleanup without the file system. Found by the second engineer. Completed deletes never came
-back, and no old lower text came back. To investigate: record the whiteout
-earlier, for example when the delete flag is set.
+Done in M1 (2026-12-03) with a delete-intent journal (REQ-CRASH-04,
+REQ-CRASH-06, REQ-FMT-05). WinFsp runs a delete only in Cleanup, and when the
+process dies it completes the pending Cleanup without the file system, so the
+program is told the delete worked although nothing was done. This cannot be
+changed in the file system; so the delete is now recorded earlier: SetDelete
+(and an open with FILE_DELETE_ON_CLOSE) writes an intent before it returns,
+and the next mount finishes every intent that is still open, when the entry
+is unchanged. SetDelete without the delete flag, and the last close without a
+delete, close the intent again, so a file that stays open after a request that
+was taken back is kept (CW10). The name still disappears only in Cleanup, as
+before, so R1 and R2 (POSIX delete) still pass.
+
+Evidence on 2026-12-03 in this repository: CW7, CW8, CW10 and CD1 passed; RK1
+passed with 250 kills (seed and counts in the change log) and lost no delete
+that had returned success. The same random-kill test against the exe built
+from main lost 2 such deletes in 60 kills. Before M1, CD1 accepted the deleted
+file coming back; its phase 1 shows that DeleteFile returns success in this
+case.
+
+Not covered (OPEN-21): a FILE_DELETE_ON_CLOSE handle that is closed while
+other handles of the file stay open, the delete of a named stream, and the
+next mount made by the C++ program.
+
+The gap before M1, for the record: in 6 of 40 kills of the lab's
+kill-during-delete probe a delete was lost although DeleteFile had already
+returned success (lab file ``verify\results\killdel2-kd3.json``).
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -127,25 +192,58 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: OPEN-05
-STATUS: Backlog
+STATUS: Verified
 MILESTONE: M1
 TITLE: The branch watcher restarts after an error
 STATEMENT: >>>
-When ReadDirectoryChangesW fails with an error other than a buffer overflow,
-the watcher thread shall start watching again and drop all cached data of that
-branch.
+When the watch of a branch ends with an error, the watcher thread of that
+branch shall write a log line, drop all cached data, and start the watch again
+after a short wait that grows with each failure in a row. This holds when
+ReadDirectoryChangesW fails with an error other than a buffer overflow, and
+when the branch folder cannot be opened for the watch. When the watch runs
+again, the watcher shall write a log line and drop all cached data again. The
+stop of the program shall not wait for the end of such a wait.
 <<<
 VERIFICATION: >>>
-Test: a fault injection that makes the watcher call fail once, then L1 to L5.
+Test: unit tests watch_restarts_after_a_read_error,
+watch_retries_when_it_cannot_start,
+watch_follows_a_branch_folder_that_is_deleted_and_created_again,
+stop_is_quick_while_the_watch_waits_to_retry, retry_wait_grows_and_has_a_limit,
+a_healthy_run_resets_the_wait, fault_specs, faults_count_each_branch_on_its_own,
+watcher_faults. System checks WF1 (fault ``watch.read``: a failed request, the
+changes it returned are lost, a 30 s lookup cache; the lost changes must show
+at once, then L1 to L5), WF2 (fault ``watch.start``, then L1 to L5), WF4 (the
+lowerB folder deleted and created again from outside, then L1 to L5), WF5 (the
+watch never starts: the waits grow 100, 200, 400, 800, 1600, 3200 ms, and a
+stop during a wait ends the process in well under 5 s), WF6 (``--no-watch``:
+no watcher, the fault option does nothing).
 <<<
 COMMENT: >>>
-Gap: in ``watch_thread`` (watch.rs), the case ``WatchResult::Error`` writes
-one log line and ends the loop, so the watcher thread of that branch ends for
-good. It does not make the caches stale first. When ``DirWatch::new`` fails
-at start (``spawn`` in watch.rs), that branch gets no watcher at all, also
-with only a log line. Live changes then show only after the cache timeouts,
-and only the log file (``--log``) tells about it. Found by code reading and
-confirmed by a second reading on 2026-12-03.
+Done in M1 (watch.rs, ``supervise``). The waits are 100 ms, then twice as long
+each time, at most 5 s; after a watch ran for 10 s or more, the count starts
+again. The log lines start with ``watch: branch N (path):``. A failure line
+ends with ``cached data dropped; next try in N ms``, a new start says ``the
+watch runs again after N failure(s) in a row``. The faults come from the test
+option ``--test-fault NAME[#N[+]]`` (fault.rs). WF1 fails when the two cache
+drops are taken out (checked on 2026-12-03: the change made in upper while the
+watch failed was still not visible after 5 s).
+
+Limits:
+
+- The caches are shared by all branches, so the whole cache is dropped, not
+  only the part of that branch.
+- Changes made while no watch runs are not sent to WinFsp as notifications.
+  WinFsp's own caches in the kernel keep them hidden until their timeouts pass
+  (``--file-info-timeout``, ``--dir-info-timeout``, 1 s by default).
+- A change made in the short time between the opening of the branch folder and
+  the first ReadDirectoryChangesW request of a new watch can be missed. The
+  lookup cache then lives at most ``--dir-info-timeout`` ms.
+- A drive that goes away takes the same path as a folder that cannot be
+  opened, but it was not tested with a real drive. While a branch is gone, its
+  watcher writes one log line every 5 s.
+- The real errors seen in the tests: error 5 (ERROR_ACCESS_DENIED) when the
+  watched branch folder is deleted. The other errors come from the fault
+  option (error 64 for a failed request, error 21 for a failed start).
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -153,24 +251,34 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: OPEN-10
-STATUS: Backlog
+STATUS: Verified
 MILESTONE: M1
 TITLE: Panic guard for the watcher threads
 STATEMENT: >>>
 A panic in a watcher thread shall be caught, logged, and followed by a restart
-of the watcher.
+of the watcher, in the same way as after a watch error (OPEN-05).
 <<<
 VERIFICATION: >>>
-Test: a fault injection that panics in a watcher thread; L1 must pass
-afterwards.
+Test: unit test watch_restarts_after_a_panic. System check WF3 (fault
+``watch.panic``: the watcher thread of each branch panics once; the log must
+show the panic with the thread, the place and the message, and the new start;
+the changes lost with the panic must show at once; then L1 to L5; the process
+must still run).
 <<<
 COMMENT: >>>
-Gap: catch_unwind covers only the file system callbacks (inside the winfsp
-crate, ``interface.rs``). ``spawn`` in watch.rs starts the watcher threads
-with ``std::thread::spawn`` and no ``catch_unwind``, so a panic in
-``watch_thread`` ends that thread. Rust then prints the panic message to the
-console, if there is one; the log file gets nothing, and the watcher is not
-started again. Confirmed by code reading on 2026-12-03.
+Done in M1. ``supervise`` in watch.rs runs each watch inside
+``catch_unwind``; a caught panic is handled like a watch error: a log line
+(``the watcher thread panicked: <message>``), the cache is dropped, the wait,
+the new start. The watcher threads now have names (``watch-0``, ``watch-1``,
+...). A panic hook (``log::install_panic_hook``, set in ``app::run``) writes
+every panic of the process to the log file with the thread name and the place
+in the source before the default hook prints it to stderr. So a panic in any
+thread now leaves a log line, also one that the winfsp crate catches in a file
+system callback.
+
+Not covered: a panic while a panic unwinds, and any other cause of an abort.
+Rust then ends the process; the panic hook still writes the first panic. The
+notification timer inside the winfsp crate is OPEN-08.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -178,7 +286,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: OPEN-17
-STATUS: Backlog
+STATUS: In progress
 MILESTONE: M1
 TITLE: Unit tests for the union logic
 STATEMENT: >>>
@@ -195,20 +303,64 @@ change the crash order of OPEN-01 to OPEN-04 safely. This item runs alongside
 the other milestones; it is placed in M1 because the crash fixes need it first.
 <<<
 COMMENT: >>>
-Gap: unit tests cover little of the logic. State on 2026-12-03: 25 unit tests
-(``cargo test``), all passing. They are in ``src\union\tests.rs`` (9: marker
-names, whiteout and opaque logic, loading markers from disk, paths),
-``src\wstr\tests.rs`` (7: path and case helpers), ``src\cli.rs`` (8: the option
-parser) and ``src\app.rs`` (1: the stop event name). Their coverage is not
-measured.
+State on 2026-12-03 after the first part of M1: 47 unit tests (``cargo
+test``), all passing. New: ``src\union\crash_tests.rs`` (14: create, rename,
+copy-up and delete run on real branches in a temporary folder and are stopped
+at each crash point, then a new ``Union`` loads the branches and the view is
+compared; the delete intents and the mount-time repair, including states
+built by hand on disk), ``src\journal.rs`` (3: the journal format),
+``src\cli.rs`` (1 more: the crash-point option). The older ones: 9 in
+``src\union\tests.rs``, 7 in ``src\wstr\tests.rs``, 8 in ``src\cli.rs``, 1 in
+``src\app.rs``.
 
-The results of the Rust unit tests are not linked to the requirements yet.
-StrictDoc can read them only as a cargo-nextest JUnit report, and cargo-nextest
-is not installed. So no requirement relies on a unit test for its status.
+The results are now linked to the requirements: ``tools\test.ps1`` writes
+``docs\test-reports\unit.nextest.junit.xml`` from the output of ``cargo
+test``, in the layout of cargo-nextest that StrictDoc reads (cargo-nextest
+itself is not installed). StrictDoc finds each test function by its Rust path
+and follows its ``@relation`` marker.
+
+Still open: lookup and branch priority have few unit tests, and the coverage
+is not measured.
 <<<
 RELATIONS:
 - TYPE: Parent
   VALUE: PG2
+
+[REQUIREMENT]
+UID: OPEN-21
+STATUS: Backlog
+MILESTONE: M1
+TITLE: Deletes that the delete intents do not cover
+STATEMENT: >>>
+A delete that has returned success shall also survive a kill in these cases:
+(1) a handle opened with FILE_DELETE_ON_CLOSE is closed while other handles
+of the file stay open, so WinFsp deletes the file only at the last close;
+(2) the delete of a named stream (``file.txt:name``). And a kill between the
+open of a FILE_DELETE_ON_CLOSE handle and WinFsp's refusal of that open (for
+example a sharing violation) shall not delete the file at the next mount.
+<<<
+VERIFICATION: >>>
+Test: crash tests for the three cases (crash points in the close path and in
+the stream delete, and an open that WinFsp refuses after the Open callback).
+<<<
+COMMENT: >>>
+Split from OPEN-04 on 2026-12-03. (1): WinFsp sets the delete flag of its file
+node in the Cleanup of the FILE_DELETE_ON_CLOSE handle, but with
+PostCleanupWhenModifiedOnly (set in app.rs for speed) that Cleanup is not
+sent to the file system when it deletes nothing, so WinUnionFs does not learn
+that the delete is now pending. The intent is closed with that handle. A fix
+could keep the intent until the last close, but then case (3) would get
+worse. (2): stream deletes get no intent (``sync_intent`` skips stream
+nodes); the repair would need to copy the main file up. (3): the intent of a
+FILE_DELETE_ON_CLOSE open is written in the Open callback; WinFsp checks the
+share access only after that callback and then sends a Close. If the process
+dies in between, the next mount deletes a file whose delete failed. The window
+is a few microseconds. None of the three has been reproduced; found by
+reading WinFsp's driver code (``FspFileNodeCleanup``, ``FspFsvolCreate``).
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-CRASH-04
 
 [[/SECTION]]
 
@@ -448,6 +600,60 @@ Gap: the comparison has not been made.
 RELATIONS:
 - TYPE: Parent
   VALUE: REQ-CLI-04
+
+[REQUIREMENT]
+UID: OPEN-20
+STATUS: Backlog
+MILESTONE: M4
+TITLE: Consistency after a power loss
+STATEMENT: >>>
+After a power loss or an operating system crash at any moment, the next
+mount shall show the same as after a kill at some moment (see the section
+"Crash consistency" in the requirements).
+<<<
+VERIFICATION: >>>
+Test: a power-cut test in a virtual machine or on test hardware, many runs.
+<<<
+RATIONALE: >>>
+M1 covers a kill of the process only. A write that returned is then safe in
+the cache of the operating system. After a power loss, the disk may hold
+some of these writes and not others, in any order, so the step order of M1
+does not hold on the disk.
+<<<
+COMMENT: >>>
+Added on 2026-12-03 with M1. Not started. It would need flushes of the
+markers, the journal and the folders at the right steps (FlushFileBuffers),
+which costs speed; this needs a decision of the project owner. Filed in M4
+because M1 is about kills; move it when the owner decides.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG1
+
+[REQUIREMENT]
+UID: OPEN-22
+STATUS: Backlog
+MILESTONE: M4
+TITLE: Case-only rename to the upper-case name
+STATEMENT: >>>
+A rename that changes only the case of a name shall change the name in the
+merged view for every new case, also when the new name is all upper case.
+<<<
+VERIFICATION: >>>
+Test: rename ``md`` to ``MD`` and ``m.txt`` to ``M.TXT`` through the union and
+check the listing.
+<<<
+COMMENT: >>>
+Found on 2026-12-03 while writing CW6: ``os.rename("md", "MD")`` returns
+success and nothing changes. Cause: the Open callback returns no normalized
+name, so WinFsp keeps the open name in upper case, and its rename code skips
+a rename whose new name is exactly equal to that name (``fileinfo.c``,
+``FspFsvolSetRenameInformation``). Not a crash window. A fix is to return the
+name in its case on disk from Open and Create.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-MRG-04
 
 [[/SECTION]]
 

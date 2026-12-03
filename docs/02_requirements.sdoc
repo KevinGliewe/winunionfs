@@ -39,8 +39,19 @@ Test IDs:
 - X1 to X9 are the extra checks taken over from the C++ lab.
 - R1 to R6 are the checks written for the Rust version.
 - CD1 is the crash test for an interrupted delete (``crash_delete.py``).
+- CW1 to CW11 are the crash-window tests (``crash_windows.py``): the process
+  ends itself at a named crash point, then a new mount must show the view from
+  before or after the operation.
+- RK1 is the random-kill test (``random_kill.py``): random changes, the
+  process is killed at random moments, each new mount is compared with a model.
+- FX1 to FX3 are the format cross-checks with the earlier C++ program
+  (``format_crosscheck.py``). They need that program, which is not in this
+  repository, so they are not part of ``tools\test.ps1 -Suite all``.
 
-All these tests are in ``tests\system``. Each test function that proves a
+All these tests are in ``tests\system``. The Rust unit tests (``cargo test``)
+are in ``crates\winunionfs\src``; ``tools\test.ps1`` writes their results to
+``docs\test-reports\unit.nextest.junit.xml``, so they can prove requirements
+too. Each test function that proves a
 requirement carries an ``@relation`` marker with the requirements it proves
 (I0, C8 and P1 to P4 prove none and have no marker), and the code carries
 markers at the functions that implement them.
@@ -302,7 +313,7 @@ Test: W7 (file), W8 (folder with a sub-folder), X7 (folder with a nested
 tree).
 <<<
 COMMENT: >>>
-Passed in the system test run in this repository on 2026-12-03: W7, W8 (both mounts) and X7. Known crash windows of rename: see OPEN-02 and OPEN-03.
+Passed in the system test run in this repository on 2026-12-03: W7, W8 (both mounts) and X7. The crash windows of rename (OPEN-02, OPEN-03) are closed by the step order of REQ-CRASH-01 to REQ-CRASH-03.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -454,7 +465,7 @@ VERIFICATION: >>>
 Test: D3 (file), D4 (folder), X6 (created again in another case).
 <<<
 COMMENT: >>>
-Passed in the system test run in this repository on 2026-12-03: D3, D4 (both mounts) and X6. Crash window: see OPEN-01.
+Passed in the system test run in this repository on 2026-12-03: D3, D4 (both mounts) and X6. The crash window of OPEN-01 is closed by REQ-CRASH-02.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -498,9 +509,13 @@ With this order a crash can at worst leave the upper version visible. The old
 lower version can never come back.
 <<<
 COMMENT: >>>
-Passed in the system test run in this repository on 2026-12-03: R4 and CD1. CD1 uses the test option ``--test-crash-in-delete``, which ends the process right
-after the whiteout is written. A delete that is under way when the process is
-killed can still be lost: see OPEN-04.
+Passed in the system test run in this repository on 2026-12-03: R4 and CD1. CD1 uses the crash point ``delete.after-whiteout`` (test option
+``--test-crash-at``; the older ``--test-crash-in-delete`` still works), which
+ends the process right after the whiteout is written. Since M1 the delete that
+was under way is finished at the next mount (REQ-CRASH-04, REQ-CRASH-06), so
+CD1 now also checks that a delete which returned success stays done; before
+M1 it accepted the upper version coming back, which was the lost delete of
+OPEN-04.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -533,6 +548,351 @@ RELATIONS:
 [[/SECTION]]
 
 [[SECTION]]
+TITLE: Crash consistency
+
+[TEXT]
+STATEMENT: >>>
+This section says what stays true when the WinUnionFs process is killed at
+any moment (TerminateProcess, a crash), and how.
+
+Terms:
+
+- *Kill*: the process ends at once, between two machine instructions. Writes
+  that returned before the kill are safe: they are in the cache of the
+  operating system, which writes them to the disk later.
+- *Power loss* is not covered. Nothing here flushes data to the disk, so after
+  a power loss or an operating system crash the upper branch can be in a
+  state that no kill leaves. See OPEN-20.
+- *View*: the names that the merged view shows, the type of each (file or
+  folder) and the bytes of each file. Attributes, times and security
+  descriptors are not part of the view in this section.
+- *Crash point*: a named place between two steps of a change to the upper
+  branch. The test option ``--test-crash-at NAME`` ends the process there
+  (REQ-CRASH-05).
+- *Delete intent*: a record in the journal file (REQ-FMT-05) that says "this
+  entry shall be deleted". It is written when a program asks for a delete and
+  closed when the delete is done or taken back.
+
+The rule for every change: after a kill at any point, the next mount shows
+(a) the view before the change, or (b) the view after it, or (c) a state that
+the next mount recognises for sure and repairs to (a) or (b). The step order
+(REQ-CRASH-01 to REQ-CRASH-03) gives (a) or (b) for all changes; only the
+delete needs a repair at mount time (REQ-CRASH-04, REQ-CRASH-06), because
+WinFsp reports a delete as done before the file system did it (OPEN-04).
+
+What is guaranteed after a kill, when the next mount is made by WinUnionFs
+of this version or later:
+
+- Lower content that was hidden (deleted, or below a folder that was deleted
+  and created again) does not become visible.
+- No entry is visible under two names after a rename.
+- A delete of a file or folder that returned success (DeleteFile,
+  RemoveDirectory, a delete disposition set with SetFileInformationByHandle,
+  the close of the last handle of a file opened with FILE_DELETE_ON_CLOSE)
+  stays done.
+- A delete that was asked for but not finished (the handle was still open)
+  is finished at the next mount, unless the program had taken it back.
+
+What is not guaranteed:
+
+- Power loss and operating system crashes (OPEN-20).
+- The gaps of the delete-intent journal (OPEN-21): a FILE_DELETE_ON_CLOSE
+  handle that is closed while other handles of the file stay open, the delete
+  of a named stream, and a kill between the open of a FILE_DELETE_ON_CLOSE
+  handle and WinFsp's refusal of that open.
+- Attributes and times of a folder that a copy-up created in the upper
+  branch, if the kill comes between the creation and the copy of the
+  attributes.
+- When the earlier C++ program mounts the branches after a kill, open delete
+  intents are lost (it does not know the journal and removes it), so such a
+  delete can come back, as before M1. It never deletes anything wrong.
+- Several changes at the same time on the same names (OPEN-11).
+<<<
+
+[TEXT]
+STATEMENT: >>>
+Crash-state table (short form). Each row is one change. The steps are in
+their order; ``[name]`` is the crash point right after a step. The last
+column says what the next mount shows after a kill at that point: "old" = the
+view before the change, "new" = the view after it. A kill before the first
+step always shows "old", a kill after the last step "new".
+
+.. list-table::
+    :header-rows: 1
+    :widths: 20 50 30
+
+    * - Change
+      - Steps
+      - After a kill
+    * - Delete, entry only in upper
+      - 1 remove the upper entry
+      - 1: new
+    * - Delete, entry only in lower
+      - 1 write the whiteout; 2 drop the markers below it
+      - 1, 2: new
+    * - Delete, entry in upper and lower
+      - 1 write the whiteout ``[delete.after-whiteout]``; 2 remove the upper
+        entry; 3 drop the markers below
+      - 1: old (the upper entry wins), and the open intent makes the next
+        mount finish the delete: new; 2, 3: new
+    * - Delete through WinFsp (any of the three rows above)
+      - 0 SetDelete or the open with FILE_DELETE_ON_CLOSE writes the intent
+        ``[setdelete.after-intent]``; Cleanup ``[cleanup.before-delete]``
+        runs the delete; 4 close the intent
+      - 0: the next mount finishes the delete: new (the delete was asked
+        for); 4: new. A kill before Cleanup ran: WinFsp reports the delete as
+        done, and the next mount finishes it: new
+    * - Delete of a folder with content
+      - one delete per entry, from the bottom up; each is one change
+      - per entry as above
+    * - Create a file or folder on a free name
+      - 1 create the upper entry
+      - 1: new
+    * - Create on a deleted name (lower has a folder of that name)
+      - 1 create the upper entry ``[create.after-entry]``; 2 write the opaque
+        marker ``[newentry.after-opaque]``; 3 remove the whiteout
+        ``[newentry.after-unhide]``; 4 drop the markers below
+      - 1: new (the whiteout still hides the old lower content); 2, 3, 4:
+        new (the opaque marker hides it)
+    * - Rename of an entry only in upper (file or folder)
+      - 1 move ``[rename.after-move]``; 2 drop the markers below the old
+        name ``[rename.after-old-markers]``; then steps 2 to 4 of "create on
+        a deleted name" for the new name
+      - 1 and later: new
+    * - Rename of a file only in lower
+      - 1 copy to a temp file ``[copyup.after-temp]``; 2 move it to the old
+        name in upper (a copy-up) ``[rename.after-copyup]``; 3 write the
+        whiteout of the old name ``[rename.after-whiteout]``; 4 move to the
+        new name ``[rename.after-move]``; 5 markers as above
+      - 1: old (the next mount removes the temp folder); 2, 3: old (the
+        upper copy has the same content and wins); 4, 5: new
+    * - Rename of a file in upper and lower
+      - steps 3 to 5 of the row above
+      - 3: old; 4, 5: new
+    * - Rename of a merged folder
+      - 1 copy the visible tree up under the old name (one copy-up per file);
+        2 write the whiteout of the old name; 3 move; 4 drop the markers below
+        the old name; 5 markers of the new name
+      - 1, 2: old (the upper copy is complete and wins); 3 to 5: new
+    * - Case-only rename of a merged folder
+      - 1 copy the visible tree up; 2 write the opaque marker
+        ``[rename.case.after-opaque]``; 3 move; 4 drop the markers below
+      - 1, 2: old; 3, 4: new
+    * - Copy-up of a file (first write, size change, attributes, security,
+        overwrite, stream)
+      - 1 copy to a temp file ``[copyup.after-temp]``; 2 move into place;
+        then the change itself
+      - 1, 2: old (the copy has the same content; for an overwrite the empty
+        copy is already the content after the change)
+    * - Copy-up of a folder (parent of a new or renamed entry)
+      - 1 create the upper folder; 2 copy attributes and times
+      - 1, 2: the view does not change (only the attributes and times of the
+        folder can differ after 1, see "not guaranteed")
+    * - Mount
+      - 1 load the markers; 2 finish each open delete intent whose entry did
+        not change; 3 remove the temp folder (the next delete request starts a
+        new journal)
+      - a kill during 2 leaves the journal; the next mount repeats 2, and a
+        finished delete is skipped (REQ-CRASH-06)
+
+The unit tests in ``crates\winunionfs\src\union\crash_tests.rs`` stop each of
+these changes at each of its crash points and load the result again; the
+crash-window tests CW1 to CW11 do the same with a real mount and a real end
+of the process.
+<<<
+
+[REQUIREMENT]
+UID: REQ-CRASH-01
+STATUS: Verified
+MILESTONE: M1
+TITLE: Hide the old name before the entry moves or goes
+STATEMENT: >>>
+When a lower branch shows a name, WinUnionFs shall write the whiteout of that
+name before it moves the upper entry of that name to another name (rename) or
+removes it (delete). If the move or the removal then fails, it shall remove
+the whiteout again.
+<<<
+VERIFICATION: >>>
+Test: CW3, CW4, CW5 (rename), CD1 (delete); the unit tests
+``union::crash_tests`` (kills at ``rename.after-whiteout``,
+``rename.after-move``, ``delete.after-whiteout``).
+<<<
+RATIONALE: >>>
+While the upper entry is still in place, the whiteout changes nothing in the
+view: the upper entry wins, and for a folder its upper copy is complete. After
+the move or the removal, the whiteout is already there, so the old lower
+version can never show for a moment, and never after a kill.
+<<<
+COMMENT: >>>
+New in M1. Before, a rename wrote the whiteout last (OPEN-02, OPEN-03, and the
+same window for a file that is in upper and lower, which no open item named).
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G4
+
+[REQUIREMENT]
+UID: REQ-CRASH-02
+STATUS: Verified
+MILESTONE: M1
+TITLE: Opaque marker before the whiteout goes
+STATEMENT: >>>
+When a new entry takes a deleted name and a lower branch has a folder of that
+name, WinUnionFs shall write the opaque marker before it removes the
+whiteout, and it shall remove the markers below the name only after that. If
+the opaque marker cannot be written, the whiteout shall stay. When a merged
+folder is renamed to another case only, the opaque marker shall be written
+before the markers below the folder are removed.
+<<<
+VERIFICATION: >>>
+Test: CW1, CW2, CW6; the unit tests ``union::crash_tests`` (kills at
+``create.after-entry``, ``newentry.after-opaque``, ``newentry.after-unhide``,
+``rename.case.after-opaque``).
+<<<
+COMMENT: >>>
+New in M1 (OPEN-01). The case-only rename window was found during M1; no
+open item named it.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G4
+
+[REQUIREMENT]
+UID: REQ-CRASH-03
+STATUS: Verified
+MILESTONE: M1
+TITLE: A lower file is copied up under its old name before a rename
+STATEMENT: >>>
+To rename a file that only a lower branch has, WinUnionFs shall first copy it
+up under its old name, then write the whiteout of the old name, and then move
+the upper copy to the new name in one step.
+<<<
+VERIFICATION: >>>
+Test: CW3; the unit tests ``union::crash_tests`` (renames of a lower file
+onto a free name, onto an existing file and onto a deleted name, with kills at
+every crash point).
+<<<
+RATIONALE: >>>
+The copy-up under the old name does not change the view. So the whole rename
+becomes one move in the upper branch, and no state on disk shows the file
+under both names or under none. The other way, a copy to the new name and a
+whiteout afterwards, shows the file under both names after a kill; a
+whiteout first and the copy afterwards shows it under none. The price is one
+more rename in the upper branch (see REQ-PERF-01 and the M1 entry of the
+change log for the measurement).
+<<<
+COMMENT: >>>
+New in M1 (OPEN-02).
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G3
+
+[REQUIREMENT]
+UID: REQ-CRASH-04
+STATUS: Verified
+MILESTONE: M1
+TITLE: A delete is recorded when it is asked for
+STATEMENT: >>>
+When a program asks to delete a file or folder (SetDelete with the delete
+flag, or an open with FILE_DELETE_ON_CLOSE), WinUnionFs shall write a delete
+intent to the journal before the callback returns. The intent shall name the
+entry: the file ID of the upper entry, or "lower only". It shall be updated
+when the entry is copied up or renamed, and closed when the delete is done,
+when the program takes the request back (SetDelete without the delete flag,
+or the close of the FILE_DELETE_ON_CLOSE handle without a delete), or when
+the last handle of the entry closes without a delete.
+<<<
+VERIFICATION: >>>
+Test: CW7, CW8, CW9, CW10; the unit tests ``union::crash_tests``
+(``requested_delete_is_finished_at_the_next_mount``,
+``withdrawn_delete_requests_are_not_finished``,
+``delete_on_close_is_finished_at_the_next_mount``,
+``intent_follows_copy_up_and_rename``).
+<<<
+RATIONALE: >>>
+WinFsp runs a delete only in Cleanup. When the process dies, the WinFsp
+driver completes a pending Cleanup without the file system, so the program is
+told that the delete worked although nothing was done (OPEN-04). The intent
+is written before that can happen.
+<<<
+COMMENT: >>>
+New in M1. Not covered: see OPEN-21. Like WinFsp's own file node, the delete
+request belongs to the entry, not to one handle: SetDelete without the delete
+flag on any handle takes it back. The intent costs one line written to the
+open journal file, and for an entry without a known file ID one open of that
+entry (measured: 2 to 3 percent on deletes, see the change log).
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G4
+
+[REQUIREMENT]
+UID: REQ-CRASH-05
+STATUS: Verified
+MILESTONE: M1
+TITLE: Named crash points for tests
+STATEMENT: >>>
+The program shall accept the test option ``--test-crash-at NAME`` or
+``--test-crash-at NAME#N`` and end itself with exit code 99 when it reaches
+the crash point NAME for the first (or the N-th) time. It shall refuse a name
+that is not a crash point, with the usage error. The older option
+``--test-crash-in-delete`` shall mean ``--test-crash-at
+delete.after-whiteout``.
+<<<
+VERIFICATION: >>>
+Test: the unit tests ``cli::tests::crash_points`` and ``cli::tests::flags``;
+CW1 to CW9 and CW11 check the exit code 99 at the named point; CD1 uses the
+option.
+<<<
+COMMENT: >>>
+New in M1. The crash points are listed in ``crash.rs`` (``POINTS``). Without
+the option a crash point reads one atomic flag and does nothing else
+(inspection of ``crash::point``; the speed numbers of M1 show no cost). The
+process ends through ``std::process::exit``: all threads end at once, as with
+a kill, and the WinFsp DLL does no volume clean-up at process exit.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG2
+
+[REQUIREMENT]
+UID: REQ-CRASH-06
+STATUS: Verified
+MILESTONE: M1
+TITLE: The mount finishes recorded deletes
+STATEMENT: >>>
+At mount time, after it has loaded the markers, WinUnionFs shall finish each
+delete intent that is still open, but only when the entry still is the one
+that the intent names (the same upper file ID, or still no upper entry for a
+"lower only" intent) and, for a folder, when the folder is empty in the
+merged view. Then it shall remove the copy-up temp folder (half-written
+copies and the old journal); a new journal starts with the first delete
+request. A kill during this repair shall leave a state that the next mount
+repairs in the same way.
+<<<
+VERIFICATION: >>>
+Test: CW7, CW8, CW10, CW11, CD1; the unit tests ``union::crash_tests``
+(``repair_leaves_changed_entries_alone``,
+``half_done_repair_is_finished_by_the_next_mount``) and
+``journal::tests::parse_keeps_only_open_intents``.
+<<<
+RATIONALE: >>>
+The identity check makes the repair safe when the branches were changed by
+hand between the kill and the next mount: a file that was replaced is not
+deleted. It also makes the repair idempotent: a delete that is complete on
+disk is skipped the second time.
+<<<
+COMMENT: >>>
+New in M1.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G4
+
+[[/SECTION]]
+
+[[SECTION]]
 TITLE: Live changes in the branches
 
 [REQUIREMENT]
@@ -550,7 +910,7 @@ Test: L1 (create), L2 (change), L3 (delete), L5 (create in a sub-folder), X2
 (create, grow, delete).
 <<<
 COMMENT: >>>
-Passed in the system test run in this repository on 2026-12-03: L1, L2, L3, L5 (both mounts) and X2. The watcher thread can stop for good after an error: see OPEN-05.
+Passed in the system test run in this repository on 2026-12-03: L1, L2, L3, L5 (both mounts) and X2. Since M1 the watcher starts again after an error, a failed start or a panic (OPEN-05, OPEN-10).
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -609,7 +969,11 @@ Test: none yet. Needed: run L1 to L5 with ``--no-watch`` and a wait of one
 timeout.
 <<<
 COMMENT: >>>
-Code exists. No test has run this mode.
+Code exists. Since M1, the watcher fault check WF6 runs L1 to L5 in short
+with ``--no-watch`` and the default timeouts of 1 s; each change must show
+within 2.5 s. WF6 passed on 2026-12-03 (each change showed within 0.02 s).
+The status stays Implemented: a 2.5 s limit does not prove "at the latest when
+the timeouts have passed".
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1037,8 +1401,10 @@ Needed: a check of the opaque marker file name.
 <<<
 COMMENT: >>>
 D4 passed in the system test run in this repository on 2026-12-03 on both mounts. No test checks the
-name of the opaque marker, so the status is Implemented. Crash window: see
-OPEN-01.
+name of the opaque marker, so the status is Implemented. The crash window of
+OPEN-01 is closed: the opaque marker is now written before the whiteout is
+removed (REQ-CRASH-02). The cross-checks FX1 and FX2 list the markers on disk,
+among them ``redo_OPAQUE~``, but do not check the name.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1054,12 +1420,57 @@ Branches written by the C++ version shall mount correctly with the Rust
 version, and the other way round.
 <<<
 VERIFICATION: >>>
-Test: the format cross-check of the lab (create, delete and re-create with one
-version, check with the other).
+Test: FX1 (this program writes, the C++ program reads and writes, this
+program reads) and FX2 (the other way round), in ``format_crosscheck.py``;
+suite ``crosscheck`` of ``tools\test.ps1`` with ``-CppExe``.
 <<<
 COMMENT: >>>
-Lab: the cross-check passed in both directions. This repository does not
-contain the C++ program, so the check cannot run here yet.
+FX1, FX2 and FX3 passed in this repository on 2026-12-03 with the C++
+program of the lab (deletes, a deleted folder created again, copy-ups,
+renames of a lower file and of a merged folder, in both directions). The
+status stays Implemented: the C++ program is not in this repository, so the
+default check (``tools\check.ps1 -System``) does not run these tests, and
+their result cannot be required there. The step order of M1 did not change
+the marker format.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G4
+
+[REQUIREMENT]
+UID: REQ-FMT-05
+STATUS: Implemented
+MILESTONE: M1
+TITLE: Delete-intent journal
+STATEMENT: >>>
+WinUnionFs shall keep its delete intents (REQ-CRASH-04) in the file
+``.unionfs\.copyup_TMP~\delete-intents.log`` of the upper branch, as UTF-8
+text lines: ``I <seq> U <file-id> <path>`` or ``I <seq> L - <path>`` for an
+open intent and ``D <seq>`` for a closed one. ``<path>`` is the union path,
+written as ``u:`` and the text, or ``x:`` and the UTF-16 code units in hex. A
+later ``I`` line with the same number replaces the earlier one; a last line
+without its newline, and a line that does not parse, shall be ignored. The
+file shall not disturb the earlier C++ program, and an intent shall never be
+applied after the C++ program has mounted the branches.
+<<<
+VERIFICATION: >>>
+Test: the unit tests ``journal::tests`` (format, torn last line, compaction);
+FX3 in ``format_crosscheck.py`` (an open intent in the journal; the C++
+program mounts, works normally and removes the temp folder with the journal;
+then this program mounts and does not apply the old intent).
+<<<
+RATIONALE: >>>
+Both programs remove the copy-up temp folder when they mount. So the journal
+needs no new name in the format, it is invisible to the C++ program, and it
+cannot outlive a mount of that program. The text form is easy to read when
+something goes wrong.
+<<<
+COMMENT: >>>
+New in M1. The unit tests passed and FX3 passed on 2026-12-03 with the C++
+program of the lab. The status is Implemented and not Verified because FX3
+needs the C++ program, which is not in this repository, so the default check
+does not run it. After a C++ mount the open intents are gone: such a delete
+can then be lost again, as before M1, but nothing wrong is deleted.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1190,8 +1601,8 @@ RATIONALE: >>>
 Unwinding a Rust panic through C code is undefined behaviour.
 <<<
 COMMENT: >>>
-Code exists; inspection only. The watcher threads are not covered: see
-OPEN-10. The crate's notification timer has no guard either: see OPEN-08.
+Code exists; inspection only. The watcher threads catch their own panics
+since M1 (OPEN-10). The crate's notification timer has no guard: see OPEN-08.
 <<<
 RELATIONS:
 - TYPE: Parent

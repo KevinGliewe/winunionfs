@@ -206,9 +206,17 @@ def collect(traceability_index) -> Project:  # noqa: ANN001
             ]
             paths = file_index.map_reqs_uids_to_paths.get(uid, [])
             _classify(paths, item)
+            ranges = _marker_ranges(file_index, node)
+            # A Rust unit test lives next to the code in crates/, so its path does not say that
+            # it is a test. A marked function that a JUnit result points to (the unit test report
+            # in the cargo-nextest layout) is a test function, wherever it is.
+            unit_tests = [k for k in ranges if not k[0].startswith(TEST_PREFIXES) and k in results_by_range]
+            for key in unit_tests:
+                item.test_links.append(f"{key[0]}:{key[1]}")
             if item.test_links:
-                for key in _marker_ranges(file_index, node):
-                    if not key[0].startswith(TEST_PREFIXES) or key in item.results_by_test:
+                for key in ranges:
+                    is_test = key[0].startswith(TEST_PREFIXES) or key in unit_tests
+                    if not is_test or key in item.results_by_test:
                         continue
                     results = results_by_range.get(key, [])
                     item.test_functions.append(key)

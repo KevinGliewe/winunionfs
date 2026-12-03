@@ -10,7 +10,12 @@ mounted.
 | `union_battery.py` | The shared battery, 48 checks: I0, M1-M10 (merge), W1-W10 (write), D1-D5 (delete), L1-L6 (live branch changes), C1-C11 (compatibility), P1-P4 (speed against NTFS), I1. Copy from the lab; only docstrings with `@relation` markers were added. |
 | `extra_checks.py` | X1-X9: lookup cache, direct branch edits, mmap during copy-up, running exe, delete-on-close, case, nested rename, two mounts, clean lower branches. |
 | `rust_checks.py` | R1-R6: POSIX delete and rename, and the three findings of the C++ verifier. |
-| `crash_delete.py` | CD1: the process exits in the middle of a delete; after a new mount the lower text must not come back. |
+| `crash_delete.py` | CD1: the process exits in the middle of a delete; after a new mount the lower text must not come back, and a delete that returned success stays done. |
+| `crash_windows.py` | CW1-CW11: the process ends at a named crash point (`--test-crash-at`) inside a create, rename, copy-up or delete; a new mount must show the view from before or after the operation. Makes its own branches and mounts itself. |
+| `random_kill.py` | RK1: random changes while the process is killed at random moments (by the PID the script started); each new mount is compared with a model. `--kills N` (default 20). |
+| `watch_faults.py` | WF1-WF6: the branch watchers survive faults. The test option `--test-fault` makes a watch request fail, a watch fail to start, or a watcher thread panic; WF4 deletes a branch folder and creates it again. The log must show the failure and the new start, and direct branch changes must show in the union (like L1-L5). WF6 checks `--no-watch`. Makes its own branches and mounts itself. |
+| `format_crosscheck.py` | FX1-FX3: the same branches mounted with this program and with the earlier C++ program, one after the other; FX3 checks that the delete-intent journal does not disturb the C++ program. Needs the C++ exe (`--cpp-exe`); not part of `-Suite all`. |
+| `mountctl.py` | Starts, stops and kills `winunionfs.exe` for the scripts above that mount themselves, always by the PID it started. |
 | `remount.ps1` | Unmounts and mounts again with the same parameters. Battery check D5 calls it. |
 | `results.py` | Turns the output of a suite into `<suite>.json` and `<suite>.junit.xml`, and writes the StrictDoc test reports (see below). |
 | `expected-failures.txt` | The list of checks that are known to fail (only C8). |
@@ -57,8 +62,10 @@ names the requirements it proves (in `docs\02_requirements.sdoc`). A check with 
 C8, P1-P4) proves no requirement.
 
 After the mount suites, `tools\test.ps1` calls `results.py pytest`. It writes one JUnit file per
-test module into `docs\test-reports\`: `battery`, `extra`, `rust` and `crash`
-`.pytest.junit.xml`. StrictDoc reads these files in its "pytest" format: `classname` is the module
+test module into `docs\test-reports\`: `battery`, `extra`, `rust`, `crash`, `crashwin`, `kill`,
+`watchfault` and `crosscheck` `.pytest.junit.xml`. The unit suite writes `unit.nextest.junit.xml` (see
+`results.py nextest`): the results of `cargo test` in the layout of cargo-nextest, so that the
+`@relation` markers of the Rust unit tests count too. StrictDoc reads these files in its "pytest" format: `classname` is the module
 path (for example `tests.system.union_battery`) and `name` is the function (for example `t_m1`).
 The battery report joins the drive run and the folder run of the same call; a function fails
 there when it failed on either mount. StrictDoc stops on an `<error>` element, so ERROR and

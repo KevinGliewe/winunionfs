@@ -44,8 +44,18 @@ TITLE: M1 Crash consistency
 
 [TEXT]
 STATEMENT: >>>
-Scope: the crash windows and robustness items OPEN-01 to OPEN-05 and OPEN-10,
-and the unit tests of OPEN-17.
+Scope: the crash windows and robustness items OPEN-01 to OPEN-05, OPEN-10 and
+OPEN-21, the unit tests of OPEN-17, and the rules of the section "Crash
+consistency" of the requirements (REQ-CRASH-01 to REQ-CRASH-06, REQ-FMT-05).
+The threat is a kill of the process; a power loss is OPEN-20 and not part of
+M1.
+
+State on 2026-12-03 (first part of M1): OPEN-01 to OPEN-04 are Verified,
+OPEN-21 was split from OPEN-04 and is in the backlog, OPEN-17 is in progress.
+
+State on 2026-12-03 (second part of M1): OPEN-05 and OPEN-10 are Verified. The
+branch watchers start again after an error, a failed start or a panic, with a
+growing wait, and drop the cached data (watcher fault suite WF1 to WF6).
 
 OPEN-17 (unit tests) runs alongside all milestones. It is placed in M1 because
 the crash fixes change the order of steps in the core logic, and that change

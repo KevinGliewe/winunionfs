@@ -11,6 +11,8 @@ use parking_lot::{Mutex, MutexGuard, RwLock};
 use winfsp::FspError;
 use winfsp::filesystem::FileInfo;
 
+use crate::crash;
+use crate::journal::{self, Ident, Journal};
 use crate::win::{self, AttrData, W};
 use crate::wstr::{self, BS, concat, iequals, rel, upper, w};
 use crate::{log, vlog};
@@ -28,10 +30,6 @@ pub const TMP_DIR: &str = ".copyup_TMP~";
 pub const ALLOCATION_UNIT: u64 = 4096;
 
 pub type R<T> = Result<T, FspError>;
-
-/// Test hook: exit the process in delete_node right after the whiteout marker was written.
-/// @relation(REQ-DEL-05)
-pub static TEST_CRASH_IN_DELETE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// NTSTATUS values used by the union.
 pub mod st {
@@ -127,6 +125,33 @@ pub struct NodeState {
     pub file: Option<File>,
     pub writable: bool,
     pub deleted: bool,
+    /// The file ID of the upper entry when it is known (from the lookup handle); 0 = unknown.
+    pub file_id: u64,
+    /// SetDelete(true) was called and not taken back (the delete disposition of WinFsp's file
+    /// node, which is per file, not per handle).
+    pub del_disp: bool,
+    /// The number of open handles of this node that were opened with FILE_DELETE_ON_CLOSE.
+    pub del_doc: u32,
+    /// The number of the open delete intent in the journal; 0 = none.
+    pub intent: u64,
+}
+impl NodeState {
+    /// A node state with the given identity and no delete request.
+    pub fn new(key: W, branch: usize, real: W, file: Option<File>, writable: bool) -> NodeState {
+        NodeState {
+            ukey: upper(&key),
+            key,
+            branch,
+            real,
+            file,
+            writable,
+            deleted: false,
+            file_id: 0,
+            del_disp: false,
+            del_doc: 0,
+            intent: 0,
+        }
+    }
 }
 
 /// All opens of one union path share one node (and one lazily opened backing handle).
@@ -195,6 +220,26 @@ pub struct Union {
     cache_gen: AtomicU32,
     cache: RwLock<Caches>,
     pub hub: crate::watch::NotifyHub,
+    /// The delete-intent journal; made at the first delete request (see `journal`).
+    journal: Mutex<Option<Journal>>,
+    /// True after the mount-time repair: from then on, delete intents are recorded.
+    journal_allowed: std::sync::atomic::AtomicBool,
+}
+
+/// What the mount-time repair did with one open delete intent.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Repair {
+    /// The entry was unchanged and is deleted now.
+    Finished,
+    /// The name is not visible any more: nothing to do.
+    Gone,
+    /// The entry changed since the intent was recorded (another file ID, or an upper entry
+    /// where there was none): the intent is dropped.
+    Changed,
+    /// A folder that is not empty in the merged view: the intent is dropped.
+    NotEmpty,
+    /// The delete failed (the error is logged).
+    Failed,
 }
 
 impl Union {
@@ -216,6 +261,8 @@ impl Union {
             cache_gen: AtomicU32::new(1),
             cache: RwLock::new(Caches::default()),
             hub: crate::watch::NotifyHub::default(),
+            journal: Mutex::new(None),
+            journal_allowed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -301,17 +348,212 @@ impl Union {
     }
 
     // ---------------------------------------------------------------- whiteouts
-    /// Reads all markers of the upper branch at mount time, so deletes survive a new mount.
-    /// @relation(REQ-DEL-04, REQ-FMT-01, REQ-FMT-04)
+    fn tmp_dir(&self) -> W {
+        concat(&[&self.meta_root, &[BS], &w(TMP_DIR)])
+    }
+    fn journal_path(&self) -> W {
+        concat(&[&self.tmp_dir(), &[BS], &w(journal::JOURNAL_FILE)])
+    }
+
+    /// Mount time: reads all markers of the upper branch, so deletes survive a new mount, and
+    /// repairs what a killed process left behind. The steps, in this order:
+    ///
+    /// 1. Load the whiteout and opaque markers.
+    /// 2. Finish the delete intents that are still open in the journal (`repair_intents`).
+    ///    Each finished delete is complete on disk before the next step, so a kill during the
+    ///    repair leaves the journal in place and the next mount repeats the repair.
+    /// 3. Remove the copy-up temp folder (half-written copies and the old journal) and make it
+    ///    again, empty.
+    /// 4. Allow the journal: a new, empty journal file is made at the first delete request, so
+    ///    a mount that deletes nothing adds no file to the upper branch.
+    ///
+    /// @relation(REQ-DEL-04, REQ-FMT-01, REQ-FMT-04, REQ-CRASH-06)
     pub fn load_whiteouts(&self) {
         let _ = win::create_directory(&self.meta_root, None);
         let _ = win::set_file_attributes(&self.meta_root, win::FILE_ATTRIBUTE_HIDDEN | win::FILE_ATTRIBUTE_SYSTEM);
-        delete_tree(&concat(&[&self.meta_root, &[BS], &w(TMP_DIR)]));
         let (mut nh, mut no) = (0usize, 0usize);
         let mut wo = self.wo.write();
         load_dir(&self.meta_root, &[], &mut wo, &mut nh, &mut no);
         drop(wo);
         log!("loaded {} whiteouts, {} opaque markers from {}", nh, no, wstr::s(&self.meta_root));
+        self.repair_intents();
+        delete_tree(&self.tmp_dir());
+        let _ = win::create_directory(&self.tmp_dir(), None);
+        self.journal_allowed.store(true, Ordering::Release);
+    }
+
+    /// The open journal, made at the first use. None before the mount-time repair, without an
+    /// upper branch, or when the file cannot be made (logged).
+    fn journal(&self) -> Option<parking_lot::MappedMutexGuard<'_, Journal>> {
+        if !self.journal_allowed.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut g = self.journal.lock();
+        if g.is_none() {
+            let p = self.journal_path();
+            let made = Journal::create(&p).or_else(|e| {
+                if e.raw_os_error() != Some(ERROR_PATH_NOT_FOUND as i32) {
+                    return Err(e);
+                }
+                let _ = win::create_directory(&self.tmp_dir(), None);
+                Journal::create(&p)
+            });
+            match made {
+                Ok(j) => *g = Some(j),
+                Err(e) => {
+                    log!(
+                        "cannot create the delete-intent journal {}: {} (a delete under way when the process is killed can be lost)",
+                        wstr::s(&p),
+                        e
+                    );
+                    return None;
+                }
+            }
+        }
+        parking_lot::MutexGuard::try_map(g, |o| o.as_mut()).ok()
+    }
+
+    /// Finishes every delete intent that is still open in the journal of the last run.
+    /// @relation(REQ-CRASH-06)
+    fn repair_intents(&self) {
+        let open = journal::read_open(&self.journal_path());
+        if open.is_empty() {
+            return;
+        }
+        let g = self.lock_meta();
+        for it in &open {
+            let r = self.finish_intent(&g, it);
+            log!("repair: delete intent {} for {}: {:?}", it.seq, wstr::s(&it.path), r);
+        }
+        self.invalidate_cache();
+    }
+
+    /// Finishes one delete intent, but only when the entry is still the one that the intent
+    /// names: the same upper file ID, or (for a lower-only entry) still no upper entry. This
+    /// check makes the repair safe when the branches were changed between the crash and this
+    /// mount, and it makes the repair idempotent: a delete that is complete on disk is `Gone`
+    /// or `Changed` the second time.
+    /// @relation(REQ-CRASH-06)
+    pub fn finish_intent(&self, g: &MetaGuard, it: &journal::Intent) -> Repair {
+        let key = &it.path;
+        if wstr::is_root(key) || wstr::is_meta_rel(rel(key)) || key.contains(&wstr::COLON) {
+            return Repair::Changed;
+        }
+        let Some(hit) = self.lookup(key) else { return Repair::Gone };
+        let ureal = self.real_of(0, key);
+        let upper_now = win::get_attr(&ureal);
+        let same = match it.ident {
+            Ident::Upper(id) => upper_now.is_some() && win::file_index(&ureal) == Some(id),
+            Ident::Lower => upper_now.is_none() && hit.branch != 0,
+        };
+        if !same {
+            return Repair::Changed;
+        }
+        if hit.is_dir() && self.dir_has_visible_children(key) {
+            return Repair::NotEmpty;
+        }
+        match self.remove_entry(g, key, hit.is_dir(), None) {
+            Ok(()) => Repair::Finished,
+            Err(e) => {
+                log!("repair: delete of {} failed: 0x{:08x}", wstr::s(key), e.to_ntstatus());
+                Repair::Failed
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- delete intents
+    /// The identity of the entry that a delete of this node removes.
+    fn ident_of(&self, s: &NodeState) -> Option<Ident> {
+        if s.branch != 0 {
+            return Some(Ident::Lower);
+        }
+        if let Some(f) = &s.file {
+            if let Ok(d) = win::info_by_handle(f) {
+                return Some(Ident::Upper(d.index));
+            }
+        }
+        if s.file_id != 0 {
+            return Some(Ident::Upper(s.file_id));
+        }
+        win::file_index(&s.real).map(Ident::Upper)
+    }
+
+    /// Brings the journal in line with the delete requests of a node: an intent is open while
+    /// the node is not deleted and has a delete disposition or a delete-on-close handle. The
+    /// caller holds the node's write lock. The record is on disk when this returns.
+    /// @relation(REQ-CRASH-04)
+    fn sync_intent(&self, s: &mut NodeState, is_stream: bool) {
+        let want = !s.deleted && !is_stream && (s.del_disp || s.del_doc > 0);
+        if want && s.intent == 0 {
+            if !self.journal_allowed.load(Ordering::Acquire) {
+                return;
+            }
+            let Some(ident) = self.ident_of(s) else {
+                log!("delete intent not recorded, no file ID for {}", wstr::s(&s.key));
+                return;
+            };
+            let Some(mut j) = self.journal() else { return };
+            match j.intent(None, ident, &s.key) {
+                Ok(seq) => s.intent = seq,
+                Err(e) => log!("journal write failed for {}: {}", wstr::s(&s.key), e),
+            }
+        } else if !want && s.intent != 0 {
+            let Some(mut j) = self.journal() else { return };
+            if let Err(e) = j.done(s.intent) {
+                log!("journal write failed for {}: {}", wstr::s(&s.key), e);
+            }
+            s.intent = 0;
+        }
+    }
+
+    /// Writes the intent of a node again after its path or identity changed (copy-up, rename).
+    fn relog_intent(&self, s: &NodeState) {
+        if s.intent == 0 {
+            return;
+        }
+        let ident = self.ident_of(s);
+        let Some(mut j) = self.journal() else { return };
+        match ident {
+            Some(ident) => {
+                if let Err(e) = j.intent(Some(s.intent), ident, &s.key) {
+                    log!("journal write failed for {}: {}", wstr::s(&s.key), e);
+                }
+            }
+            None => log!("delete intent of {} not updated, no file ID", wstr::s(&s.key)),
+        }
+    }
+
+    /// SetDelete: `on` = the program asks for the delete (SetFileInformation with the delete
+    /// disposition, as DeleteFile and RemoveDirectory do), `!on` = it takes the request back.
+    /// Like WinFsp's file node, the disposition belongs to the node, not to the handle.
+    /// @relation(REQ-CRASH-04)
+    pub fn request_delete(&self, n: &Node, on: bool) {
+        if !self.has_rw {
+            return;
+        }
+        let mut s = n.st.write();
+        s.del_disp = on;
+        self.sync_intent(&mut s, !n.stream.is_empty());
+    }
+
+    /// A handle with FILE_DELETE_ON_CLOSE was opened (`add`) or closed (`!add`) on this node.
+    /// @relation(REQ-CRASH-04)
+    pub fn delete_on_close(&self, n: &Node, add: bool) {
+        if !self.has_rw {
+            return;
+        }
+        let mut s = n.st.write();
+        if add {
+            s.del_doc += 1;
+        } else {
+            s.del_doc = s.del_doc.saturating_sub(1);
+        }
+        self.sync_intent(&mut s, !n.stream.is_empty());
+    }
+
+    /// The number of open delete intents (for tests and the log).
+    pub fn open_intents(&self) -> usize {
+        self.journal.lock().as_ref().map_or(0, |j| j.open_count())
     }
 
     /// lower branches cannot see urel (whiteout of urel or an ancestor, or an opaque ancestor)
@@ -394,19 +636,24 @@ impl Union {
         wo.opaque.retain(|k| !k.starts_with(&pre));
     }
     /// Hide the lower versions of `rel`: the marker is written to disk BEFORE the in-memory set
-    /// changes, and callers write it before they remove anything from upper.
-    /// @relation(REQ-COW-03)
-    fn add_whiteout(&self, g: &MetaGuard, rel: &[u16]) -> std::io::Result<()> {
+    /// changes. Callers write it before they move or remove the upper entry of `rel`: while the
+    /// upper entry is still there, the marker does not change the view (the upper entry wins,
+    /// and for a folder its upper copy is complete), so a kill in between shows the old state.
+    /// The markers below `rel` are dropped later, by `finish_whiteout`.
+    /// @relation(REQ-COW-03, REQ-CRASH-01)
+    fn write_whiteout(&self, g: &MetaGuard, rel: &[u16]) -> std::io::Result<()> {
         self.invalidate_cache();
         self.touch_marker(g, rel, HIDE_TAG)?;
         self.wo.write().hidden.insert(upper(rel));
-        self.delete_meta_subtree(g, rel);
-        let had_opaque = self.wo.write().opaque.remove(&upper(rel));
-        if had_opaque {
-            self.delete_marker(g, rel, OPAQUE_TAG);
-        }
-        vlog!("whiteout + {}", wstr::s(rel));
         Ok(())
+    }
+    /// The rest of a whiteout, after the upper entry is gone: the markers below `rel` and an
+    /// opaque marker of `rel` itself are not needed any more (the whiteout hides everything
+    /// below). A kill in the middle leaves extra markers below a whiteout, which change nothing.
+    fn finish_whiteout(&self, g: &MetaGuard, rel: &[u16]) {
+        self.delete_meta_subtree(g, rel);
+        self.clear_opaque(g, rel);
+        vlog!("whiteout + {}", wstr::s(rel));
     }
     fn remove_whiteout(&self, g: &MetaGuard, rel: &[u16]) {
         self.wo.write().hidden.remove(&upper(rel));
@@ -415,11 +662,12 @@ impl Union {
     }
     /// Writes the opaque marker of a folder: lower content below it stays hidden.
     /// @relation(REQ-DEL-03, REQ-FMT-03)
-    fn add_opaque(&self, g: &MetaGuard, rel: &[u16]) {
+    fn add_opaque(&self, g: &MetaGuard, rel: &[u16]) -> std::io::Result<()> {
         self.invalidate_cache();
-        let _ = self.touch_marker(g, rel, OPAQUE_TAG);
+        self.touch_marker(g, rel, OPAQUE_TAG)?;
         self.wo.write().opaque.insert(upper(rel));
         vlog!("opaque + {}", wstr::s(rel));
+        Ok(())
     }
     fn clear_opaque(&self, g: &MetaGuard, rel: &[u16]) {
         let had = self.wo.write().opaque.remove(&upper(rel));
@@ -433,19 +681,30 @@ impl Union {
     fn lower_exists(&self, upath: &[u16]) -> bool {
         (1..self.br.len()).any(|i| win::get_attr(&self.real_of(i, upath)).is_some())
     }
-    /// after a new entry appeared in upper at upath (create, rename target)
-    /// @relation(REQ-DEL-03, REQ-FMT-03)
+    /// After a new entry appeared in upper at `upath` (create, rename target) on a deleted name.
+    /// Order: first the opaque marker (when a lower branch has a folder of that name), then the
+    /// whiteout goes, then the markers below. So at every step something hides the old lower
+    /// content below the name: first the whiteout, then the opaque marker. If the opaque marker
+    /// cannot be written, the whiteout stays (the new upper entry is visible either way).
+    /// @relation(REQ-DEL-03, REQ-FMT-03, REQ-CRASH-02)
     pub fn clear_whiteout_for_new_entry(&self, g: &MetaGuard, upath: &[u16]) {
         let r = rel(upath);
-        let had = self.wo.write().hidden.remove(&upper(r));
-        if !had {
+        let ur = upper(r);
+        if !self.wo.read().hidden.contains(&ur) {
             return;
         }
-        self.delete_marker(g, r, HIDE_TAG);
-        self.delete_meta_subtree(g, r);
         if self.lower_has_dir(upath) {
-            self.add_opaque(g, r); // the old lower dir stays invisible below the new entry
+            // the old lower dir stays invisible below the new entry
+            if self.add_opaque(g, r).is_err() {
+                return;
+            }
+            crash::point("newentry.after-opaque");
         }
+        self.wo.write().hidden.remove(&ur);
+        self.delete_marker(g, r, HIDE_TAG);
+        crash::point("newentry.after-unhide");
+        self.delete_meta_subtree(g, r);
+        self.invalidate_cache();
     }
 
     // ---------------------------------------------------------------- lookup
@@ -739,12 +998,11 @@ impl Union {
             // attribute-only open: the file must exist, but no handle is kept
             win::get_attr_err(&real).map_err(w32)?;
         }
-        let node = Arc::new(Node {
-            is_dir,
-            stream: stream.to_vec(),
-            index: wstr::fnv(main_key),
-            st: RwLock::new(NodeState { key: key.to_vec(), ukey: ukey.clone(), branch: hit.branch, real, file, writable, deleted: false }),
-        });
+        let mut state = NodeState::new(key.to_vec(), hit.branch, real, file, writable);
+        if hit.branch == 0 && stream.is_empty() {
+            state.file_id = hit.data.index; // known when the lookup opened a handle
+        }
+        let node = Arc::new(Node { is_dir, stream: stream.to_vec(), index: wstr::fnv(main_key), st: RwLock::new(state) });
         let raced = {
             let mut nodes = self.nodes.lock();
             match nodes.get_mut(&ukey) {
@@ -786,18 +1044,78 @@ impl Union {
         nodes.insert(ukey, NodeEntry { node: node.clone(), refs: 1 });
     }
 
+    /// Called at each Close. When the last handle of a node closes and its delete never ran,
+    /// its delete intent is closed: no later Cleanup can delete it any more.
+    /// @relation(REQ-CRASH-04)
     pub fn release_node(&self, n: &Arc<Node>) {
         let mut nodes = self.nodes.lock();
         let ukey = n.st.read().ukey.clone();
+        let mut last = false;
         if let Some(e) = nodes.get_mut(&ukey) {
             if Arc::ptr_eq(&e.node, n) {
                 e.refs -= 1;
                 if e.refs == 0 {
                     nodes.remove(&ukey);
+                    last = true;
                 }
             }
         }
+        drop(nodes);
         // a node that is no longer in the table (deleted, replaced) is freed with its last Arc
+        if last {
+            let mut s = n.st.write();
+            if s.intent != 0 {
+                s.del_disp = false;
+                s.del_doc = 0;
+                self.sync_intent(&mut s, false);
+            }
+        }
+    }
+
+    /// Create: makes a new file or folder `main` in the upper branch (the caller checked that the
+    /// name is free and the parent is a folder). The parent folders are copied up first, which
+    /// does not change the view. Then the new entry is created in one step, and only then the
+    /// markers of a deleted name change (`clear_whiteout_for_new_entry`). Returns the handle of a
+    /// new file (None for a folder).
+    /// @relation(REQ-BR-02, REQ-DEL-03, REQ-CRASH-02)
+    pub fn create_entry(
+        &self,
+        g: &MetaGuard,
+        main: &[u16],
+        is_dir: bool,
+        file_attributes: u32,
+        sd: Option<&[std::ffi::c_void]>,
+    ) -> R<Option<File>> {
+        self.ensure_upper_dir(g, &wstr::parent(main))?;
+        let real = self.real_of(0, main);
+        self.invalidate_cache();
+        let mut file = None;
+        if is_dir {
+            win::create_directory(&real, sd).map_err(io)?;
+            let a = file_attributes & !(win::FILE_ATTRIBUTE_DIRECTORY | win::FILE_ATTRIBUTE_NORMAL);
+            if a != 0 {
+                let _ = win::set_file_attributes(&real, a);
+            }
+        } else {
+            let mut a = file_attributes & !win::FILE_ATTRIBUTE_DIRECTORY;
+            if a == 0 {
+                a = win::FILE_ATTRIBUTE_NORMAL;
+            }
+            file = Some(
+                win::create_file(
+                    &real,
+                    win::GENERIC_READ | win::GENERIC_WRITE,
+                    win::SHARE_ALL,
+                    sd,
+                    win::CREATE_NEW,
+                    a | win::FILE_FLAG_BACKUP_SEMANTICS,
+                )
+                .map_err(io)?,
+            );
+        }
+        crash::point("create.after-entry");
+        self.clear_whiteout_for_new_entry(g, main);
+        Ok(file)
     }
 
     // ---------------------------------------------------------------- copy-up
@@ -876,9 +1194,10 @@ impl Union {
         Ok(())
     }
 
+    /// A new temp path in the copy-up temp folder. The folder is made at mount time (it holds
+    /// the journal); `copy_file_to_upper` makes it again only when it is missing.
     fn new_tmp(&self, _g: &MetaGuard) -> W {
-        let dir = concat(&[&self.meta_root, &[BS], &w(TMP_DIR)]);
-        let _ = win::create_directory(&dir, None);
+        let dir = self.tmp_dir();
         let n = self.tmp_counter.fetch_add(1, Ordering::Relaxed) + 1;
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
         concat(&[&dir, &w(&format!("\\{}-{}-{}", win::current_pid(), n, t))])
@@ -900,11 +1219,21 @@ impl Union {
         let sd = win::get_attr_err(src_real).map_err(w32)?;
         self.ensure_upper_dir(g, &wstr::parent(dst_upath))?;
         let tmp = self.new_tmp(g);
-        if with_data {
-            // CopyFileExW copies data, alternate data streams and attributes
-            win::copy_file(src_real, &tmp, true).map_err(io)?;
-        } else {
-            win::create_file(&tmp, win::GENERIC_WRITE, 0, None, win::CREATE_NEW, win::FILE_ATTRIBUTE_NORMAL).map_err(io)?;
+        let make = || {
+            if with_data {
+                // CopyFileExW copies data, alternate data streams and attributes
+                win::copy_file(src_real, &tmp, true)
+            } else {
+                win::create_file(&tmp, win::GENERIC_WRITE, 0, None, win::CREATE_NEW, win::FILE_ATTRIBUTE_NORMAL).map(drop)
+            }
+        };
+        if let Err(e) = make() {
+            if e.raw_os_error() != Some(ERROR_PATH_NOT_FOUND as i32) {
+                return Err(io(e));
+            }
+            // the temp folder was removed while mounted: make it again, once
+            let _ = win::create_directory(&self.tmp_dir(), None);
+            make().map_err(io)?;
         }
         let mut attrs = sd.attrs & !(win::FILE_ATTRIBUTE_REPARSE_POINT | win::FILE_ATTRIBUTE_DIRECTORY);
         if attrs == 0 {
@@ -914,6 +1243,7 @@ impl Union {
             log!("copy-up attrs failed {}: {}", wstr::s(&tmp), e);
         }
         let dst = self.real_of(0, dst_upath);
+        crash::point("copyup.after-temp");
         self.invalidate_cache();
         if let Err(e) = Self::move_replace(&tmp, &dst, replace) {
             let _ = win::set_file_attributes(&tmp, win::FILE_ATTRIBUTE_NORMAL);
@@ -974,6 +1304,9 @@ impl Union {
         }
         s.branch = 0;
         s.real = self.real_of(0, &s.key);
+        s.file_id = 0;
+        // a pending delete now removes the upper copy: record its file ID
+        self.relog_intent(&s);
         Ok(())
     }
     pub fn ensure_writable(&self, n: &Node) -> R<()> {
@@ -1046,6 +1379,7 @@ impl Union {
             let mut s = n.st.write();
             s.file = None;
             s.deleted = true;
+            self.sync_intent(&mut s, true);
             let real = s.real.clone();
             drop(s);
             self.invalidate_cache();
@@ -1056,43 +1390,13 @@ impl Union {
             log!("delete skipped, directory not empty: {}", wstr::s(&key));
             return Err(nt(st::DIRECTORY_NOT_EMPTY));
         }
-        self.invalidate_cache();
-        let r = rel(&key).to_vec();
-        let lower_visible = !self.lower_hidden(&upper(&r)) && self.lower_exists(&key);
-        // (b) crash safety: the whiteout marker is written BEFORE anything is removed from upper.
-        // A crash in between leaves the upper entry visible (and the lower one hidden), never
-        // the old lower version resurrected.
-        if lower_visible {
-            self.touch_marker(&g, &r, HIDE_TAG).map_err(io)?;
-            self.wo.write().hidden.insert(upper(&r));
-            if TEST_CRASH_IN_DELETE.load(Ordering::Relaxed) {
-                // test hook (--test-crash-in-delete): die in the window between the two steps
-                log!("TEST: exiting after the whiteout of {} and before the upper delete", wstr::s(&key));
-                std::process::exit(99);
-            }
-        }
-        let ureal = self.real_of(0, &key);
-        if let Some(ud) = win::get_attr(&ureal) {
-            if let Err(e) = self.remove_upper(n, &ureal, &ud) {
-                if lower_visible {
-                    self.remove_whiteout(&g, &r); // roll back: nothing was deleted
-                }
-                log!("delete failed {}: {}", wstr::s(&ureal), e);
-                return Err(io(e));
-            }
-        }
-        if lower_visible {
-            // the rest of add_whiteout: drop markers below, and an opaque marker of the name
-            self.delete_meta_subtree(&g, &r);
-            self.clear_opaque(&g, &r);
-            vlog!("whiteout + {}", wstr::s(&r));
-        } else if n.is_dir {
-            self.clear_opaque(&g, &r);
-            self.delete_meta_subtree(&g, &r);
-        }
+        self.remove_entry(&g, &key, n.is_dir, Some(n))?;
         let ukey = {
             let mut s = n.st.write();
             s.deleted = true;
+            // the delete is complete on disk: close its intent (before the structural lock is
+            // released, so a new entry of the same name cannot meet an open intent)
+            self.sync_intent(&mut s, false);
             s.ukey.clone()
         };
         {
@@ -1102,14 +1406,51 @@ impl Union {
             }
         }
         self.invalidate_cache();
-        vlog!("delete {}{}", wstr::s(&key), if lower_visible { " (whiteout)" } else { "" });
+        vlog!("delete {}", wstr::s(&key));
         Ok(())
     }
+
+    /// Deletes the entry `key` from the merged view: the delete of `delete_node`, also used by the
+    /// mount-time repair (then without a node).
+    ///
+    /// Order (crash safety): when a lower branch still shows the name, the whiteout marker is
+    /// written BEFORE anything is removed from upper. A kill in between leaves the upper entry
+    /// visible (and the lower one hidden), never the old lower version. Then the upper entry is
+    /// removed in one step, then the markers below are dropped.
+    /// @relation(REQ-DEL-05, REQ-CRASH-01)
+    fn remove_entry(&self, g: &MetaGuard, key: &[u16], is_dir: bool, n: Option<&Node>) -> R<()> {
+        self.invalidate_cache();
+        let r = rel(key).to_vec();
+        let lower_visible = !self.lower_hidden(&upper(&r)) && self.lower_exists(key);
+        if lower_visible {
+            self.write_whiteout(g, &r).map_err(io)?;
+            crash::point("delete.after-whiteout");
+        }
+        let ureal = self.real_of(0, key);
+        if let Some(ud) = win::get_attr(&ureal) {
+            if let Err(e) = self.remove_upper(n, &ureal, &ud) {
+                if lower_visible {
+                    self.remove_whiteout(g, &r); // roll back: nothing was deleted
+                }
+                log!("delete failed {}: {}", wstr::s(&ureal), e);
+                return Err(io(e));
+            }
+        }
+        if lower_visible {
+            self.finish_whiteout(g, &r);
+        } else if is_dir {
+            self.clear_opaque(g, &r);
+            self.delete_meta_subtree(g, &r);
+        }
+        self.invalidate_cache();
+        Ok(())
+    }
+
     /// Remove the upper entry of a node. Files: POSIX delete through a new DELETE handle (the
     /// name disappears at once and our backing handle stays valid); fallback: close the backing
     /// handle and DeleteFileW (the C++ way).
     /// @relation(REQ-DEL-06)
-    fn remove_upper(&self, n: &Node, ureal: &[u16], ud: &AttrData) -> std::io::Result<()> {
+    fn remove_upper(&self, n: Option<&Node>, ureal: &[u16], ud: &AttrData) -> std::io::Result<()> {
         if ud.is_dir() {
             let mut r = win::remove_directory(ureal);
             if r.is_err() && ud.attrs & win::FILE_ATTRIBUTE_READONLY != 0 {
@@ -1130,7 +1471,9 @@ impl Union {
         if posix.is_ok() {
             return Ok(());
         }
-        n.st.write().file = None;
+        if let Some(n) = n {
+            n.st.write().file = None;
+        }
         let mut r = win::delete_file(ureal);
         if r.is_err() && ud.attrs & win::FILE_ATTRIBUTE_READONLY != 0 {
             let _ = win::set_file_attributes(ureal, win::FILE_ATTRIBUTE_NORMAL);
@@ -1140,9 +1483,27 @@ impl Union {
     }
 
     // ---------------------------------------------------------------- rename
-    /// Renames through the union: lower entries are copied up under the new name, and the old
-    /// name gets a whiteout.
-    /// @relation(REQ-COW-02, REQ-COW-03, REQ-COW-07)
+    /// The step that moves an entry to its new name. When a lower branch shows the old name, its
+    /// whiteout is written first; if the move then fails, the whiteout is removed again.
+    /// @relation(REQ-CRASH-01)
+    fn move_to_new_name(&self, g: &MetaGuard, rel_old: &[u16], hide_old: bool, u_old: &[u16], u_new: &[u16], repl: bool) -> R<()> {
+        if hide_old {
+            self.write_whiteout(g, rel_old).map_err(io)?;
+            crash::point("rename.after-whiteout");
+        }
+        if let Err(e) = Self::move_replace(u_old, u_new, repl) {
+            if hide_old {
+                self.remove_whiteout(g, rel_old);
+            }
+            return Err(io(e));
+        }
+        crash::point("rename.after-move");
+        Ok(())
+    }
+
+    /// Renames through the union: lower entries are copied up (under the old name), the old name
+    /// gets a whiteout, and one move gives the entry its new name.
+    /// @relation(REQ-COW-02, REQ-COW-03, REQ-COW-07, REQ-CRASH-01, REQ-CRASH-02, REQ-CRASH-03)
     pub fn rename(&self, from: &[u16], to: &[u16], replace_if_exists: bool) -> R<()> {
         if !self.has_rw {
             return Err(nt(st::MEDIA_WRITE_PROTECTED));
@@ -1156,7 +1517,6 @@ impl Union {
         let g = self.lock_meta();
         let src = self.lookup(from).ok_or_else(|| nt(st::OBJECT_NAME_NOT_FOUND))?;
         let same_name = iequals(from, to);
-        let mut replacing = false;
         if !same_name {
             if let Some(dst) = self.lookup(to) {
                 if !replace_if_exists {
@@ -1165,7 +1525,6 @@ impl Union {
                 if dst.is_dir() {
                     return Err(nt(st::ACCESS_DENIED));
                 }
-                replacing = true;
             }
             if !self.lookup(&wstr::parent(to)).is_some_and(|h| h.is_dir()) {
                 return Err(nt(st::OBJECT_PATH_NOT_FOUND));
@@ -1179,33 +1538,65 @@ impl Union {
         let lower_had_old = !self.lower_hidden(&upper(&rel_old)) && self.lower_exists(from);
         self.ensure_upper_dir(&g, &wstr::parent(to))?;
         self.invalidate_cache();
-        let u_old = self.real_of(0, from);
         let u_new = self.real_of(0, to);
         let repl = replace_if_exists && !same_name;
+        // Crash safety (see the crash-state table in docs\02_requirements.sdoc): the entry is
+        // first made complete in upper under its OLD name (copy-up, which does not change the
+        // view), then the old name gets its whiteout (no change either, the upper entry wins),
+        // then ONE move takes the entry to the new name. A kill before the move shows the old
+        // state, a kill after it the new state.
         if src.is_dir() {
             if lower_had_old {
                 self.copy_up_tree(&g, from)?
             } else {
                 self.ensure_upper_dir(&g, from)?
             }
-            Self::move_replace(&u_old, &u_new, repl).map_err(io)?;
-            self.clear_opaque(&g, &rel_old);
-            self.delete_meta_subtree(&g, &rel_old);
-        } else if src.branch == 0 {
-            Self::move_replace(&u_old, &u_new, repl).map_err(io)?;
+            let u_old = self.real_of(0, from);
+            if same_name {
+                // case-only rename: the opaque marker first (the upper copy is complete), so the
+                // markers below can go without bringing back deleted lower children
+                if lower_had_old {
+                    self.add_opaque(&g, &rel_new).map_err(io)?;
+                    crash::point("rename.case.after-opaque");
+                }
+                Self::move_replace(&u_old, &u_new, false).map_err(io)?;
+                crash::point("rename.after-move");
+                if !lower_had_old {
+                    self.clear_opaque(&g, &rel_old);
+                }
+                self.delete_meta_subtree(&g, &rel_old);
+            } else {
+                self.move_to_new_name(&g, &rel_old, lower_had_old, &u_old, &u_new, repl)?;
+                self.clear_opaque(&g, &rel_old);
+                self.delete_meta_subtree(&g, &rel_old);
+                crash::point("rename.after-old-markers");
+            }
+        } else if same_name {
+            // case-only rename of a file: one step
+            if src.branch == 0 {
+                Self::move_replace(&self.real_of(0, from), &u_new, false).map_err(io)?;
+            } else {
+                self.copy_file_to_upper(&g, &src.real, to, true, true)?;
+            }
         } else {
-            self.copy_file_to_upper(&g, &src.real, to, true, replacing || same_name)?;
+            if src.branch != 0 {
+                // a lower-only file: copy it up under its OLD name first
+                let dst = with_disk_case(from, &src.real);
+                self.copy_file_to_upper(&g, &src.real, &dst, true, false)?;
+                crash::point("rename.after-copyup");
+            }
+            let u_old = self.real_of(0, from);
+            self.move_to_new_name(&g, &rel_old, lower_had_old, &u_old, &u_new, repl)?;
+            if lower_had_old {
+                self.finish_whiteout(&g, &rel_old);
+            }
+            crash::point("rename.after-old-markers");
         }
         if !same_name {
             self.clear_whiteout_for_new_entry(&g, to);
             if src.is_dir() && self.lower_has_dir(to) && !self.lower_hidden(&upper(&rel_new)) {
-                self.add_opaque(&g, &rel_new);
+                let _ = self.add_opaque(&g, &rel_new);
             }
-            if lower_had_old {
-                self.add_whiteout(&g, &rel_old).map_err(io)?;
-            }
-        } else if src.is_dir() && lower_had_old {
-            self.add_opaque(&g, &rel_new); // case-only rename of a merged dir: upper copy is complete
         }
 
         // re-key open nodes; each key changes under that node's write lock
@@ -1214,7 +1605,10 @@ impl Union {
         let mut nodes = self.nodes.lock();
         if !same_name {
             if let Some(v) = nodes.remove(&u_to) {
-                v.node.st.write().deleted = true;
+                // the replaced target is gone: a delete it waited for is done
+                let mut s = v.node.st.write();
+                s.deleted = true;
+                self.sync_intent(&mut s, false);
             }
         }
         let moved: Vec<W> = nodes
@@ -1244,6 +1638,9 @@ impl Union {
                 s.key = nk;
                 s.branch = 0;
                 s.real = nr;
+                s.file_id = 0;
+                // a pending delete of this node now removes the entry under the new name
+                self.relog_intent(&s);
             }
             let k = e.node.st.read().ukey.clone();
             nodes.insert(k, e);
@@ -1347,5 +1744,7 @@ pub fn delete_tree(dir: &[u16]) {
     let _ = win::remove_directory(dir);
 }
 
+#[cfg(test)]
+mod crash_tests;
 #[cfg(test)]
 mod tests;

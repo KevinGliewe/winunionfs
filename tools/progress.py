@@ -16,7 +16,8 @@ below each goal, and the open items (status Backlog or In progress).
   parent exists;
 - "Not planned" has a reason in COMMENT or RATIONALE;
 - with --require-test-links: "Verified" needs at least one linked test (a
-  @relation marker in tests/ or a JUnit report);
+  @relation marker in tests/ or a JUnit report, or a marker on a Rust unit
+  test function that a JUnit result points to);
 - with --require-source-links: "Implemented" and "Verified" need at least one
   linked source location (a @relation marker or File relation in crates/ or
   tools/).
@@ -46,7 +47,8 @@ was, so run tools\\check.ps1 -System (all suites) before you trust
 The link rules are off by default. --strict turns on the two link rules.
 
 Test results: StrictDoc reads pytest JUnit XML files named
-*.pytest.junit.xml (and *.nextest.junit.xml from cargo-nextest) that lie in
+*.pytest.junit.xml (and *.nextest.junit.xml in the layout of cargo-nextest;
+tools\\test.ps1 writes unit.nextest.junit.xml from the output of cargo test) that lie in
 docs\\test-reports. Git ignores that folder's content. A result counts for a
 requirement when the requirement and the result point to the same test
 function (the requirement through an @relation marker in the test's

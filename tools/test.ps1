@@ -5,13 +5,18 @@
 #   pwsh -NoProfile -File tools\test.ps1 -Suite unit            only 'cargo test'
 #   pwsh -NoProfile -File tools\test.ps1 -Suite battery -FolderMount -Drive R
 #
-#   -Suite        unit, battery, battery-folder, extra, rust, crash or all (default all); several
-#                 with commas
+#   -Suite        unit, battery, battery-folder, extra, rust, crash, crashwin, kill, watchfault or all
+#                 (default all); several with commas
 #   -Drive        drive letter for the mounted union (default T); it must be free
 #   -FolderMount  "battery" means "battery-folder" (kept for older command lines)
 #   -NoBuild      do not build, even when a source file is newer than the exe
 #   -TimeoutMinutes  time limit for one check script (default 30). A script that runs longer is
 #                 ended, the suite gets an ERROR result, and the union is unmounted.
+#   -Kills        number of kills of the suite "kill" (default 20, about 15 s). The M1 acceptance
+#                 run uses 200 or more: tools\test.ps1 -Suite kill -Kills 250
+#   -Seed         random seed of the suite "kill" (default: a new one each run; it is in the result)
+#   -CppExe       the exe of the earlier C++ program (WinUnionFsNative), for the suite "crosscheck";
+#                 default: the environment variable WINUNIONFS_CPP_EXE (set it in tools\local-env.ps1)
 #
 # Suites:
 #   unit            cargo test (no mount)
@@ -21,7 +26,16 @@
 #   extra           extra checks X1-X9 (drive, plus a folder mount for X8)
 #   rust            Rust port checks R1-R6
 #   crash           crash in the middle of a delete (CD1)
+#   crashwin        crash windows CW1-CW11: the process ends at a named crash point, then a new
+#                   mount must show the old or the new view (crash_windows.py, own branches)
+#   kill            random kills RK1: random changes, the process is killed at random moments,
+#                   each new mount is compared with a model (random_kill.py, own branches)
+#   watchfault      watcher faults WF1-WF6: a watch request fails, a watch cannot start, a watcher
+#                   thread panics, a branch folder is deleted and created again; the watcher must
+#                   start again and direct branch changes must show (watch_faults.py, own branches)
 #   all             all of the above
+#   crosscheck      format cross-check FX1-FX3 with the C++ program (format_crosscheck.py). Not in
+#                   "all": the C++ program is not part of this repository (see -CppExe).
 #
 # For each mount suite the script builds if needed, makes a fresh fixture in .work\runs\<suite>,
 # mounts, runs the checks, and unmounts (also after an error). Results go to .work\results:
@@ -29,8 +43,9 @@
 # failures are listed in tests\system\expected-failures.txt. The exit code is 1 when a check
 # fails that is not on that list, or when a suite could not run.
 #
+# The unit suite writes docs\test-reports\unit.nextest.junit.xml (see results.py nextest).
 # After the mount suites, the script also writes StrictDoc test reports into docs\test-reports:
-# battery, extra, rust and crash .pytest.junit.xml (one per test module; the battery report
+# battery, extra, rust, crash, crashwin, kill and watchfault .pytest.junit.xml (one per test module; the battery report
 # joins the drive and the folder run of this call). StrictDoc links each result to the
 # requirements through the @relation markers of the test functions. A report of a module that
 # did not run in this call is left as it is.
@@ -41,7 +56,10 @@ param(
     [string]$Drive = 'T',
     [switch]$FolderMount,
     [switch]$NoBuild,
-    [ValidateRange(1, 1440)][int]$TimeoutMinutes = 30
+    [ValidateRange(1, 1440)][int]$TimeoutMinutes = 30,
+    [ValidateRange(1, 100000)][int]$Kills = 20,
+    [int]$Seed = -1,
+    [string]$CppExe = $env:WINUNIONFS_CPP_EXE
 )
 
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -49,11 +67,11 @@ param(
 # With 'pwsh -File', "-Suite battery,extra" arrives as one string: split it at the commas.
 $Suite = @($Suite | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
 foreach ($s in $Suite) {
-    if ($s -notin 'unit', 'battery', 'battery-folder', 'extra', 'rust', 'crash', 'all') {
-        throw "unknown suite '$s' (use unit, battery, battery-folder, extra, rust, crash or all)"
+    if ($s -notin 'unit', 'battery', 'battery-folder', 'extra', 'rust', 'crash', 'crashwin', 'kill', 'watchfault', 'crosscheck', 'all') {
+        throw "unknown suite '$s' (use unit, battery, battery-folder, extra, rust, crash, crashwin, kill, watchfault, crosscheck or all)"
     }
 }
-if ($Suite -contains 'all') { $Suite = @('unit', 'battery', 'battery-folder', 'extra', 'rust', 'crash') }
+if ($Suite -contains 'all') { $Suite = @('unit', 'battery', 'battery-folder', 'extra', 'rust', 'crash', 'crashwin', 'kill', 'watchfault') }
 if ($FolderMount) { $Suite = @($Suite | ForEach-Object { if ($_ -eq 'battery') { 'battery-folder' } else { $_ } } | Select-Object -Unique) }
 $Drive = $Drive.TrimEnd(':', '\').ToUpperInvariant() + ':'
 if ($Drive -notmatch '^[A-Z]:$') { throw "not a drive letter: $Drive" }
@@ -172,7 +190,11 @@ function Invoke-Unit {
     Remove-Item -LiteralPath $out -ErrorAction SilentlyContinue
     Push-Location $RepoRoot
     try { $rc = Invoke-Logged $out { cargo test --workspace --locked } } finally { Pop-Location }
-    return Write-Result 'unit' $out 'unit' $rc
+    # The StrictDoc report of the unit tests (cargo-nextest layout, written from libtest's lines).
+    $reports = Join-Path $RepoRoot 'docs\test-reports'
+    $nrc = Invoke-Python (Join-Path $Results 'unit-nextest.log') @((Join-Path $SysTests 'results.py'), 'nextest', $out, '--out', $reports, '--exit-code', "$rc")
+    $bad = Write-Result 'unit' $out 'unit' $rc
+    return [int]($bad -or $nrc -ne 0)
 }
 
 function Invoke-Battery([bool]$Folder) {
@@ -224,7 +246,7 @@ function Invoke-Crash {
     $script = Join-Path $SysTests 'crash_delete.py'
     $raw = Join-Path $dir 'crash-raw.json'
     # phase 1: the hooked process exits inside the delete
-    Mount-Run $dir @{ Drive = $Drive } @('--test-crash-in-delete')
+    Mount-Run $dir @{ Drive = $Drive } @('--test-crash-at', 'delete.after-whiteout')
     try {
         $pidFile = Get-ChildItem -LiteralPath (Join-Path $dir 'state') -Filter 'pid-*.json' | Select-Object -First 1
         $fsPid = [int](Get-Content -LiteralPath $pidFile.FullName -Raw | ConvertFrom-Json).Pid
@@ -253,6 +275,53 @@ function Invoke-Crash {
     return Write-Result 'checks' $raw 'crash'
 }
 
+# A run folder without the shared fixture: the script makes its own branches there.
+function New-EmptyRun([string]$Name) {
+    $dir = Join-Path $Runs $Name
+    if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    return $dir
+}
+
+function Invoke-CrashWindows {
+    $dir = New-EmptyRun 'crashwin'
+    $raw = Join-Path $dir 'crashwin-raw.json'
+    $null = Invoke-Python (Join-Path $dir 'crashwin.log') @((Join-Path $SysTests 'crash_windows.py'), '--exe', $ExePath, '--drive', $Drive,
+        '--work', (Join-Path $dir 'w'), '--json', $raw) $CheckTimeout
+    if (-not (Test-Path -LiteralPath $raw)) { throw 'crash_windows.py wrote no result' }
+    return Write-Result 'checks' $raw 'crashwin'
+}
+
+function Invoke-Kill {
+    $dir = New-EmptyRun 'kill'
+    $raw = Join-Path $dir 'kill-raw.json'
+    $a = @((Join-Path $SysTests 'random_kill.py'), '--exe', $ExePath, '--drive', $Drive, '--work', (Join-Path $dir 'w'),
+        '--kills', "$Kills", '--json', $raw)
+    if ($Seed -ge 0) { $a += @('--seed', "$Seed") }
+    $null = Invoke-Python (Join-Path $dir 'kill.log') $a $CheckTimeout
+    if (-not (Test-Path -LiteralPath $raw)) { throw 'random_kill.py wrote no result' }
+    return Write-Result 'checks' $raw 'kill'
+}
+
+function Invoke-WatchFault {
+    $dir = New-EmptyRun 'watchfault'
+    $raw = Join-Path $dir 'watchfault-raw.json'
+    $null = Invoke-Python (Join-Path $dir 'watchfault.log') @((Join-Path $SysTests 'watch_faults.py'), '--exe', $ExePath, '--drive', $Drive,
+        '--work', (Join-Path $dir 'w'), '--json', $raw) $CheckTimeout
+    if (-not (Test-Path -LiteralPath $raw)) { throw 'watch_faults.py wrote no result' }
+    return Write-Result 'checks' $raw 'watchfault'
+}
+
+function Invoke-Crosscheck {
+    if (-not $CppExe -or -not (Test-Path -LiteralPath $CppExe)) { throw 'the C++ program was not found: give -CppExe or set WINUNIONFS_CPP_EXE' }
+    $dir = New-EmptyRun 'crosscheck'
+    $raw = Join-Path $dir 'crosscheck-raw.json'
+    $null = Invoke-Python (Join-Path $dir 'crosscheck.log') @((Join-Path $SysTests 'format_crosscheck.py'), '--rust-exe', $ExePath,
+        '--cpp-exe', $CppExe, '--drive', $Drive, '--work', (Join-Path $dir 'w'), '--json', $raw) $CheckTimeout
+    if (-not (Test-Path -LiteralPath $raw)) { throw 'format_crosscheck.py wrote no result' }
+    return Write-Result 'checks' $raw 'crosscheck'
+}
+
 # ------------------------------------------------------------------------------- main
 $needsMount = @($Suite | Where-Object { $_ -ne 'unit' }).Count -gt 0
 if ($needsMount) {
@@ -278,6 +347,10 @@ foreach ($s in $Suite) {
             'extra' { Invoke-Extra }
             'rust' { Invoke-Rust }
             'crash' { Invoke-Crash }
+            'crashwin' { Invoke-CrashWindows }
+            'kill' { Invoke-Kill }
+            'watchfault' { Invoke-WatchFault }
+            'crosscheck' { Invoke-Crosscheck }
         }
         $bad += [int](@($rc)[-1])
     } catch {

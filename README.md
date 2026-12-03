@@ -18,7 +18,10 @@ WinUnionFs is a union file system for Windows, written in Rust on top of
 Version 0.1.0 is the baseline. It is the Rust port from an earlier lab, imported without a change
 in behaviour. On this baseline, the shared test battery gives 47 of 48 checks passed. The one
 failure (C8, hard links) is a known limit of WinFsp. The extra checks (9 of 9), the Rust port
-checks (6 of 6) and the crash-delete check pass. The status of every requirement is in `docs\`;
+checks (6 of 6) and the crash-delete check pass. Milestone M1 (crash consistency) has started:
+a kill of the process no longer makes hidden lower content visible, shows an entry under two
+names, or loses a delete that returned success (see the change log). The status of every
+requirement is in `docs\`;
 `tools\progress.py` prints the current counts (see "Requirements and progress").
 The CI workflow has not run on GitHub yet.
 
@@ -92,8 +95,14 @@ pwsh -NoProfile -File tools\test.ps1 -Suite battery-folder -Drive R
 ```
 
 Suites: `unit` (cargo test), `battery` (48 checks on a drive), `battery-folder` (the same on a
-folder mount), `extra` (X1-X9), `rust` (R1-R6), `crash` (CD1). Each mount suite makes a fresh
-test fixture in `.work\runs\`, mounts it, runs the checks and unmounts. Each suite writes
+folder mount), `extra` (X1-X9), `rust` (R1-R6), `crash` (CD1), `crashwin` (crash windows
+CW1-CW11), `kill` (random kills RK1; `-Kills N`, default 20; the M1 acceptance run uses 200 or
+more), `watchfault` (watcher faults WF1-WF6), and, not in `all`, `crosscheck` (FX1-FX3 with the earlier C++ program; `-CppExe PATH`).
+Each mount suite makes a fresh test fixture in `.work\runs\`, mounts it, runs the checks and
+unmounts.
+
+Crash consistency (what holds when the process is killed, and how it is tested) is described in
+the section "Crash consistency" of `docs\02_requirements.sdoc`. Each suite writes
 `.work\results\<suite>.json` (ID, title, status and detail per check) and `<suite>.junit.xml`.
 The exit code is not 0 when a check fails that is not on the list of expected failures in
 `tests\system\expected-failures.txt`. A check script that runs longer than `-TimeoutMinutes`

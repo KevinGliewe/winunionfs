@@ -23,7 +23,13 @@ pub struct Options {
     pub cache_on: bool,
     pub posix: bool,
     pub verbose: bool,
-    pub test_crash_in_delete: bool,
+    /// `--test-crash-at NAME[#N]`: the crash point and the hit on which the process ends (see
+    /// `crash.rs`). `--test-crash-in-delete` is the older name of `delete.after-whiteout`. None
+    /// in normal use.
+    pub test_crash_at: Option<(String, u32)>,
+    /// `--test-fault NAME[#N[+]]`, repeatable: faults in the branch watchers (see `fault.rs`).
+    /// Empty in normal use. Without a watcher (`--no-watch`) they do nothing.
+    pub test_faults: Vec<crate::fault::Spec>,
 }
 
 /// What the command line asks for.
@@ -50,13 +56,15 @@ pub enum CliError {
 /// Parses the command line. `args[0]` is the program name. `is_dir` gets the full branch path
 /// (see [`full_branch_path`]). `open_log` gets the argument of `--log` and returns false when the
 /// file cannot be opened. `--stop` ends the parsing at once, as before.
-/// @relation(REQ-CLI-01, REQ-CLI-02, REQ-CLI-03, REQ-CLI-04, REQ-CLI-05, REQ-LIVE-04)
+/// @relation(REQ-CLI-01, REQ-CLI-02, REQ-CLI-03, REQ-CLI-04, REQ-CLI-05, REQ-LIVE-04, REQ-CRASH-05, OPEN-05, OPEN-10)
 pub fn parse(args: &[String], is_dir: impl Fn(&[u16]) -> bool, mut open_log: impl FnMut(&str) -> bool) -> Result<Command, CliError> {
     let mut mounts: Vec<String> = Vec::new();
     let mut branches: Vec<Branch> = Vec::new();
     let (mut fito, mut dito, mut vito, mut sito, mut threads) = (1000u32, u32::MAX, 1000u32, u32::MAX, 0u32);
     let (mut watch, mut purge, mut stats, mut cache_on, mut posix) = (true, true, false, true, true);
-    let (mut verbose, mut test_crash_in_delete) = (false, false);
+    let mut verbose = false;
+    let mut test_crash_at: Option<(String, u32)> = None;
+    let mut test_faults: Vec<crate::fault::Spec> = Vec::new();
     let mut i = 1;
     let next = |i: &mut usize| -> Result<String, CliError> {
         if *i + 1 >= args.len() {
@@ -92,7 +100,9 @@ pub fn parse(args: &[String], is_dir: impl Fn(&[u16]) -> bool, mut open_log: imp
             "--no-lookup-cache" => cache_on = false,
             "--no-purge" => purge = false,
             "--no-posix" => posix = false,
-            "--test-crash-in-delete" => test_crash_in_delete = true,
+            "--test-crash-in-delete" => test_crash_at = crate::crash::parse("delete.after-whiteout"),
+            "--test-crash-at" => test_crash_at = Some(crate::crash::parse(&next(&mut i)?).ok_or(CliError::Usage)?),
+            "--test-fault" => test_faults.push(crate::fault::parse(&next(&mut i)?).ok_or(CliError::Usage)?),
             "--verbose" => verbose = true,
             "--log" => {
                 let f = next(&mut i)?;
@@ -134,7 +144,8 @@ pub fn parse(args: &[String], is_dir: impl Fn(&[u16]) -> bool, mut open_log: imp
         cache_on,
         posix,
         verbose,
-        test_crash_in_delete,
+        test_crash_at,
+        test_faults,
     }))
 }
 
@@ -209,7 +220,9 @@ mod tests {
             (1000, 1000, 1000, 1000, 0)
         );
         assert_eq!((o.watch, o.purge, o.stats, o.cache_on, o.posix), (true, true, false, true, true));
-        assert_eq!((o.verbose, o.test_crash_in_delete), (false, false));
+        assert!(!o.verbose);
+        assert_eq!(o.test_crash_at, None);
+        assert!(o.test_faults.is_empty());
     }
 
     #[test]
@@ -244,8 +257,33 @@ mod tests {
         ]);
         assert_eq!(o.mounts, ["T:", "C:\\mnt"]);
         assert_eq!(o.threads, 4);
-        assert_eq!((o.purge, o.posix, o.stats, o.verbose, o.test_crash_in_delete), (false, false, true, true, true));
+        assert_eq!((o.purge, o.posix, o.stats, o.verbose), (false, false, true, true));
+        assert_eq!(o.test_crash_at, Some(("delete.after-whiteout".to_string(), 1)));
         assert!(o.watch && o.cache_on);
+    }
+
+    /// The test option names a known crash point, optionally with the hit number.
+    /// @relation(REQ-CRASH-05)
+    #[test]
+    fn crash_points() {
+        let o = mount(&["-m", "T:", "--ro", "C:\\lo", "--test-crash-at", "rename.after-move"]);
+        assert_eq!(o.test_crash_at, Some(("rename.after-move".to_string(), 1)));
+        let o = mount(&["-m", "T:", "--ro", "C:\\lo", "--test-crash-at", "copyup.after-temp#3"]);
+        assert_eq!(o.test_crash_at, Some(("copyup.after-temp".to_string(), 3)));
+        assert_eq!(error(&["-m", "T:", "--ro", "C:\\lo", "--test-crash-at", "no.such.point"]), CliError::Usage);
+        assert_eq!(error(&["-m", "T:", "--ro", "C:\\lo", "--test-crash-at", "rename.after-move#0"]), CliError::Usage);
+        assert_eq!(error(&["-m", "T:", "--ro", "C:\\lo", "--test-crash-at"]), CliError::Usage);
+    }
+
+    /// The test option names a known fault point of the watchers; it can be given more than once.
+    /// @relation(OPEN-05, OPEN-10)
+    #[test]
+    fn watcher_faults() {
+        let o = mount(&["-m", "T:", "--ro", "C:\\lo", "--test-fault", "watch.read", "--test-fault", "watch.start#2+"]);
+        let names: Vec<(&str, u32, bool)> = o.test_faults.iter().map(|f| (f.name, f.nth, f.repeat)).collect();
+        assert_eq!(names, [("watch.read", 1, false), ("watch.start", 2, true)]);
+        assert_eq!(error(&["-m", "T:", "--ro", "C:\\lo", "--test-fault", "watch.nothing"]), CliError::Usage);
+        assert_eq!(error(&["-m", "T:", "--ro", "C:\\lo", "--test-fault"]), CliError::Usage);
     }
 
     #[test]

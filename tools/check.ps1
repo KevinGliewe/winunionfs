@@ -4,6 +4,7 @@
 #   pwsh -NoProfile -File tools\check.ps1             format, lint, unit tests, docs, progress
 #   pwsh -NoProfile -File tools\check.ps1 -System     the same plus release build and all system tests
 #   pwsh -NoProfile -File tools\check.ps1 -System -Drive R
+#   pwsh -NoProfile -File tools\check.ps1 -System -Kills 250   (the random-kill suite with more kills)
 #
 # Steps without -System:
 #   lint      tools\build.ps1 -Check: cargo fmt --check, then clippy on all targets (warnings are errors)
@@ -16,8 +17,9 @@
 # With -System, the unit step is replaced by two steps, and the progress check is stricter:
 #   build     tools\build.ps1 (release build); the step fails when the output has a warning
 #   system    tools\test.ps1 -Suite all -NoBuild (unit tests, battery on the drive and on a folder
-#             mount, extra, rust, crash); it also writes the StrictDoc test reports in
-#             docs\test-reports. The drive letter (-Drive, default T) must be free.
+#             mount, extra, rust, crash, crashwin, kill, watchfault); it also writes the StrictDoc test reports
+#             in docs\test-reports. The drive letter (-Drive, default T) must be free. -Kills sets
+#             the number of kills of the random-kill suite (default 20, about 15 s).
 #   progress  also --require-passing-tests: each "Verified" requirement needs a passing test
 #             result and no failed one, or (when its VERIFICATION names an automated check)
 #             that check passed in this call
@@ -29,7 +31,8 @@
 # @relation(REQ-PRJ-03, scope=file)
 param(
     [switch]$System,
-    [string]$Drive = 'T'
+    [string]$Drive = 'T',
+    [ValidateRange(1, 100000)][int]$Kills = 20
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,7 +77,7 @@ if (-not $System) {
 } else {
     # test.ps1 -Suite all runs the unit tests too.
     if (Invoke-Step 'build' 'build.ps1' -FailOnWarning) {
-        $null = Invoke-Step 'system' 'test.ps1' @('-Suite', 'all', '-Drive', $Drive, '-NoBuild')
+        $null = Invoke-Step 'system' 'test.ps1' @('-Suite', 'all', '-Drive', $Drive, '-NoBuild', '-Kills', "$Kills")
     } else {
         Skip-Step 'system' 'the release build failed'
     }

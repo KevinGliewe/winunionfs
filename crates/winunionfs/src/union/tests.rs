@@ -111,9 +111,13 @@ fn copy_up_temp_dir_is_removed_at_load() {
     let root = crate::cli::full_branch_path(dir.to_str().unwrap()).unwrap();
     let u = Union::new(vec![Branch { root, rw: true }], 1000, true);
     u.load_whiteouts();
-    let gone = !tmp.exists();
+    // the old content is gone; the folder is made again, empty (the delete-intent journal is
+    // made only at the first delete request)
+    let left: Option<Vec<String>> =
+        std::fs::read_dir(&tmp).ok().map(|r| r.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect());
+    drop(u);
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(gone, "the copy-up temp dir must be removed at load");
+    assert_eq!(left, Some(Vec::new()), "the copy-up temp dir must be emptied at load");
 }
 
 #[test]

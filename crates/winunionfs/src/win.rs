@@ -47,6 +47,8 @@ pub struct AttrData {
     pub atime: u64,
     pub mtime: u64,
     pub size: u64,
+    /// The NTFS file index (file ID) when it came from a handle; 0 when unknown (a path query).
+    pub index: u64,
 }
 impl AttrData {
     pub fn is_dir(&self) -> bool {
@@ -79,6 +81,7 @@ pub fn get_attr_err(path: &[u16]) -> Result<AttrData, u32> {
         atime: ft(&d.ftLastAccessTime),
         mtime: ft(&d.ftLastWriteTime),
         size: ((d.nFileSizeHigh as u64) << 32) | d.nFileSizeLow as u64,
+        index: 0,
     })
 }
 
@@ -102,7 +105,16 @@ pub fn info_by_handle(f: &File) -> io::Result<AttrData> {
         atime: ft(&bh.ftLastAccessTime),
         mtime: ft(&bh.ftLastWriteTime),
         size: ((bh.nFileSizeHigh as u64) << 32) | bh.nFileSizeLow as u64,
+        index: ((bh.nFileIndexHigh as u64) << 32) | bh.nFileIndexLow as u64,
     })
+}
+
+/// The file index (file ID) of the file or folder at `path`, through a handle that only reads
+/// attributes. None when it cannot be opened. The ID stays the same across a rename on the same
+/// volume and is never the ID of a different file while the first one exists.
+pub fn file_index(path: &[u16]) -> Option<u64> {
+    let f = create_file(path, FILE_READ_ATTRIBUTES | SYNCHRONIZE, SHARE_ALL, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS).ok()?;
+    info_by_handle(&f).ok().map(|d| d.index)
 }
 
 /// GetFileSizeEx.
@@ -333,6 +345,7 @@ pub fn find_each(pattern: &[u16], large_fetch: bool, mut f: impl FnMut(&FindEntr
                 atime: ft(&fd.ftLastAccessTime),
                 mtime: ft(&fd.ftLastWriteTime),
                 size: ((fd.nFileSizeHigh as u64) << 32) | fd.nFileSizeLow as u64,
+                index: 0,
             },
         };
         if !f(&e) {

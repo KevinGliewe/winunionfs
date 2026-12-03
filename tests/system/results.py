@@ -6,13 +6,14 @@ r"""Turn the raw output of one test suite into the common result files.
     python results.py unit    <cargo-test-output> --suite NAME --out <dir> [--exit-code N]
 
     python results.py pytest --results <dir> --suites battery,battery-folder,extra --out docs\test-reports
+    python results.py nextest <cargo-test-output> --out docs\test-reports [--exit-code N]
 
 The first three forms write <dir>\<NAME>.json and <dir>\<NAME>.junit.xml and print one summary
 line. Exit code: 0 when every failed check is on the expected-failures list, 1 otherwise.
 
 The "pytest" form reads the <suite>.json files of the suites that ran and writes one StrictDoc
-test report per test module: battery, extra, rust and crash .pytest.junit.xml (see
-REPORT_GROUPS). Exit code 1 when a report could not be written.
+test report per test module: battery, extra, rust, crash, crashwin, kill and watchfault
+.pytest.junit.xml (see REPORT_GROUPS). Exit code 1 when a report could not be written.
 
 Common JSON format:
     {"suite", "source", "created", "expected_failures_file",
@@ -177,6 +178,10 @@ REPORT_GROUPS = {
     "extra": ("tests.system.extra_checks", ("extra",)),
     "rust": ("tests.system.rust_checks", ("rust",)),
     "crash": ("tests.system.crash_delete", ("crash",)),
+    "crashwin": ("tests.system.crash_windows", ("crashwin",)),
+    "kill": ("tests.system.random_kill", ("kill",)),
+    "watchfault": ("tests.system.watch_faults", ("watchfault",)),
+    "crosscheck": ("tests.system.format_crosscheck", ("crosscheck",)),
 }
 REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
 
@@ -244,6 +249,55 @@ def write_pytest_report(name, out_dir, results_dir, suites):
     return []
 
 
+def write_nextest_report(source, out_dir, crate, exit_code):
+    """Writes <out_dir>/unit.nextest.junit.xml from the text output of 'cargo test'.
+
+    StrictDoc reads JUnit files named *.nextest.junit.xml in the layout of cargo-nextest:
+    classname is the crate name and name is the test path inside the crate
+    (``union::crash_tests::kill_while_a_lower_file_is_renamed``). StrictDoc joins the two to the
+    Rust path of the test function (``winunionfs::union::crash_tests::...``) and links the result
+    to the requirements through the @relation marker in the function's doc comment.
+    cargo-nextest is not installed here; this file is written from libtest's own lines, in the
+    same layout. When cargo test failed outside a test (for example a build error), no report is
+    written and an old one is removed, so that no stale result stays."""
+    path = os.path.join(out_dir, "unit.nextest.junit.xml")
+    checks = [c for c in from_unit(source, exit_code) if c["id"] != "cargo-test"]
+    if not checks or (exit_code not in (None, 0) and not any(c["status"] == "FAIL" for c in checks)):
+        if os.path.exists(path):
+            os.remove(path)
+        print("unit.nextest.junit.xml not written: cargo test did not run to the end")
+        return 1
+    fails = sum(1 for c in checks if c["status"] == "FAIL")
+    skips = sum(1 for c in checks if c["status"] == "SKIP")
+    out = ['<?xml version="1.0" encoding="UTF-8"?>',
+           f'<testsuites name="nextest-run" tests="{len(checks)}" failures="{fails}" errors="0">',
+           f'  <testsuite name={quoteattr(crate)} tests="{len(checks)}" disabled="{skips}" errors="0" failures="{fails}">']
+    for c in checks:
+        head = f'    <testcase name={quoteattr(c["id"])} classname={quoteattr(crate)} time="0.000"'
+        if c["status"] == "FAIL":
+            out += [head + ">", '      <failure message="the test failed"/>', "    </testcase>"]
+        elif c["status"] == "SKIP":
+            out += [head + ">", "      <skipped/>", "    </testcase>"]
+        else:
+            out.append(head + "/>")
+    out += ["  </testsuite>", "</testsuites>", ""]
+    os.makedirs(out_dir, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(out))
+    print(f"unit.nextest.junit.xml: {len(checks)} tests, {fails} failed, {skips} skipped")
+    return 0
+
+
+def nextest_main(argv):
+    ap = argparse.ArgumentParser(description="write the StrictDoc (cargo-nextest layout) report of the unit tests")
+    ap.add_argument("source", help="the text output of 'cargo test'")
+    ap.add_argument("--out", required=True, help="folder for unit.nextest.junit.xml (docs/test-reports)")
+    ap.add_argument("--crate", default="winunionfs")
+    ap.add_argument("--exit-code", type=int, default=None)
+    args = ap.parse_args(argv)
+    return write_nextest_report(args.source, args.out, args.crate, args.exit_code)
+
+
 def pytest_main(argv):
     ap = argparse.ArgumentParser(description="write StrictDoc (pytest dialect) JUnit reports")
     ap.add_argument("--results", required=True, help="folder with the <suite>.json files")
@@ -268,6 +322,8 @@ def pytest_main(argv):
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "pytest":
         return pytest_main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "nextest":
+        return nextest_main(sys.argv[2:])
     ap = argparse.ArgumentParser(description="convert suite output into the common result files")
     ap.add_argument("kind", choices=("battery", "checks", "unit"))
     ap.add_argument("source")

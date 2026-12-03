@@ -28,6 +28,29 @@ pub fn line(msg: &str) {
     }
 }
 
+/// Writes every panic of the process to the log: the thread, the place and the message. Then the
+/// default hook runs (it prints to stderr, which a mount started without a console does not
+/// show). The log lock is only waited for 200 ms, so a panic while the log lock is held cannot
+/// hang the thread.
+/// @relation(OPEN-10)
+pub fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let p = info.payload();
+        let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
+        let place = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        let thread = std::thread::current();
+        let text = format!("{} panic in thread {} at {}: {}\n", crate::win::local_time(), thread.name().unwrap_or("(unnamed)"), place, msg);
+        if let Some(mut g) = LOG.try_lock_for(std::time::Duration::from_millis(200)) {
+            if let Some(f) = g.as_mut() {
+                let _ = f.write_all(text.as_bytes());
+                let _ = f.flush();
+            }
+        }
+        prev(info);
+    }));
+}
+
 pub fn verbose() -> bool {
     VERBOSE.load(Ordering::Relaxed)
 }

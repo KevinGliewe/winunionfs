@@ -16,7 +16,10 @@
 
 pub mod app;
 pub mod cli;
+pub mod crash;
+pub mod fault;
 pub mod fs;
+pub mod journal;
 pub mod log;
 pub mod memo;
 pub mod union;
