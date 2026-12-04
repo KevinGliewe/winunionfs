@@ -178,7 +178,7 @@ def fx3_journal_is_harmless_for_cpp():
     """FX3: an open delete intent in the journal does not disturb the C++ program, and after the
     C++ program has mounted, the stale intent does not delete anything.
 
-    @relation(REQ-FMT-05, REQ-FMT-04, scope=function)
+    @relation(REQ-FMT-06, REQ-FMT-04, scope=function)
     """
     base, up, lo = branches("fx3")
     before = len(bad)

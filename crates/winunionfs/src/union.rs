@@ -1463,7 +1463,9 @@ impl Union {
     }
 
     /// The second part of a copy-up: moves the temp copy into place in one step (removes it
-    /// when the move fails).
+    /// when the move fails). The crash point `copyup.after-place` comes right after the move, so
+    /// a test kill there sees every step that the caller did before this call (for a pending
+    /// delete: the `A` line), and none that it does after it.
     fn place_tmp(&self, tmp: &[u16], src_real: &[u16], dst_upath: &[u16], with_data: bool, replace: bool) -> R<()> {
         let dst = self.real_of(0, dst_upath);
         crash::point("copyup.after-temp");
@@ -1473,6 +1475,7 @@ impl Union {
             let _ = win::delete_file(tmp);
             return Err(io(e));
         }
+        crash::point("copyup.after-place");
         vlog!("copy-up{} {} -> {}", if with_data { "" } else { "(no data)" }, wstr::s(src_real), wstr::s(dst_upath));
         Ok(())
     }
@@ -1635,6 +1638,7 @@ impl Union {
             }
             return Err(io(e));
         }
+        crash::point("copyup.after-place");
         vlog!("copy-up dir {} (pending delete)", wstr::s(key));
         Ok(())
     }

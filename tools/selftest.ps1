@@ -41,6 +41,21 @@
 #       record names another winunionfs exe, unmount.ps1 leaves the process alone, keeps the
 #       record and exits with 1; with the right record it stops the process and removes the
 #       record (skipped when the exe is missing)
+#   P15 the rules of DS3 (disturb_checks.py scan) on prepared scratch trees: nothing is found in a
+#       tree with sources, editor files, the normal outputs and .git; each kind of thing of a
+#       test union (metadata folder, journal, markers, run and place markers, the lock file of a
+#       place, state file, mount logs, branch folders, a folder link) is found and named, also
+#       below .work\tp and .work\runs (only .work\mount is skipped); a folder mount point that
+#       only the reader's change events saw is found
+#   P16 the verdict of DS2 (disturb_checks.py verdict) on prepared records: it passes only when
+#       the reader ran the whole run and every other check passed; it fails for a reader that
+#       died, never started or made no walk, that opened nothing or failed most opens, saw no
+#       change, had an ended thread, stopped writing its statistics or stopped walking long
+#       before the end; for a failed or old result of another suite, for a failed DS1 or DS3;
+#       DS3 fails when the reader's events file is missing or shorter than its count of new
+#       names; without the reader DS2 and DS3 are skipped
+#   Not in the self-test (they need a full run; done by hand, see OPEN-29): DS3 with a real test
+#   place inside a repository, and DS2 with the real reader ended by its PID during a run.
 #
 # The scratch folder is <temp folder>\winunionfs-selftest-<pid>; it is removed at the end. A
 # scratch folder of an earlier self-test that was killed (its PID does not run pwsh any more) is
@@ -538,6 +553,175 @@ try {
     } else {
         Write-Host "SKIP P14 $ExePath is missing"
     }
+
+    # ---- P15: the rules of DS3 (disturb_checks.py scan) on prepared scratch trees, no mount.
+    # Each case is a tree that stands in for the repository; the rule must name what it found.
+    $scanTree = {
+        param([string]$Tree, [string]$Events = '')
+        $a = @('-I', '-X', 'utf8', $ds1, 'scan', '--repo', $Tree)
+        if ($Events) { $a += @('--events', $Events) }
+        $o = & $Python @a 2>&1 | Out-String
+        return @($LASTEXITCODE, $o)
+    }
+    $clean = Join-Path $Scratch 'ds3\clean'
+    foreach ($f in 'crates\x\src\new_file.rs', '.work\docs\html\index.html', '.work\results\kill.json', '.work\results\kill.convert.log',
+        '.work\coverage\summary.txt', 'docs\test-reports\kill.pytest.junit.xml', 'target\release\build\x\output',
+        '.venv\Lib\site-packages\x\__init__.py', '.work\docs-server\cache.json', 'notes\upper.txt', 'notes\lower.txt',
+        'docs\.~lock.x.sdoc#', '.git\objects\.unionfs\x', '.git\x_HIDDEN~', '.work\mount\pid-1.json', '.work\mount\mount-args.json') {
+        $p = Join-Path $clean $f
+        New-Item -ItemType Directory -Force (Split-Path -Parent $p) | Out-Null
+        Set-Content -LiteralPath $p 'x'
+    }
+    Set-Content -LiteralPath (Join-Path $clean '.work\check-system.log') "==================== lint ====================`nmounted: pid 1"
+    $r = & $scanTree $clean
+    Check 'P15' 'DS3 finds nothing in a tree with sources, editor files, the normal outputs and .git' ($r[0] -eq 0) ($r[1].Trim() -replace '\s+', ' ')
+    $mountLog = "08:18:29.794 loaded 0 whiteouts, 0 opaque markers from x`n08:18:29.797 mounted T:`n"
+    $cases = [ordered]@{
+        'the metadata folder of a union'       = @{ Dir = 'x\branches\upper\.unionfs' }
+        'a delete-intent journal'              = @{ File = 'x\delete-intents.log' }
+        'a whiteout marker'                    = @{ File = 'x\a.txt_HIDDEN~' }
+        'an opaque marker'                     = @{ File = 'x\d_OPAQUE~' }
+        'the marker file of a run folder'      = @{ File = 'x\.winunionfs-test-run' }
+        'the marker file of a test place'      = @{ File = 'x\.winunionfs-test-place' }
+        'the lock file of a test place'        = @{ File = 'x\.winunionfs-test-place.lock' }
+        'the marker file of the DS1 work folder' = @{ File = 'x\.ds1-work' }
+        'a state file of a test mount'         = @{ File = 'x\state\pid-4711.json' }
+        'a mount log (tools\mount.ps1)'        = @{ File = 'x\state\winunionfs-20261204-081829-687.log' }
+        'a mount log of a check script'        = @{ File = 'x\logs\CW1-0001.log' }
+        'a mount log (its text'                = @{ File = 'x\any-name.log'; Text = $mountLog }
+        'branch folders'                       = @{ Dir = 'x\lab\upper'; Dir2 = 'x\lab\lowerA' }
+        'a folder that is a link'              = @{ Junction = 'x\mnt' }
+    }
+    $k = 0
+    foreach ($what in $cases.Keys) {
+        $k++
+        $c = $cases[$what]
+        $tree = Join-Path $Scratch "ds3\case$k"
+        New-Item -ItemType Directory -Force (Join-Path $tree 'src') | Out-Null
+        Set-Content -LiteralPath (Join-Path $tree 'src\main.rs') 'x'
+        if ($c.Dir) { New-Item -ItemType Directory -Force (Join-Path $tree $c.Dir) | Out-Null }
+        if ($c.Dir2) { New-Item -ItemType Directory -Force (Join-Path $tree $c.Dir2) | Out-Null }
+        if ($c.File) {
+            $p = Join-Path $tree $c.File
+            New-Item -ItemType Directory -Force (Split-Path -Parent $p) | Out-Null
+            Set-Content -LiteralPath $p -Value $(if ($c.Text) { $c.Text } else { '' }) -NoNewline
+        }
+        if ($c.Junction) {
+            $target = Join-Path $Scratch "ds3\target$k"
+            New-Item -ItemType Directory -Force $target, (Split-Path -Parent (Join-Path $tree $c.Junction)) | Out-Null
+            New-Item -ItemType Junction -Path (Join-Path $tree $c.Junction) -Target $target | Out-Null
+        }
+        $r = & $scanTree $tree
+        Check 'P15' "DS3 finds $what" ($r[0] -eq 1 -and $r[1].Contains($what)) ($r[1].Trim() -replace '\s+', ' ')
+        if ($c.Junction) { [IO.Directory]::Delete((Join-Path $tree $c.Junction), $false) }   # the link only
+    }
+    # Only .work\mount is skipped (the state of a union mounted by hand), not the rest of .work:
+    # a test place in .work (as with -AllowTestRootInRepo) and the old layout .work\runs must be found.
+    foreach ($rel in '.work\tp\battery\branches\upper\.unionfs', '.work\runs\battery\branches\upper\.unionfs') {
+        $k++
+        $tree = Join-Path $Scratch "ds3\case$k"
+        New-Item -ItemType Directory -Force (Join-Path $tree $rel), (Join-Path $tree '.work\mount') | Out-Null
+        $r = & $scanTree $tree
+        Check 'P15' "DS3 finds the metadata folder of a union below $(($rel -split '\\')[0..1] -join '\')" (
+            $r[0] -eq 1 -and $r[1].Contains('the metadata folder of a union')) ($r[1].Trim() -replace '\s+', ' ')
+    }
+    # The reader's new names: a folder mount point that was gone at the end of the run, and a new
+    # source file (no finding).
+    $evTree = Join-Path $Scratch 'ds3\events'
+    New-Item -ItemType Directory -Force (Join-Path $evTree 'src') | Out-Null
+    $evOk = Join-Path $Scratch 'ds3\events-ok.txt'
+    Set-Content -LiteralPath $evOk -Value ("20`t" + (Join-Path $evTree 'src\new.rs') + "`ngone`t" + (Join-Path $evTree '.work\docs\a.html'))
+    $r = & $scanTree $evTree $evOk
+    Check 'P15' 'DS3 finds nothing in new names of a source file and of the docs output' ($r[0] -eq 0) ($r[1].Trim() -replace '\s+', ' ')
+    $evBad = Join-Path $Scratch 'ds3\events-bad.txt'
+    Set-Content -LiteralPath $evBad -Value ("410`t" + (Join-Path $evTree 'x\mnt'))
+    $r = & $scanTree $evTree $evBad
+    Check 'P15' 'DS3 finds a folder mount point that only the change events saw' ($r[0] -eq 1 -and $r[1].Contains('a folder that is a link') -and $r[1].Contains('change event')) ($r[1].Trim() -replace '\s+', ' ')
+
+    # ---- P16: the verdict of DS2 (disturb_checks.py verdict) on prepared records, no mount: a
+    # reader that died, never started, made no walk; another check that failed or is older than
+    # the run; no reader at all (then DS2 and DS3 are skipped).
+    $vd = Join-Path $Scratch 'ds2'
+    $vResults = Join-Path $vd 'results'
+    New-Item -ItemType Directory -Force $vResults | Out-Null
+    $now = (Get-Date).AddSeconds(-5).ToString('s')
+    $good = @{ suite = 'x'; created = (Get-Date).ToString('s'); unexpected_failures = @() }
+    foreach ($s in 'unit', 'battery') { $good | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $vResults "$s.json") }
+    $vStats = Join-Path $vd 'stats.json'
+    $vDs1 = Join-Path $vd 'ds1.json'
+    @{ checks = @(@{ id = 'DS1'; title = 't'; status = 'PASS'; detail = ''; function = 'ds1_merged_folder_renames_while_the_repository_is_read' }) } |
+        ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $vDs1
+    $vEvents = Join-Path $vd 'new-names.txt'
+    $verdict = {
+        param([hashtable]$Change, [int]$Walks = 2, [string]$Tree = $clean, [string]$Ds1Status = 'PASS', [string]$Bad = '',
+            [hashtable]$Stats = @{}, [string]$Events = 'ok')
+        $e = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0
+        $rec = [ordered]@{ reader = $true; why_off = ''; started = $true; pid = 1234; seen_before_first_mount_suite = $true
+            first_mount_suite = 'battery'; alive_after_last_suite = $true; last_suite = 'disturb'; run_started = $now
+            suites = @('unit', 'battery', 'disturb'); stats = $vStats; events = $vEvents; started_at = $e - 100; stopped_at = $e }
+        foreach ($key in $Change.Keys) { $rec[$key] = $Change[$key] }
+        $st = [ordered]@{ pid = 1234; seconds = 99; walks = $Walks; folders = 5; files = 7; failed_opens = 0; change_events = 3
+            new_names = 2; started_at = $e - 100; updated_at = $e - 1; last_walk_at = $e - 10; dead_threads = @() }
+        foreach ($key in $Stats.Keys) { $st[$key] = $Stats[$key] }
+        $st | ConvertTo-Json | Set-Content -LiteralPath $vStats
+        Remove-Item -LiteralPath $vEvents -ErrorAction SilentlyContinue
+        if ($Events -eq 'ok') {
+            Set-Content -LiteralPath $vEvents -Value ("20`t" + (Join-Path $Tree 'src\a.rs') + "`n20`t" + (Join-Path $Tree 'src\b.rs'))
+        }
+        $d1 = Get-Content -LiteralPath $vDs1 -Raw | ConvertFrom-Json
+        $d1.checks[0].status = $Ds1Status
+        $d1 | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $vDs1
+        $bf = Join-Path $vResults 'battery.json'
+        $b = $good.Clone()
+        if ($Bad -eq 'failed') { $b.unexpected_failures = @('W6') }
+        if ($Bad -eq 'old') { $b.created = (Get-Date).AddHours(-1).ToString('s') }
+        $b | ConvertTo-Json | Set-Content -LiteralPath $bf
+        $recFile = Join-Path $vd 'record.json'
+        $rec | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $recFile
+        $out = Join-Path $vd 'out.json'
+        Remove-Item -LiteralPath $out -ErrorAction SilentlyContinue
+        $null = & $Python -I -X utf8 $ds1 verdict --record $recFile --repo $Tree --results $vResults --ds1 $vDs1 --json $out 2>&1
+        $st = @{}
+        if (Test-Path -LiteralPath $out) { foreach ($c in (Get-Content -LiteralPath $out -Raw | ConvertFrom-Json).checks) { $st[$c.id] = "$($c.status): $($c.detail)" } }
+        return $st
+    }
+    $v = & $verdict @{}
+    Check 'P16' 'DS2 and DS3 pass when the reader ran the whole run and all checks passed' ("$($v.DS2)".StartsWith('PASS') -and "$($v.DS3)".StartsWith('PASS')) "DS2 $($v.DS2) | DS3 $($v.DS3)"
+    $v = & $verdict @{ alive_after_last_suite = $false }
+    Check 'P16' 'DS2 fails when the reader did not run any more after the last suite' ("$($v.DS2)" -match '^FAIL: .*did not run any more') "$($v.DS2)"
+    $v = & $verdict @{ started = $false; start_error = 'test' }
+    Check 'P16' 'DS2 fails when the reader never started' ("$($v.DS2)" -match '^FAIL: .*did not start') "$($v.DS2)"
+    $v = & $verdict @{} -Walks 0
+    Check 'P16' 'DS2 fails when the reader made no full walk' ("$($v.DS2)" -match '^FAIL: .*no full walk') "$($v.DS2)"
+    $v = & $verdict @{} -Bad 'failed'
+    Check 'P16' 'DS2 fails when another check of the run failed' ("$($v.DS2)" -match '^FAIL: .*suite battery failed: W6') "$($v.DS2)"
+    $v = & $verdict @{} -Bad 'old'
+    Check 'P16' 'DS2 fails when a result file is older than the run' ("$($v.DS2)" -match '^FAIL: .*older than this run') "$($v.DS2)"
+    $v = & $verdict @{} -Ds1Status 'FAIL'
+    Check 'P16' 'DS2 fails when DS1 failed' ("$($v.DS2)" -match '^FAIL: .*DS1 did not pass') "$($v.DS2)"
+    $v = & $verdict @{} -Tree (Join-Path $Scratch 'ds3\case1')
+    Check 'P16' 'DS3 fails on a tree with a union folder, and DS2 with it' ("$($v.DS3)" -match '^FAIL: ' -and "$($v.DS2)" -match '^FAIL: .*DS3 did not pass') "DS3 $($v.DS3) | DS2 $($v.DS2)"
+    # the reader looked alive, but its own statistics show that it did not read the repository
+    $v = & $verdict @{} -Stats @{ folders = 0; files = 0; failed_opens = 4113078 }
+    Check 'P16' 'DS2 fails when the reader opened nothing (a wrong folder)' ("$($v.DS2)" -match '^FAIL: .*opened no folder') "$($v.DS2)"
+    $v = & $verdict @{} -Stats @{ failed_opens = 100 }
+    Check 'P16' 'DS2 fails when most opens of the reader failed' ("$($v.DS2)" -match '^FAIL: .*failed to open 100') "$($v.DS2)"
+    $v = & $verdict @{} -Stats @{ change_events = 0 }
+    Check 'P16' 'DS2 fails when the reader saw no change event' ("$($v.DS2)" -match '^FAIL: .*saw no change') "$($v.DS2)"
+    $v = & $verdict @{} -Stats @{ dead_threads = @('walker') }
+    Check 'P16' 'DS2 fails when a thread of the reader had ended' ("$($v.DS2)" -match '^FAIL: .*threads of the reader had ended: walker') "$($v.DS2)"
+    $e0 = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0
+    $v = & $verdict @{} -Stats @{ updated_at = $e0 - 40 }
+    Check 'P16' 'DS2 fails when the last statistics are older than the end of the run' ("$($v.DS2)" -match '^FAIL: .*last statistics were written') "$($v.DS2)"
+    $v = & $verdict @{} -Stats @{ started_at = $e0 - 300; last_walk_at = $e0 - 200 }
+    Check 'P16' 'DS2 fails when the last full walk ended long before the end of the run' ("$($v.DS2)" -match '^FAIL: .*last full walk ended') "$($v.DS2)"
+    $v = & $verdict @{} -Events 'missing'
+    Check 'P16' 'DS3 fails when the change events of the reader are missing' ("$($v.DS3)" -match '^FAIL: .*change events are missing') "$($v.DS3)"
+    $v = & $verdict @{} -Stats @{ new_names = 5 }
+    Check 'P16' 'DS3 fails when the events file has fewer lines than new names' ("$($v.DS3)" -match '^FAIL: .*2 lines, but the reader counted 5') "$($v.DS3)"
+    $v = & $verdict @{ reader = $false; why_off = 'this run used -NoReader: without the reader it does not prove OPEN-29' }
+    Check 'P16' 'without the reader DS2 and DS3 are skipped and say that the run does not prove OPEN-29' (
+        "$($v.DS2)" -match '^SKIP: .*does not prove OPEN-29' -and "$($v.DS3)" -match '^SKIP: ') "DS2 $($v.DS2) | DS3 $($v.DS3)"
 }
 catch { Check 'ERR' "the self-test stopped: $($_.Exception.Message)" $false }
 finally {

@@ -131,7 +131,9 @@ $TestPlaceLockName = '.winunionfs-test-place.lock'
 # mount point, and CreateProcess refuses a working folder of 260 characters or more (a place of
 # 247 characters failed, 2026-12-04).
 $TestPlaceMaxLength = 160
-$TestRunNames = @('battery', 'battery-folder', 'extra', 'rust', 'crash', 'crashwin', 'kill', 'watchfault', 'disturb', 'crosscheck')
+# The run folders: one per mount suite, and "reader" (the files of the reader of a run of all
+# suites, checks DS2 and DS3).
+$TestRunNames = @('battery', 'battery-folder', 'extra', 'rust', 'crash', 'crashwin', 'kill', 'watchfault', 'disturb', 'crosscheck', 'reader')
 
 # Order: the parameter (-TestRoot), the environment variable WINUNIONFS_TEST_ROOT (it can be set in
 # tools\local-env.ps1), else <temp>\winunionfs-tests (the temp folder of the user, found at run

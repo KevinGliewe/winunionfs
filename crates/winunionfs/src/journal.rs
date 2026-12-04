@@ -53,8 +53,9 @@ use std::os::windows::fs::FileExt;
 
 use crate::win::{self, W};
 
-/// The file name of the journal inside the copy-up temp folder.
-/// @relation(REQ-FMT-05)
+/// The file name of the journal inside the copy-up temp folder (the folder that both versions
+/// remove when they mount, so the C++ version never sees the journal).
+/// @relation(REQ-FMT-05, REQ-FMT-06)
 pub const JOURNAL_FILE: &str = "delete-intents.log";
 
 /// The journal is cut back when it is larger than this and more than 4 times larger than the

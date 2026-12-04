@@ -6,6 +6,113 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Findings of the confirmation of the close-out round of M1
+
+Two confirmers examined the close-out round. What was fixed:
+
+#### Added
+
+- Crash point `copyup.after-place`: inside the move of a copy into place (`place_tmp`, and the
+  move of the folder of a pending delete), right after the move. A build that writes the `A`
+  line of a pending delete after the move instead of before it (fault C6 of the confirmer)
+  passed every test of the gate; it now fails the unit test
+  `a_pending_delete_survives_a_kill_while_its_entry_moves` and RK2.
+- RK2 directed rounds 36 and 37: a pending delete copied up by a write, killed at
+  `copyup.after-place#1`; a pending delete (no change) of a file in upper and lower, killed in
+  its Cleanup at `delete.after-whiteout#1`. Round 37 finds a delete that removes the upper entry
+  before the whiteout (C4) and an intent that is closed before the delete is done (C8, the
+  real form of F17). `tools\test.ps1 -KillPoints` has the default 37.
+- `disturb.py --watch-new-only` (used by the reader of a run of all suites): a change event
+  opens only a name that no walk has listed. The reader no longer opens names below the
+  `--skip` folders (`.git`, `.venv`, `target`) at a change event.
+- Self-test: P15 also finds the lock file of a test place and union folders below `.work\tp`
+  and `.work\runs`; P16 has 8 more cases for the new DS2 and DS3 rules.
+
+#### Changed
+
+- Every directed round of RK2 starts on fresh branches (before: only the first).
+- RK2 fails when a round does not end at its crash point (before, such a round passed and was
+  only counted). A violation in a directed round fails also with `-Open23 expected`.
+- The old directed round 36 (two deletes, killed in the Cleanup of the second) is gone. Its
+  teeth against F17 came from a crash point that the F17 build itself added; without that
+  point it did not find the fault (C8 of the confirmer).
+- DS2 also fails when the reader opened nothing or failed most opens, saw no change event,
+  had an ended thread, wrote its last statistics more than 15 s before the end of the last
+  suite, or finished its last walk long before it. A walk counts only when the repository
+  folder could be listed. The reader ends itself with exit code 3 when one of its threads
+  ends.
+- DS3 also fails when the reader's events file is missing or shorter than its count of new
+  names.
+
+#### Fixed
+
+- `tools\test.ps1` stopped the launcher process of the reader by its PID and name only; it now
+  also compares the start time.
+- A stop of `tools\test.ps1` with Ctrl+C (or a stop of the pipeline) in a session that goes on
+  left the reader running and the test place locked; the reader is now stopped and the lock
+  released in a `finally` block.
+- The reader made saves fail that rename a temp file over a file of the repository, and cargo's
+  renames in `target\debug\incremental`, because it opened every changed name for 20 ms.
+
+### Close-out round of M1: the reader in the gate (OPEN-29) and the split of REQ-FMT-05
+
+#### Added
+
+- `tools\test.ps1 -Suite all` (and so `tools\check.ps1 -System`) starts a reader before the
+  first suite: `disturb.py` on the repository tree with the settings of DS1 (it walks the tree
+  and opens each new or changed name for 20 ms; it only reads; since the confirmation, see
+  above, it opens at a change event only new names). It runs in the kill-on-close job of
+  `test.ps1` when that was started with `pwsh -File`, ends with it (`--parent-pid`), and writes its statistics and the new names
+  it saw to `<test place>\reader`. After the last suite `test.ps1` ends it by its PID.
+  `disturb.py` got `--events`, `--parent-pid` and more statistics. It no longer stops when the
+  rewrite of its statistics file fails (a rename over a file that another handle has open); in
+  a teeth run with the test place inside a repository clone the reader died after 7 s, most
+  likely for this reason (its error output was not kept then; `test.ps1` now keeps it in
+  `<test place>\reader\reader.err`, and DS2 names it).
+- Check DS2 (suite `disturb`, OPEN-29): passes only when the reader started before the first
+  mount suite, still ran after the last one, finished at least one full walk, and every other
+  check of the run passed. A reader that died or never started is a FAIL.
+- Check DS3 (suite `disturb`, OPEN-29): nothing of a test union is below the repository after
+  the run (metadata folder, journal, markers, run and place markers, state files and logs of
+  test mounts, branch folders, folder links). It reads the reader's new names and walks the tree
+  after the run.
+- `tools\test.ps1 -NoReader`: a run of all suites without the reader; DS2 and DS3 are then
+  skipped, and such a run does not prove OPEN-29. `tools\check.ps1` never uses it.
+- Self-test P15 (the DS3 rules on prepared trees) and P16 (the DS2 verdict on prepared
+  records); the self-test had 83 checks then (94 after the confirmation).
+- REQ-FMT-06: the sentence about the earlier C++ program ("The file shall not disturb the
+  earlier C++ program, and an intent shall never be applied after the C++ program has mounted
+  the branches.") moved there from REQ-FMT-05, with its test FX3 (milestone M0, Implemented:
+  the gate cannot run the C++ program). Decision of the lead.
+- Unit tests for the parts of REQ-FMT-05 that had no test: the exact bytes of the writer, the
+  cut-back by a rename, the place of the journal and its delete sharing through the union, a
+  damaged journal at mount time, an unknown line form. CW14 also checks the journal of the
+  running exe (place, `I` and `D` lines, a delete from outside fails).
+
+#### Changed
+
+- OPEN-29 and REQ-FMT-05 are Verified (numbers in their COMMENT).
+
+### Close-out round of M1: the random-kill gate (OPEN-24)
+
+#### Changed
+
+- RK2 of `random_kill.py` has 4 directed rounds after its 32 rounds, and `tools\test.ps1
+  -KillPoints` had the default 36 (was 32; 37 since the confirmation). A directed round starts on fresh branches; one
+  thread makes fixed changes, and the round ends at a fixed crash point, so it is the same in
+  every run: a pending delete renamed through its handle (killed after the copy-up and after the
+  whiteout of the old name), a pending delete renamed with replace over another file (killed
+  before the move), and two deletes (killed in the Cleanup of the second). The suite `kill` with
+  the gate defaults takes about 30 s.
+- OPEN-24 is Verified. Fault builds of 0d3f8ba, 3 gate runs each: the suite now finds the 12
+  builds that take out an M1 fix with an effect after a kill, 3 of 3 runs each. Before, it found
+  the missing `A` line before the copy-up under the old name in a rename in 1 of 3 runs, the
+  missing file ID check of the repair in 0 of 3, and an intent closed before its delete was
+  complete in 2 of 3. (Correction from the confirmation: that last build added a crash point of
+  its own, and only that point let round 36 find it; see the section above.) Three more fault
+  builds take out parts of M1 fixes that change no view
+  after a kill; no kill test can find them (details in OPEN-24).
+
 ### Findings of the second M1 check round
 
 #### Added

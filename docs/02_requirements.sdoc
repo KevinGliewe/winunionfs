@@ -732,7 +732,10 @@ step always shows "old", a kill after the last step "new".
         name): an ``A`` line gives the intent the identity of the entry after
         that move (REQ-FMT-05); a lower-only folder is made in the temp
         folder first, so its file ID is known; then the steps of the row;
-        ``[copyup.after-move]``, ``[copyup.stream.after-move]`` (the main
+        ``[copyup.after-place]`` is inside the move of a copy into place,
+        right after the move (so a step that must come before the move
+        shows there when it comes after it); ``[copyup.after-move]``,
+        ``[copyup.stream.after-move]`` (the main
         file of a named stream) and ``[rename.before-rekey]`` are after the
         last step on disk; last: a new ``I`` line names only the new identity
       - the view of the row; the next mount finds the entry under one of the
@@ -1577,7 +1580,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: REQ-FMT-05
-STATUS: Implemented
+STATUS: Verified
 MILESTONE: M1
 TITLE: Delete-intent journal
 STATEMENT: >>>
@@ -1594,37 +1597,102 @@ last line
 without its newline, and a line that does not parse or names a path that
 WinFsp cannot send (a control character, a path that does not start with
 ``\``), shall be ignored, and a damaged file shall never stop the mount. A
-build that does not know a line form shall ignore it (builds before the
-``A`` line do: they then see only the ``I`` line, whose identity check can
-only refuse the delete). The
+build that does not know a line form shall ignore it, so that its identity
+check can only refuse the delete. The
 file shall be cut back when it grows, also while intents stay open (then to
 the records of the open intents, written to a new file that replaces the
 journal in one rename), and it shall be open without delete sharing while the
-union is mounted, so it cannot be removed from outside. The file shall not
-disturb the earlier C++ program, and an intent shall never be applied after
-the C++ program has mounted the branches.
+union is mounted, so it cannot be removed from outside.
 <<<
 VERIFICATION: >>>
-Test: the unit tests ``journal::tests`` (format, torn last line, damaged
-lines, compaction with no intent open and with one intent open over 20 000
-others, the open journal cannot be deleted, ``A`` lines: parse rules, written
-only for an open intent, kept by a cut-back);
-FX3 in ``format_crosscheck.py`` (an open intent in the journal; the C++
-program mounts, works normally and removes the temp folder with the journal;
-then this program mounts and does not apply the old intent).
+Each part of the statement and the linked tests of the gate that prove it
+(unit tests in ``src\journal\tests.rs`` and ``src\union``, CW14 of the suite
+``crashwin``):
+
+- The file and its place (``.unionfs\.copyup_TMP~\delete-intents.log`` of the
+  upper branch): ``the_union_keeps_its_journal_in_the_documented_file``
+  (through the union core); CW14 (the running exe, read in the upper branch).
+- UTF-8 text lines in the four forms ``I .. U``, ``I .. L -``, ``A`` and
+  ``D``: ``writer_puts_the_documented_lines_in_the_file`` (the exact bytes,
+  with a non-ASCII name); ``the_union_keeps_its_journal_in_the_documented_file``
+  (``I`` with ``U`` and with ``L -``, then ``D``, written by the union); CW14
+  (``I .. U .. u:`` and ``D`` written by the exe); the parser reads the forms:
+  ``parse_keeps_only_open_intents``, ``also_lines_add_identities_to_an_open_intent``.
+- ``<path>`` as ``u:`` and the text or ``x:`` and the UTF-16 code units in
+  hex: ``writer_puts_the_documented_lines_in_the_file`` (both forms written),
+  ``paths_round_trip``.
+- A later ``I`` line replaces the earlier one and its ``A`` lines:
+  ``parse_keeps_only_open_intents``, ``also_lines_add_identities_to_an_open_intent``,
+  ``also_lines_on_disk_and_through_a_cut_back``.
+- An ``A`` line for a number that is not open is ignored:
+  ``also_lines_add_identities_to_an_open_intent`` (reader);
+  ``also_lines_on_disk_and_through_a_cut_back`` and
+  ``journal_without_open_intents_is_cut_to_zero_bytes_on_disk`` (the writer
+  writes none).
+- A last line without its newline is ignored: ``parse_keeps_only_open_intents``,
+  ``open23_also_lines_byte_accounting_through_cut_backs``,
+  ``a_damaged_journal_does_not_stop_the_mount``.
+- A line that does not parse, or that names a path with a control character
+  or one that does not start with ``\``, is ignored:
+  ``parse_keeps_only_open_intents``, ``damaged_lines_are_ignored_without_panic``,
+  ``a_damaged_journal_does_not_stop_the_mount``.
+- A damaged file never stops the mount: ``a_damaged_journal_does_not_stop_the_mount``
+  (bytes that are not UTF-8, a NUL, a control character, unknown forms, a
+  torn line; the good line is finished and the union works).
+- An unknown line form is ignored, and then the identity check can only
+  refuse the delete: ``writer_puts_the_documented_lines_in_the_file`` (``Z``
+  lines change nothing), ``an_unknown_line_form_can_only_refuse_the_delete``
+  (the ``A`` line of a moved entry written as ``Z``: nothing is deleted; as
+  ``A``: the moved entry is deleted).
+- The cut-back, also while intents stay open, to the records of the open
+  intents in a new file that replaces the journal by a rename:
+  ``journal_file_round_trip_and_compaction``,
+  ``journal_without_open_intents_is_cut_to_zero_bytes_on_disk``,
+  ``journal_is_cut_back_while_an_intent_stays_open``,
+  ``open23_also_lines_byte_accounting_through_cut_backs``,
+  ``cut_back_with_open_intents_replaces_the_file_by_a_rename`` (a new file ID
+  after the cut-back, no ``.new`` file left).
+- Open without delete sharing while the union is mounted:
+  ``journal_is_cut_back_while_an_intent_stays_open`` (the journal object);
+  ``the_union_keeps_its_journal_in_the_documented_file`` (a delete and a
+  rename from outside fail while the union holds the journal); CW14 (a delete
+  of the file of the running exe fails with error 32).
 <<<
 RATIONALE: >>>
 Both programs remove the copy-up temp folder when they mount. So the journal
 needs no new name in the format, it is invisible to the C++ program, and it
-cannot outlive a mount of that program. The text form is easy to read when
-something goes wrong.
+cannot outlive a mount of that program (REQ-FMT-06). The text form is easy to
+read when something goes wrong. The rule for an unknown line form is what lets
+an older build read a newer journal: builds before the ``A`` line see only the
+``I`` line, whose identity check can only refuse the delete (shown by hand
+once, see the COMMENT).
 <<<
 COMMENT: >>>
 New in M1. The unit tests passed and FX3 passed on 2026-12-03 with the C++
-program of the lab. The status is Implemented and not Verified because FX3
-needs the C++ program, which is not in this repository, so the default check
-does not run it. After a C++ mount the open intents are gone: such a delete
-can then be lost again, as before M1, but nothing wrong is deleted.
+program of the lab.
+
+Split on 2026-12-04 (decision of the lead): the last sentence of the
+statement, "The file shall not disturb the earlier C++ program, and an intent
+shall never be applied after the C++ program has mounted the branches.",
+moved to REQ-FMT-06 together with its test FX3, because the gate cannot run
+FX3 (the C++ program is not in this repository). This requirement now states
+only the journal file and its format. On the same day the parenthesis "builds
+before the ``A`` line do: they then see only the ``I`` line, whose identity
+check can only refuse the delete" moved from the statement to the RATIONALE:
+it describes older builds, which no test of the gate can run; the rule
+itself ("a build that does not know a line form shall ignore it, so that its
+identity check can only refuse the delete") stays in the statement and has a
+test of this build. New tests for the parts that had none:
+``writer_puts_the_documented_lines_in_the_file``,
+``cut_back_with_open_intents_replaces_the_file_by_a_rename``,
+``the_union_keeps_its_journal_in_the_documented_file``,
+``a_damaged_journal_does_not_stop_the_mount``,
+``an_unknown_line_form_can_only_refuse_the_delete``, and the journal part of
+the CW14 control. Before, the place of the file, the exact bytes of the
+writer, the replacement by a rename, a damaged file at mount time and the
+delete sharing of the mounted union had no linked test. All linked tests
+passed in five runs in a row of ``tools\check.ps1 -System`` on 2026-12-04, so
+the status is Verified.
 
 The ``A`` line is new on 2026-12-04 (OPEN-23). By hand, once: a journal with
 ``I 1 L - u:\a.txt``, two ``A`` lines that name the file ID of the upper file
@@ -1632,6 +1700,44 @@ The ``A`` line is new on 2026-12-04 (OPEN-23). By hand, once: a journal with
 with ``a.txt`` hidden by a whiteout. The exe built from 0cce605 (before the
 ``A`` line) mounted it, logged "Gone" and deleted nothing; this build
 deleted ``b.txt`` and nothing else.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G4
+
+[REQUIREMENT]
+UID: REQ-FMT-06
+STATUS: Implemented
+MILESTONE: M0
+TITLE: The delete-intent journal and the C++ version
+STATEMENT: >>>
+The file shall not disturb the earlier C++ program, and an intent shall never
+be applied after the C++ program has mounted the branches.
+<<<
+VERIFICATION: >>>
+Test: FX3 in ``format_crosscheck.py`` (suite ``crosscheck`` of
+``tools\test.ps1`` with ``-CppExe``): this program is ended at the crash point
+``cleanup.before-delete``, so a reported delete is open in the journal; the
+C++ program mounts the same branches, works normally and removes the copy-up
+temp folder with the journal; it changes the file; then this program mounts
+and does not apply the old intent.
+<<<
+RATIONALE: >>>
+"The file" is the delete-intent journal of REQ-FMT-05. It lies in the copy-up
+temp folder, which both programs remove when they mount, so the C++ program
+never sees it, and a journal cannot outlive a mount of that program.
+<<<
+COMMENT: >>>
+Split from REQ-FMT-05 on 2026-12-04 (decision of the lead): this was the last
+sentence of REQ-FMT-05, and FX3 was its test. It has the milestone of
+REQ-FMT-04, the other requirement whose tests need the C++ program.
+
+FX3 passed by hand on 2026-12-03 and again on 2026-12-04 with the C++ program
+of the lab (suite ``crosscheck``, FX1 to FX3 passed). The status is
+Implemented and not Verified: the C++ program is not part of this repository,
+so the gate (``tools\check.ps1 -System``) does not run FX3, and its result
+cannot be required there. After a C++ mount the open intents are gone: such a
+delete can then be lost again, as before M1, but nothing wrong is deleted.
 <<<
 RELATIONS:
 - TYPE: Parent

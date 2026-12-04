@@ -31,6 +31,10 @@ TITLE: M0 Foundation
 STATEMENT: >>>
 Scope: the repository, the imported code, the imported tests, and this
 tracking. All requirements that the lab version already meets belong to M0.
+Also in M0: the checks together with the earlier C++ program (REQ-FMT-04 and
+REQ-FMT-06; REQ-FMT-06 is about the journal, which is new in M1). They need
+that program, which is not part of the repository, so the gate cannot run
+them; they stay Implemented until a gate can run them.
 
 Done when: every M0 requirement is Verified. The code builds in the
 repository and the system tests run here. The M0 requirements with the status
@@ -110,6 +114,48 @@ State on 2026-12-04, after the second check round of M1: no status changed.
 CW18 now proves the ``NAME#N`` part of REQ-CRASH-05; the self-test caught 18
 of the 20 script mutations of the first round (P14 got one more check); the
 texts on the error codes below a hiding file (OPEN-31) were corrected.
+
+State on 2026-12-04, close-out round of M1: OPEN-24 is Verified, so 15 of the
+17 items are Verified. RK2 got 4 directed rounds (36 rounds by default); with
+the gate defaults the suite found each of the 12 fault builds that take out an
+M1 fix with an effect after a kill, 3 of 3 runs each (F3, F7 and F17 of the
+checker were found only by chance before). OPEN-29 and REQ-FMT-05 stay
+Implemented for the reasons above.
+
+Decision on 2026-12-04 (lead): the last sentence of REQ-FMT-05 ("The file
+shall not disturb the earlier C++ program, and an intent shall never be
+applied after the C++ program has mounted the branches.") moved, with its
+test FX3, to the new requirement REQ-FMT-06 (milestone M0, next to REQ-FMT-04,
+status Implemented). Why: FX3 needs the earlier C++ program, which is not part
+of the repository, so the gate cannot run it. REQ-FMT-05 now states only the
+journal file and its format, and it stays in M1. Effect: the rule about the
+C++ program is no longer part of M1, so M1 can be done while that rule is
+checked only by hand (FX3). This decision is recorded only here; the
+confirmation of the close-out round could not check it in another place.
+
+State on 2026-12-04, end of the close-out round: M1 is done. All 17 items are
+Verified. What "done" rests on: every item has linked tests that passed in
+``tools\check.ps1 -System`` (five runs in a row printed CHECK PASSED, with
+``progress.py --require-passing-tests``); OPEN-24 rests on the teeth check of
+the random-kill gate (fault builds, see OPEN-24); OPEN-29 now rests on DS2 and
+DS3, which run in every full check with a reader on the repository, and on
+self-test checks P15 and P16 (teeth by hand: see OPEN-29); REQ-FMT-05 rests on
+unit tests and CW14, one or more for each part of its statement (see its
+VERIFICATION). The threat is a kill of the process. Open outside M1: OPEN-20
+(power loss), OPEN-21 (a named stream, a journal that cannot be written),
+OPEN-27 (a pending folder delete whose new child came and went), OPEN-30 (a
+program that reads the test place itself), and REQ-FMT-06 (M0, needs the C++
+program).
+
+State on 2026-12-04, after the confirmation of the close-out round: M1 is
+NOT done. OPEN-24 and OPEN-29 are Implemented again. A confirmer showed that
+the gate missed two M1 step-order faults (the ``A`` line after the copy-up
+move; the upper entry removed before the whiteout) and that the old round 36
+found F17 only through a crash point that its own build added; and that DS2
+passed for a reader that had stopped reading. The fixes are in (new crash
+point ``copyup.after-place``, RK2 rounds 36 and 37, a missed crash point fails
+RK2, stricter DS2 and DS3), but their teeth runs and the gate runs were not
+finished in that round (see the change log).
 
 OPEN-17 (unit tests) runs alongside all milestones. It is placed in M1 because
 the crash fixes change the order of steps in the core logic, and that change

@@ -9,11 +9,20 @@ mount the merged view is compared with a model.
 RK1 (--kills N, default 20): each round mounts, compares the view with the model, starts the
 worker threads (--threads, default 4), waits a random time (5 to 250 ms) and kills the process
 (TerminateProcess on the PID this script started). RK2 (--point-rounds N, default 0; tools\test.ps1
-runs 32 with --point-seed 1) is a fixed-seed part: each round mounts with --test-crash-at NAME#N
-(the 16 crash points in turn, so each one twice in 32 rounds, N from 1 to 3), the workers' choices come from the point seed (not
-from --seed), the operations that reach NAME get 8 times their weight, and the workers run until
-the process ends itself there (or is killed after 3 s). The random kills alone hit the short
-windows of some M1 fixes too rarely (see OPEN-24); RK2 found each of them within its first 26 rounds.
+runs 37 with --point-seed 1) is a fixed-seed part. Rounds 1 to 32: each round mounts with
+--test-crash-at NAME#N (16 crash points in turn, so each one twice, N from 1 to 3 from the
+point seed), the workers' choices come from the point seed (not from --seed), the operations that
+reach NAME get 8 times their weight, and the workers run until the process ends itself there (or
+is killed after 3 s). Rounds 33 to 37 are directed rounds (SCENARIOS): each starts on fresh
+branches, one thread runs fixed changes and the round ends at a fixed NAME#N, so these rounds are
+the same in every run: a pending delete renamed through its handle (killed after the copy-up and
+after the whiteout of the old name), a pending delete renamed with replace over another file (the
+repair must check the file ID, not only the name), a pending delete copied up by a write (killed
+right after the copy moved into place), and a pending delete of a file in upper and lower (killed
+in its Cleanup after the whiteout). More rounds repeat this schedule. RK2 fails when a round does
+not end at its crash point (in the round or in the mount-time repair before it), and a violation
+in a directed round always fails. The random kills alone hit the short windows of the M1 fixes too
+rarely (see OPEN-24); the teeth check of OPEN-24 lists which round finds which fault build.
 An exe without that option (the exe built before M1) gets SKIP for RK2.
 
 Each thread works only in its own zone folder (z0, z1, ...; in upper and lower), so the threads
@@ -60,7 +69,8 @@ Violation classes:
   lost        a name whose delete is done (see above) is back
   open23      a name whose pending SetDelete was followed by a copy-up (write, truncate, attribute
               or time change of a lower-only file, write to a named stream of a lower file) or a
-              rename is back (OPEN-23; --open23 expected: reported, not a failure)
+              rename is back (OPEN-23; --open23 expected: reported, not a failure, except in a
+              directed round of RK2)
   missing     an entry that every allowed view has is gone (the mount deleted what nobody deleted)
   attrs       names and content are right, attributes or the last write time are not
   other       any other difference
@@ -137,6 +147,33 @@ FOCUS = {
     "rename.after-move": [3, 8], "rename.after-old-markers": [3, 8], "rename.case.after-opaque": [9],
     "copyup.after-temp": [1, 10, 11, 12],
 }
+# RK2 directed rounds, after the 32 rounds above (2 x 16 points): each starts on fresh branches,
+# one thread runs fixed changes in its zone and the round ends at a fixed crash point, so these
+# rounds are the same in every run. Each one reaches a short window that random choices hit too
+# rarely. A violation in a directed round always fails (also with --open23 expected).
+#   op ("pending", file, force) = op_pending with that change; ("delete", file) = op_delete.
+SCENARIOS = [
+    # A pending delete on a lower-only file that is renamed through its handle: the kill after
+    # the copy-up under the old name (and after the whiteout of the old name), before the move.
+    # Only the A line that names the copy keeps the delete (OPEN-23, REQ-CRASH-04).
+    {"point": "rename.after-copyup#1", "zone": 0, "ops": [("pending", "l01.txt", {"x": "rename"})]},
+    {"point": "rename.after-whiteout#1", "zone": 1, "ops": [("pending", "l04.txt", {"x": "rename"})]},
+    # A pending delete on a file in upper and lower that is renamed with replace over another
+    # upper file: the kill before the move. The intent then also names the target's name, where
+    # another file is: the repair must check the file ID, not only the name (REQ-CRASH-06).
+    {"point": "rename.after-whiteout#1", "zone": 2,
+     "ops": [("pending", "l00.txt", {"x": "replace", "target": "l03.txt"})]},
+    # A pending delete on a lower-only file that a write through its handle copies up: the kill
+    # right after the copy moved into place (copyup.after-place is inside the move step). Only an
+    # A line written BEFORE the move keeps the delete (OPEN-23, REQ-CRASH-04).
+    {"point": "copyup.after-place#1", "zone": 3, "ops": [("pending", "l01.txt", {"x": "write"})]},
+    # A pending delete (no change) on a file in upper and lower; the close runs the delete, and the
+    # kill comes after its whiteout, before the upper entry is removed. The SetDelete returned, so
+    # the delete must be done: its intent may be closed only after the delete is complete on disk,
+    # and the whiteout must come before the upper entry goes (REQ-CRASH-04, REQ-CRASH-01).
+    {"point": "delete.after-whiteout#1", "zone": 0, "ops": [("pending", "l00.txt", {"x": "none"})]},
+]
+SCHEDULE = [(p, None) for p in POINTS] * 2 + [(s["point"], s) for s in SCENARIOS]
 
 # ---------------------------------------------------------------------------------- Win32
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -225,9 +262,9 @@ class _Rename(ctypes.Structure):
                 ("name", ctypes.c_wchar * 300)]
 
 
-def h_rename(h, new_full_path):
+def h_rename(h, new_full_path, replace=False):
     r = _Rename()
-    r.replace, r.root, r.length, r.name = False, None, len(new_full_path) * 2, new_full_path
+    r.replace, r.root, r.length, r.name = replace, None, len(new_full_path) * 2, new_full_path
     if not k32.SetFileInformationByHandle(h, 3, ctypes.byref(r), ctypes.sizeof(r)):
         raise win_err("SetFileInformationByHandle(rename)")
 
@@ -397,12 +434,13 @@ class Op:
 
 
 class Worker(threading.Thread):
-    def __init__(self, zone, ctx, rnd, focus=None):
+    def __init__(self, zone, ctx, rnd, focus=None, script=None):
         super().__init__(daemon=True)
         self.z = zone
         self.ctx = ctx
         self.rnd = rnd
         self.focus = focus
+        self.script = list(script) if script is not None else None   # directed RK2 round
         self.v = dict(zone.v)
         self.done = []
         self.inflight = None          # (description, allowed views)
@@ -654,12 +692,14 @@ class Worker(threading.Thread):
                   lambda s: [b, after], after)
 
     # ----- sessions with open handles
-    def op_pending(self, name):
+    def op_pending(self, name, force=None):
         """SetDelete(true) on a handle that stays open, maybe a change through it, maybe
-        SetDelete(false), a hold, the close."""
+        SetDelete(false), a hold, the close. `force` (directed RK2 rounds): {"x": the change,
+        "target": the file that a "replace" (a rename with replace through the handle) replaces};
+        then no take-back and no hold."""
         b = dict(self.v)
         is_dir = False
-        if self.rnd.random() < 0.15:
+        if not force and self.rnd.random() < 0.15:
             empty = [d for d in self.dirs() if not self.children(d)]
             if empty:
                 name, is_dir = self.rnd.choice(empty), True
@@ -669,10 +709,14 @@ class Worker(threading.Thread):
         choices = ["none"] if is_dir else ["none", "write", "truncate", "attr", "time", "rename"] + (["stream"] * 3 if has_stream else [])
         if self.focus == "copyup.after-move" and not is_dir and lo:
             choices = ["write", "truncate", "attr", "time"]   # RK2: always a copy-up of this entry
-        x = self.rnd.choice(choices)
-        takeback = self.rnd.random() < 0.25
-        hold = self.rnd.uniform(0, 0.04)
+        if force:
+            x, takeback, hold = force["x"], False, 0.0
+        else:
+            x = self.rnd.choice(choices)
+            takeback = self.rnd.random() < 0.25
+            hold = self.rnd.uniform(0, 0.04)
         D = without(b, name)
+        D_end = D
         cur = [name]
         xv = dict(b)
         renames = []
@@ -700,6 +744,14 @@ class Worker(threading.Thread):
                 renames.append(nn)
                 xv = moved(xv, cur[-1], nn)
                 cur.append(nn)
+            tag = "rename"
+        elif x == "replace":
+            # a rename onto an existing file with replace: the target's old content goes too
+            tgt = force["target"]
+            renames.append(tgt)
+            xv = moved(without(xv, tgt), name, tgt)
+            cur.append(tgt)
+            D_end = without(D, tgt)
             tag = "rename"
         elif x == "stream":
             xv[name] = (e[0], e[1], None)
@@ -730,6 +782,8 @@ class Worker(threading.Thread):
                 elif x == "rename":
                     for nn in renames:
                         h_rename(h, self.u(nn))
+                elif x == "replace":
+                    h_rename(h, self.u(renames[0]), replace=True)
                 elif x == "stream":
                     h_append(s, b"+S")
                 step[0] = 3
@@ -746,13 +800,17 @@ class Worker(threading.Thread):
                     k32.CloseHandle(hh)
 
         def allowed(s):
+            # D: the entry is deleted (under any of its names); D_end: also the target that a
+            # "replace" replaced is gone (the rename was done). Without "replace" D_end is D.
             if s <= 0:
                 return [b]
             if s == 1:
                 return [b, D]
-            if s == 2 or (s == 3 and takeback):
-                return [D] if s == 2 else [D, xv]
-            return [xv] if takeback else [D]
+            if s == 2:
+                return [D] if D_end is D else [D, D_end]
+            if s == 3 and takeback:
+                return [D_end, xv]
+            return [xv] if takeback else [D_end]
         bs = "\\" if is_dir else ""
         keys = [n + bs for n in names]
         desc = (f"pending delete {name}{bs}{' (lower only)' if lo else ''}: x={x}"
@@ -762,7 +820,7 @@ class Worker(threading.Thread):
         # The close of a session with a copy-up or rename can return because the process died
         # (the driver completes the Cleanup); then the delete still hangs on the intent, which
         # OPEN-23 can have lost. So that close counts as in flight when the process died around it.
-        return Op(desc, run, allowed, xv if takeback else D,
+        return Op(desc, run, allowed, xv if takeback else D_end,
                   pending={"names": keys, "tag": tag, "requested": requested},
                   deletes=[] if takeback else [keys[-1]], close_sensitive=(6,) if tag and not takeback else ())
 
@@ -899,9 +957,36 @@ class Worker(threading.Thread):
                   lambda s: [[b], [b], [b, W], [W], [W]][s], W)
 
     # ----- the loop
+    def scripted_op(self):
+        """The next fixed change of a directed RK2 round, or None when the script is done."""
+        if not self.script:
+            return None
+        kind, leaf, *rest = self.script.pop(0)
+        name = self.z.prefix + leaf
+        force = dict(rest[0]) if rest else None
+        if force and "target" in force:
+            force["target"] = self.z.prefix + force["target"]
+        need = [name] + ([force["target"]] if force and "target" in force else [])
+        if any(n not in self.v for n in need):
+            raise RuntimeError(f"directed round: {need} not in the zone (the round needs fresh branches)")
+        if kind == "pending":
+            return self.op_pending(name, force=force)
+        return self.op_delete(name)
+
     def run(self):
         while not self.ctx.kill_flag.is_set():
-            op = self.pick_op()
+            if self.script is not None:
+                try:
+                    op = self.scripted_op()
+                except RuntimeError as ex:
+                    self.spontaneous = str(ex)
+                    return
+                if op is None:
+                    # the script is done: no more changes until the round ends
+                    self.ctx.kill_flag.wait()
+                    return
+            else:
+                op = self.pick_op()
             self.z.history.append(op.desc)
             step = [0]
             self.busy = True
@@ -1018,6 +1103,12 @@ class Epoch:
         self.static = {k: e for k, e in view.items() if not any(k.startswith(f"z{z}\\") and k != f"z{z}\\" for z in range(T))}
 
 
+def is_fail(vs):
+    """A violation fails the part. Only with --open23 expected, a violation of the class open23
+    alone in a random round does not; in a directed round every violation fails."""
+    return any(v.get("directed") or not (v["kinds"] == ["open23"] and ARGS.open23 == "expected") for v in vs)
+
+
 def main():
     seed = ARGS.seed if ARGS.seed is not None else int(time.time()) % 100000
     base = os.path.abspath(ARGS.work)
@@ -1029,7 +1120,8 @@ def main():
     t0 = time.perf_counter()
     total = ARGS.kills + ARGS.point_rounds
     prnd = random.Random(ARGS.point_seed)
-    results = {"RK1": {"rounds": 0, "viol": []}, "RK2": {"rounds": 0, "viol": [], "hit": 0, "skip": None}}
+    results = {"RK1": {"rounds": 0, "viol": []},
+               "RK2": {"rounds": 0, "viol": [], "hit": 0, "repair_hit": 0, "missed": [], "skip": None}}
     rounds_log = []
     stats = collections.Counter()
     violations = []
@@ -1096,7 +1188,8 @@ def main():
             prev = rounds_log[-1] if rounds_log else {}
             kinds_all = sorted(set().union(*[b_[1] for b_ in bad]))
             rec = {"part": prev.get("part", part), "seed": seed, "kill": prev.get("round", k), "kinds": kinds_all,
-                   "point": prev.get("point"), "inflight": prev.get("inflight"), "work": ep.dir,
+                   "point": prev.get("point"), "directed": bool(prev.get("directed")),
+                   "inflight": prev.get("inflight"), "work": ep.dir,
                    "diffs": {(b_[0].prefix if b_[0] else "root"): {"kinds": sorted(b_[1]), "diff": b_[2]} for b_ in bad},
                    "last_ops": {z.prefix: list(z.history) for z in ep.zones}}
             violations.append(rec)
@@ -1109,7 +1202,7 @@ def main():
                 print(f"  last operations of {zk}: {ops}", flush=True)
             if prev.get("inflight"):
                 print(f"  in flight at the kill: {prev['inflight']}", flush=True)
-            if ARGS.stop_on_violation and not (kinds_all == ["open23"] and ARGS.open23 == "expected"):
+            if ARGS.stop_on_violation and is_fail([rec]):
                 stop = True
         return point_on, stop
 
@@ -1119,7 +1212,11 @@ def main():
             point_round = k >= ARGS.kills
             part = "RK2" if point_round else "RK1"
             krnd = random.Random(f"p{ARGS.point_seed}/{k - ARGS.kills}/main" if point_round else f"{seed}/{k}/main")
-            if ep is None or k % E == 0 or k == ARGS.kills:
+            sched = SCHEDULE[(k - ARGS.kills) % len(SCHEDULE)] if point_round else (None, None)
+            scen = sched[1]
+            # each directed round starts on fresh branches, so it is the same in every run
+            directed = scen is not None
+            if ep is None or k % E == 0 or k == ARGS.kills or directed:
                 if ep is not None:
                     # the check after the last kill of the epoch
                     _, stop = check(ep, k, part, None, krnd)
@@ -1132,8 +1229,12 @@ def main():
                 n_ep += 1
             crash_args = None
             if point_round:
-                pt = POINTS[(k - ARGS.kills) % len(POINTS)]
-                crash_args = ["--test-crash-at", f"{pt}#{prnd.randint(1, 3)}"]
+                if scen is None:
+                    pt = sched[0]
+                    crash_args = ["--test-crash-at", f"{pt}#{prnd.randint(1, 3)}"]
+                else:
+                    pt = sched[0].split("#")[0]
+                    crash_args = ["--test-crash-at", sched[0]]
             point_on, stop = check(ep, k, part, crash_args, krnd)
             if stop:
                 if ep.m.running():
@@ -1142,7 +1243,12 @@ def main():
             m = ep.m
             # the round
             ctx = Ctx(m.root, ep.up, m.proc, point_on)
-            if point_round:
+            if point_round and scen is not None:
+                # a directed round: one thread runs the fixed changes, the other zones rest
+                zn = ep.zones[scen["zone"] % T]
+                ws = [Worker(zn, ctx, random.Random(f"p{ARGS.point_seed}/{k - ARGS.kills}/{zn.idx}"),
+                             script=scen["ops"] if point_on else [])]
+            elif point_round:
                 # RK2 is a fixed-seed part: its choices come from the point seed, not from --seed
                 ws = [Worker(zn, ctx, random.Random(f"p{ARGS.point_seed}/{k - ARGS.kills}/{zn.idx}"),
                              focus=pt if point_on else None) for zn in ep.zones]
@@ -1169,6 +1275,13 @@ def main():
             results[part]["rounds"] += 1
             if exited_at_point:
                 results["RK2"]["hit"] += 1
+            elif point_on:
+                # the round did not end at its crash point: it tested nothing of that point (a
+                # point that is gone or no longer reached by these changes); the part fails
+                results["RK2"]["missed"].append(f"round {k - ARGS.kills + 1} at {crash_args[1]}"
+                                                f"{' (directed)' if directed else ''}")
+            elif point_round and crash_args is not None:
+                results["RK2"]["repair_hit"] += 1
             inflight = []
             pending_now = met_now = False
             for w in ws:
@@ -1200,6 +1313,9 @@ def main():
                 if w.spontaneous:
                     errors_before_kill.append(f"kill {k}: {w.spontaneous}")
                     results[part]["errors"] = results[part].get("errors", 0) + 1
+            for zn in ep.zones:
+                if not any(w.z is zn for w in ws):
+                    zn.alts = [zn.v]      # a zone without a thread in this round (directed rounds)
             # counted once per kill (several threads can have a pending SetDelete at one kill)
             if pending_now:
                 stats[f"{part} kills while a SetDelete was pending"] += 1
@@ -1212,7 +1328,7 @@ def main():
                 stats[f"{part} kills that ended a request in flight"] += 1
             rounds_log.append({"part": part, "round": k, "changes": sum(len(w.done) for w in ws), "inflight": inflight,
                                "point": crash_args[1] if crash_args else None, "exited_at_point": exited_at_point,
-                               "requests_ended": in_flight})
+                               "requests_ended": in_flight, "directed": directed})
             if (k + 1) % 25 == 0:
                 print(f"{k + 1} rounds, {stats['changes']} changes, {len(violations)} violations", flush=True)
         if ep is not None and not stop:
@@ -1233,8 +1349,6 @@ def main():
                 c[kd] += 1
         return dict(c)
 
-    def is_fail(vs):
-        return any(not (v["kinds"] == ["open23"] and ARGS.open23 == "expected") for v in vs)
     def part_text(p):
         o23 = [v["kill"] for v in results[p]["viol"] if "open23" in v["kinds"]]
         busy = f" ({stats[p + ' thread requests busy at the kill']} thread requests busy at the kill)" if p == "RK1" else ""
@@ -1269,12 +1383,14 @@ def main():
             checks.append({"id": "RK2", "title": "crash points: the view after each new mount is an allowed one",
                            "status": "SKIP", "detail": r2["skip"], "function": "crash_point_rounds"})
         else:
-            st2 = "FAIL" if is_fail(r2["viol"]) or r2.get("errors") else "PASS"
+            st2 = "FAIL" if is_fail(r2["viol"]) or r2.get("errors") or r2["missed"] else "PASS"
+            missed = (f"{len(r2['missed'])} rounds did not reach their crash point {r2['missed']}"
+                      if r2["missed"] else "every round reached its crash point")
             checks.append({"id": "RK2", "title": "crash points: the view after each new mount is an allowed one",
                            "status": st2, "function": "crash_point_rounds",
                            "detail": f"point seed {ARGS.point_seed}: {r2['rounds']} rounds, {r2['hit']} ended at their crash "
-                                     f"point ({stats['RK2 crash points hit in the mount-time repair']} more in the "
-                                     f"mount-time repair), {len(r2['viol'])} rounds with a violation {count(r2['viol'])}, "
+                                     f"point ({r2['repair_hit']} more in the mount-time repair); {missed}; "
+                                     f"{len(r2['viol'])} rounds with a violation {count(r2['viol'])}, "
                                      f"{r2.get('errors', 0)} errors before a kill; "
                                      f"{part_text('RK2')}"})
     for c in checks:
@@ -1304,9 +1420,10 @@ def random_kill_rounds():
 
 def crash_point_rounds():
     """RK2: the same workload; each round ends at a named crash point (--test-crash-at NAME#N) chosen
-    from a fixed seed; after each new mount the view must be an allowed one.
+    from a fixed seed, and directed rounds with fixed changes end at fixed points; after each new
+    mount the view must be an allowed one.
 
-    @relation(OPEN-23, OPEN-24, REQ-CRASH-01, REQ-CRASH-02, REQ-CRASH-03, REQ-CRASH-04, scope=function)
+    @relation(OPEN-23, OPEN-24, REQ-CRASH-01, REQ-CRASH-02, REQ-CRASH-03, REQ-CRASH-04, REQ-CRASH-06, scope=function)
     """
     return main()
 

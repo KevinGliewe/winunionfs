@@ -12,7 +12,8 @@
 #   lint      tools\build.ps1 -Check: cargo fmt --check, then clippy on all targets (warnings are errors)
 #   selftest  tools\selftest.ps1: checks of the test scripts (the test place refuses folders it must
 #             not remove, run folders are removed only with their marker, one run per place,
-#             DS1 leaves no helper process, unmount.ps1 stops only its own unions); no build;
+#             DS1 leaves no helper process, unmount.ps1 stops only its own unions, the rules of
+#             DS2 and DS3 on prepared records and trees); no build;
 #             two checks mount scratch unions (on -Drive and on a folder); about 30 s
 #   unit      tools\test.ps1 -Suite unit (cargo test)
 #   docs      tools\docs.ps1: StrictDoc export to .work\docs without warnings
@@ -25,12 +26,19 @@
 #   system    tools\test.ps1 -Suite all -NoBuild (unit tests, battery on the drive and on a folder
 #             mount, extra, rust, crash, crashwin, kill, watchfault, disturb); it also writes the StrictDoc test reports
 #             in docs\test-reports. The branches of the test unions go to the test place outside the
-#             repository (-TestRoot, see tools\test.ps1). The drive letter (-Drive, default T) must be free. -Kills sets
+#             repository (-TestRoot, see tools\test.ps1). During the whole step a reader
+#             (tests\system\disturb.py) reads the repository tree like an editor's file watcher;
+#             DS2 fails when it died or another check failed, DS3 when something of a test union
+#             is in the repository tree after the run (OPEN-29). This script never passes
+#             -NoReader. The drive letter (-Drive, default T) must be free. -Kills sets
 #             the number of random kills of the random-kill suite (RK1, default 20); the suite also
-#             runs 32 rounds that end at named crash points from a fixed seed (RK2); together about
-#             30 s. These defaults miss some M1 fixes taken out one at a time that 250 kills
-#             find (OPEN-24). Before a release run -Kills 250. -Open23 expected: a lost pending delete after a
-#             copy-up or rename (OPEN-23) does not fail the suite (default: it does).
+#             runs 37 rounds that end at named crash points from a fixed seed (RK2: 32 with random
+#             changes, 5 directed ones); together about 35 s. The teeth check of OPEN-24 (fault
+#             builds that each take out one M1 fix, run by hand) lists which of them the suite
+#             finds with these defaults, and which other check of the gate finds the rest.
+#             Before a release run -Kills 250. -Open23 expected: a lost pending delete after a
+#             copy-up or rename (OPEN-23) does not fail the suite (default: it does), except in a
+#             directed round of RK2.
 #   progress  also --require-passing-tests: each "Verified" requirement needs a passing test
 #             result and no failed one, or (when its VERIFICATION names an automated check)
 #             that check passed in this call

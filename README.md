@@ -18,17 +18,25 @@ WinUnionFs is a union file system for Windows, written in Rust on top of
 Version 0.1.0 is the baseline. It is the Rust port from an earlier lab, imported without a change
 in behaviour. On this baseline, the shared test battery gives 47 of 48 checks passed. The one
 failure (C8, hard links) is a known limit of WinFsp. The extra checks (9 of 9), the Rust port
-checks (6 of 6) and the crash-delete check pass. Milestone M1 (crash consistency) is nearly
-done: 14 of its 17 items are Verified. A kill of the process no longer makes hidden lower
+checks (6 of 6) and the crash-delete check pass. Milestone M1 (crash consistency) is not done:
+15 of its 17 items are Verified; OPEN-24 (the teeth of the random-kill gate) and OPEN-29 (the
+reader in the gate) are Implemented until their fixes of the last confirmation have been
+proven by teeth runs and the gate. A kill of the process no longer makes hidden lower
 content visible, shows an entry under two names, or loses a delete through DeleteFile,
 RemoveDirectory or a delete disposition that returned success. A pending delete (SetDelete
 while a handle stays open) survives a kill also when its entry was copied up or renamed
 meanwhile (OPEN-23). A delete through FILE_FLAG_DELETE_ON_CLOSE is done when its Cleanup has
 run; a kill before that leaves the file in place (see "Known limits" and the change log). The
-gate runs the random-kill suite (RK1, and RK2 at named crash points) and 125 unit tests. Still
-Implemented in M1: OPEN-24 (the gate defaults of the random-kill suite miss two M1 fixes taken
-out one at a time; 250 kills find them), OPEN-29 (the full check with a reader on the repository
-passed only by hand) and REQ-FMT-05 (its check FX3 needs the earlier C++ program). The status of every
+gate runs the random-kill suite (RK1, and RK2 at named crash points) and 130 unit tests. Which M1
+fixes, taken out one at a time, the gate finds is listed in OPEN-24; that check is not
+complete for the latest version of the suite. The whole gate runs while a reader reads the
+repository tree like an editor, and checks that no test union leaves anything in that tree
+(DS2, DS3, OPEN-29). Every part of
+the journal format has a test in the gate (REQ-FMT-05). Open outside M1: a power loss
+(OPEN-20), the delete of a named stream and a journal that cannot be written (OPEN-21), a
+pending delete of a folder whose new child came and went (OPEN-27), a program that reads the
+test place itself (OPEN-30), and the checks with the earlier C++ program (REQ-FMT-04,
+REQ-FMT-06), which the gate cannot run. The status of every
 requirement is in `docs\`;
 `tools\progress.py` prints the current counts (see "Requirements and progress").
 The CI workflow has not run on GitHub yet.
@@ -105,11 +113,33 @@ pwsh -NoProfile -File tools\test.ps1 -Suite battery-folder -Drive R
 Suites: `unit` (cargo test), `battery` (48 checks on a drive), `battery-folder` (the same on a
 folder mount), `extra` (X1-X10), `rust` (R1-R6), `crash` (CD1), `crashwin` (crash windows
 CW1-CW18), `kill` (random kills RK1 by 4 threads, `-Kills N`, default 20, the M1 acceptance run
-uses 200 or more; and RK2, 32 rounds that end at named crash points, `-KillPoints N`; about 30 s;
-`-Open23 expected` reports OPEN-23 cases without a failure), `watchfault` (watcher faults
+uses 200 or more; and RK2, 37 rounds that end at named crash points, 5 of them directed rounds
+with fixed changes, `-KillPoints N`; RK2 fails when a round does not end at its crash point;
+about 35 s; `-Open23 expected` reports OPEN-23 cases of the random rounds without a failure),
+`watchfault` (watcher faults
 WF1-WF6), `disturb` (DS1: 40 merged-folder renames while a helper reads the repository tree like
-an editor's file watcher, about 5 s), and, not in `all`,
+an editor's file watcher, about 5 s; DS2 and DS3, see below), and, not in `all`,
 `crosscheck` (FX1-FX3 with the earlier C++ program; `-CppExe PATH`).
+
+A run of all suites (`test.ps1` without `-Suite`, and so `check.ps1 -System`) also starts a
+reader before the first suite: `tests\system\disturb.py` on the repository tree, a stand-in for
+an editor's file watcher (it walks the tree and opens each name it finds for 20 ms, and at a
+change event it opens each new name for 20 ms; it only reads). It does not open names below
+`.git`, `.venv` and `target`, and at a change event it does not open a name that its walk has
+already listed (`--watch-new-only`), so that it does not block a save of a file that is already
+there. Even so, a save that writes a temp file and renames it over a file can fail with "access
+denied" while the walk holds that file (the walk opens each file once per walk, about every 20
+s). The reader runs in the kill-on-close job of `test.ps1` when `test.ps1` was started with
+`pwsh -File` (as `check.ps1` does it); a stop of the run with Ctrl+C also ends it. It is ended
+by its PID after the last suite; its statistics and the new names it saw are in
+`<test place>\reader`. Then two more checks of the suite `disturb` run: DS2 passes only when the
+reader ran from before the first mount suite to after the last one, still wrote its statistics
+and still walked the tree near the end, opened names and saw change events, and every other
+check of the run passed; DS3 passes when nothing of a test union (branches, folder mount points,
+mount logs and state files, markers) is below the repository. This is the automated proof of
+OPEN-29. `test.ps1 -NoReader` runs all suites without the reader; DS2 and DS3 are then skipped,
+and such a run does not prove OPEN-29. `check.ps1` never uses `-NoReader`. A run of single
+suites has no reader.
 
 Each mount suite removes its old run folder, makes a fresh test fixture in a new one, mounts it,
 runs the checks and unmounts. The run folders (branches, folder mount points, logs of the mounts)

@@ -607,6 +607,9 @@ fn kill_with_pending_delete(mv: &Moved, then: Then, point: Option<(&'static str,
         crash::clear_stop_in_this_thread();
         match (r, point) {
             (Ok(()), None) => {}
+            // a lower folder goes through the temp folder only for a pending delete; with the
+            // delete taken back it is made in place, so these two points are not reached
+            (Ok(()), Some((p, _))) if then == Then::TakenBack && mv.is_dir && (p == "copyup.after-temp" || p == "copyup.after-place") => {}
             (Ok(()), Some((p, nth))) => panic!("{}: crash point {p}#{nth} was not reached", mv.name),
             (Err(e), Some(_)) if e.is::<crash::Stopped>() => {}
             (Err(e), _) => resume_unwind(e),
@@ -688,9 +691,10 @@ fn rename_a_to_b(u: &Union, _n: &Arc<Node>) {
     ren(u, "\\a.txt", "\\b.txt", false);
 }
 
-const COPYUP_FILE_POINTS: &[(&str, u32)] = &[("copyup.after-temp", 1), ("copyup.after-move", 1)];
+const COPYUP_FILE_POINTS: &[(&str, u32)] = &[("copyup.after-temp", 1), ("copyup.after-place", 1), ("copyup.after-move", 1)];
 const RENAME_LOWER_POINTS: &[(&str, u32)] = &[
     ("copyup.after-temp", 1),
+    ("copyup.after-place", 1),
     ("rename.after-copyup", 1),
     ("rename.after-whiteout", 1),
     ("rename.after-move", 1),
@@ -718,7 +722,7 @@ fn moved_cases() -> Vec<Moved> {
             is_dir: true,
             content: "<dir>",
             op: copy_up,
-            points: &[("copyup.after-move", 1)],
+            points: &[("copyup.after-temp", 1), ("copyup.after-place", 1), ("copyup.after-move", 1)],
         },
         Moved {
             name: "copy-up of a lower file through its named stream",
@@ -731,7 +735,7 @@ fn moved_cases() -> Vec<Moved> {
             is_dir: false,
             content: "A",
             op: copy_up_through_stream,
-            points: &[("copyup.after-temp", 1), ("copyup.stream.after-move", 1), ("copyup.after-move", 1)],
+            points: &[("copyup.after-temp", 1), ("copyup.after-place", 1), ("copyup.stream.after-move", 1), ("copyup.after-move", 1)],
         },
         Moved {
             name: "rename of a lower file",
@@ -774,7 +778,7 @@ fn moved_cases() -> Vec<Moved> {
             is_dir: false,
             content: "A",
             op: |u, _| ren(u, "\\a.txt", "\\A.txt", false),
-            points: &[("copyup.after-temp", 1), ("rename.before-rekey", 1)],
+            points: &[("copyup.after-temp", 1), ("copyup.after-place", 1), ("rename.before-rekey", 1)],
         },
         Moved {
             name: "rename of an empty lower folder",
@@ -784,7 +788,14 @@ fn moved_cases() -> Vec<Moved> {
             is_dir: true,
             content: "<dir>",
             op: rename_a_to_b,
-            points: &[("rename.after-whiteout", 1), ("rename.after-move", 1), ("rename.after-old-markers", 1), ("rename.before-rekey", 1)],
+            points: &[
+                ("copyup.after-temp", 1),
+                ("copyup.after-place", 1),
+                ("rename.after-whiteout", 1),
+                ("rename.after-move", 1),
+                ("rename.after-old-markers", 1),
+                ("rename.before-rekey", 1),
+            ],
         },
     ]
 }
@@ -1335,5 +1346,91 @@ fn open23_lock_order_stress() {
         Ok(Ok(n)) => assert!(n > 1000, "too few operations: {n}"),
         Ok(Err(e)) => resume_unwind(e),
         Err(_) => panic!("the threads did not end within 120 s: a deadlock"),
+    }
+}
+
+/// REQ-FMT-05 through the union: the journal is the file `.unionfs\.copyup_TMP~\delete-intents.log`
+/// of the upper branch, made at the first delete request; SetDelete(true) writes an `I` line with
+/// the union path (`U <file-id>` for an upper entry, `L -` for a lower-only one), SetDelete(false)
+/// a `D` line. While the union holds the journal, nobody can delete or rename it from outside.
+/// The next mount reads it from that place and finishes the intent that is still open.
+/// @relation(REQ-FMT-05, REQ-CRASH-04)
+#[test]
+fn the_union_keeps_its_journal_in_the_documented_file() {
+    let lab = Lab::new();
+    lab.put("up", "d\\u.txt", "U");
+    lab.put("lo", "l.txt", "L");
+    let rel = ".unionfs\\.copyup_TMP~\\delete-intents.log";
+    {
+        let u = lab.mount();
+        assert!(!lab.exists("up", rel), "the journal was made before a delete request");
+        let id = win::file_index(&crate::cli::full_branch_path(lab.path("up", "d\\u.txt").to_str().unwrap()).unwrap()).unwrap();
+        let n1 = node(&u, "\\d\\u.txt", true);
+        let n2 = node(&u, "\\l.txt", true);
+        u.request_delete(&n1, true);
+        u.request_delete(&n2, true);
+        let want = format!("I 1 U {id:x} u:\\d\\u.txt\nI 2 L - u:\\l.txt\n");
+        assert_eq!(std::fs::read_to_string(lab.path("up", rel)).unwrap(), want);
+        assert!(std::fs::remove_file(lab.path("up", rel)).is_err(), "the journal could be deleted from outside");
+        assert!(std::fs::rename(lab.path("up", rel), lab.path("up", ".unionfs\\x.log")).is_err(), "the journal could be renamed");
+        assert!(lab.exists("up", rel));
+        u.request_delete(&n2, false);
+        assert_eq!(std::fs::read_to_string(lab.path("up", rel)).unwrap(), format!("{want}D 2\n"));
+        drop((n1, n2)); // a kill: the Cleanup of n1 never comes
+    }
+    let v = view(&lab.mount(), &["\\d\\u.txt"]);
+    assert_eq!(v.keys().collect::<Vec<_>>(), ["\\d\\", "\\l.txt"], "{v:?}");
+}
+
+/// REQ-FMT-05: a damaged journal never stops the mount. The file holds bytes that are not UTF-8,
+/// a NUL, a control character, a line form that this build does not know, a broken number and a
+/// torn last line; the one good line is finished, everything else is ignored, and the mount
+/// works.
+/// @relation(REQ-FMT-05, REQ-CRASH-06)
+#[test]
+fn a_damaged_journal_does_not_stop_the_mount() {
+    let lab = Lab::new();
+    lab.put("up", "good.txt", "G");
+    lab.put("up", "keep.txt", "K");
+    let id = win::file_index(&crate::cli::full_branch_path(lab.path("up", "good.txt").to_str().unwrap()).unwrap()).unwrap();
+    let keep = win::file_index(&crate::cli::full_branch_path(lab.path("up", "keep.txt").to_str().unwrap()).unwrap()).unwrap();
+    let mut bytes: Vec<u8> = vec![0xff, 0xfe, 0x00, b'\n'];
+    bytes.extend_from_slice(b"I 1 U \xc3\x28 u:\\keep.txt\n");
+    bytes.extend_from_slice(format!("I 2 U {keep:x} u:\\keep\u{1}.txt\n").as_bytes());
+    bytes.extend_from_slice(format!("Q 3 U {keep:x} u:\\keep.txt\n").as_bytes());
+    bytes.extend_from_slice(format!("I 4x U {keep:x} u:\\keep.txt\n").as_bytes());
+    bytes.extend_from_slice(format!("I 5 U {id:x} u:\\good.txt\n").as_bytes());
+    bytes.extend_from_slice(format!("I 6 U {keep:x} u:\\keep.txt").as_bytes());
+    let p = lab.path("up", ".unionfs\\.copyup_TMP~\\delete-intents.log");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, &bytes).unwrap();
+    let u = lab.mount();
+    let v = view(&u, &[]);
+    assert_eq!(v.keys().collect::<Vec<_>>(), ["\\keep.txt"], "{v:?}");
+    create_empty(&u, "\\new.txt");
+    assert!(u.lookup(&w("\\new.txt")).is_some(), "the union does not work after the repair");
+}
+
+/// REQ-FMT-05: a build that does not know a line form ignores it, and then its identity check can
+/// only refuse the delete. The `A` line of a moved entry is written here in a form that no build
+/// knows (`Z`): the mount sees only the `I` line of the old name, finds no entry with that
+/// identity, and deletes nothing. With the `A` line the same journal deletes the moved entry.
+/// @relation(REQ-FMT-05, OPEN-23)
+#[test]
+fn an_unknown_line_form_can_only_refuse_the_delete() {
+    for known in [false, true] {
+        let lab = Lab::new();
+        lab.put("lo", "a.txt", "A");
+        lab.put("up", "b.txt", "B");
+        lab.put("up", ".unionfs\\a.txt_HIDDEN~", "");
+        let id = win::file_index(&crate::cli::full_branch_path(lab.path("up", "b.txt").to_str().unwrap()).unwrap()).unwrap();
+        let kind = if known { "A" } else { "Z" };
+        lab.put("up", ".unionfs\\.copyup_TMP~\\delete-intents.log", &format!("I 1 L - u:\\a.txt\n{kind} 1 U {id:x} u:\\b.txt\n"));
+        let v = view(&lab.mount(), &["\\a.txt"]);
+        if known {
+            assert!(v.is_empty(), "the A line did not finish the delete: {v:?}");
+        } else {
+            assert_eq!(v.keys().collect::<Vec<_>>(), ["\\b.txt"], "an unknown line form deleted something: {v:?}");
+        }
     }
 }

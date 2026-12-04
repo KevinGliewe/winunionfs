@@ -51,6 +51,11 @@ pub const POINTS: &[&str] = &[
     "rename.before-rekey",
     // copy-up of a file (Union::copy_file_to_upper): the temp copy is complete, not moved yet
     "copyup.after-temp",
+    // copy-up (Union::place_tmp, and the folder of a pending delete): the temp copy has just
+    // moved into place; the caller has done no step after the move yet. A step that must come
+    // before the move (the `A` line of a pending delete, OPEN-23) is then on disk, a step after
+    // it is not, so a wrong order of the two shows at this point.
+    "copyup.after-place",
     // copy-up of a node (Union::ensure_upper_locked): the upper copy of the file or folder is in
     // place, the delete intent of the node is not written again yet (OPEN-23)
     "copyup.after-move",

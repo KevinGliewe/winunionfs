@@ -184,6 +184,77 @@ fn journal_is_cut_back_while_an_intent_stays_open() {
     assert!(max <= 2 * COMPACT_AT, "the journal grew to {max} bytes");
 }
 
+/// The exact bytes that the writer puts in the file: UTF-8 text, one record per line, `I <seq> U
+/// <file-id-hex> <path>`, `I <seq> L - <path>`, `A <seq> U <file-id-hex> <path>` and `D <seq>`;
+/// a path as `u:` and the text (a non-ASCII name as UTF-8 bytes), or as `x:` and the UTF-16 code
+/// units in hex when it is not valid Unicode. The parser reads these bytes back, and it ignores
+/// a line form that it does not know (here a `Z` line, a stand-in for a form of a later build).
+/// @relation(REQ-FMT-05)
+#[test]
+fn writer_puts_the_documented_lines_in_the_file() {
+    let dir = std::env::temp_dir().join(format!("winunionfs-journal-bytes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(JOURNAL_FILE);
+    let p: W = crate::cli::full_branch_path(file.to_str().unwrap()).unwrap();
+    let odd: W = vec![crate::wstr::BS, b'a' as u16, 0xD800];
+    let mut j = Journal::create(&p).unwrap();
+    let a = j.intent(None, Ident::Upper(0x1a2b), &w("\\dir\\Ü x.txt")).unwrap();
+    let b = j.intent(None, Ident::Lower, &w("\\low.txt")).unwrap();
+    j.also(b, Ident::Upper(0xff), &w("\\moved.txt")).unwrap();
+    let c = j.intent(None, Ident::Lower, &odd).unwrap();
+    j.done(a).unwrap();
+    drop(j);
+    let want = "I 1 U 1a2b u:\\dir\\Ü x.txt\nI 2 L - u:\\low.txt\nA 2 U ff u:\\moved.txt\nI 3 L - x:005c0061d800\nD 1\n";
+    assert_eq!((a, b, c), (1, 2, 3));
+    let bytes = std::fs::read(&file).unwrap();
+    assert_eq!(bytes, want.as_bytes(), "the file is not the documented UTF-8 text");
+    // the parser reads the same bytes back; an unknown line form changes nothing
+    let mut two = it(2, Ident::Lower, w("\\low.txt"));
+    two.also = vec![(Ident::Upper(0xff), w("\\moved.txt"))];
+    let expect = vec![two, it(3, Ident::Lower, odd)];
+    assert_eq!(read_open(&p), expect);
+    let mut more = String::from_utf8(bytes).unwrap();
+    more.push_str("Z 2 U 77 u:\\other.txt\nZ 9\n");
+    assert_eq!(parse_open(&more), expect, "a line form that the parser does not know was used");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A cut-back while intents stay open writes their records to a new file that then replaces the
+/// journal in one rename: after it the journal is another file (a new file ID), no `.new` file
+/// is left, and the file holds exactly the records of the open intents.
+/// @relation(REQ-FMT-05)
+#[test]
+fn cut_back_with_open_intents_replaces_the_file_by_a_rename() {
+    let dir = std::env::temp_dir().join(format!("winunionfs-journal-swap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(JOURNAL_FILE);
+    let p: W = crate::cli::full_branch_path(file.to_str().unwrap()).unwrap();
+    let mut j = Journal::create(&p).unwrap();
+    let kept = j.intent(None, Ident::Upper(0x55), &w("\\kept.txt")).unwrap();
+    let id_before = win::file_index(&p).unwrap();
+    let mut last = j.file_len();
+    let mut cut = false;
+    for _ in 0..5000 {
+        let s = j.intent(None, Ident::Upper(1), &w("\\some\\longer\\path\\name.txt")).unwrap();
+        j.done(s).unwrap();
+        if j.file_len() < last {
+            cut = true;
+            break;
+        }
+        last = j.file_len();
+    }
+    assert!(cut, "no cut-back happened");
+    let id_after = win::file_index(&p).unwrap();
+    assert_ne!(id_before, id_after, "the journal was cut back in place, not replaced by a new file");
+    assert!(!dir.join(format!("{JOURNAL_FILE}.new")).exists(), "the new file was left behind");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "I 1 U 55 u:\\kept.txt\n");
+    assert_eq!(read_open(&p), vec![it(kept, Ident::Upper(0x55), w("\\kept.txt"))]);
+    drop(j);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Checker "open23-code" (C6): many `A` lines on intents that stay open, `I` lines that
 /// replace records with `A` lines, and many cut-backs. After each step the live count is the
 /// size of the open records; after each cut-back the file is exactly the open records in

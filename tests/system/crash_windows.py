@@ -50,6 +50,7 @@ import argparse
 import ctypes
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -655,10 +656,14 @@ def cw14_delete_on_close_writes_no_journal_line():
       handle that is their only handle.
 
     After every sequence the journal has no line (the file is not even made). A control with
-    SetDelete(true) then shows that the check sees an intent when one is written. The view after
-    a new mount is the expected one.
+    SetDelete(true) then shows that the check sees an intent when one is written. The control
+    also checks the journal of the running exe (REQ-FMT-05): it is the file delete-intents.log in
+    the folder .copyup_TMP~ of the folder .unionfs of the upper branch, the line is
+    "I <seq> U <file-id> u:" and the union path of ctl.txt, a delete of the file from outside
+    fails with error 32 while the union runs, and
+    SetDelete(false) writes "D <seq>". The view after a new mount is the expected one.
 
-    @relation(REQ-CRASH-04, scope=function)
+    @relation(REQ-CRASH-04, REQ-FMT-05, scope=function)
     """
     lab = Lab("CW14")
     seqs = [(case, write, branch) for case in ("refused", "sole", "second") for write in (False, True)
@@ -719,13 +724,25 @@ def cw14_delete_on_close_writes_no_journal_line():
             assert lines == [], f"after {d}: journal lines {lines}"
         assert not os.path.exists(journal_path(lab)), "the journal file was made, although no delete was requested"
         h = open_handle(lab.u("ctl.txt"), GENERIC_READ | DELETE)
+        removed = None
         try:
             set_disposition(h, True)
             ctl = open_intent_lines(journal_lines(lab))
+            try:   # REQ-FMT-05: the mounted union holds its journal without delete sharing
+                os.remove(journal_path(lab))
+                removed = "deleted"
+            except OSError as e:
+                removed = getattr(e, "winerror", None)
             set_disposition(h, False)
+            after = journal_lines(lab)
         finally:
             k32.CloseHandle(h)
         assert len(ctl) == 1, f"control: SetDelete(true) did not show as one open intent: {ctl}"
+        # REQ-FMT-05: the line form on disk, written by the running exe in the upper branch
+        mt = re.fullmatch(r"I (\d+) U [0-9a-f]+ u:\\ctl\.txt", ctl[0])
+        assert mt, f"control: the intent line is not 'I <seq> U <file-id> u:' and the union path of ctl.txt: {ctl[0]!r}"
+        assert removed == ERROR_SHARING_VIOLATION, f"control: the journal of the mounted union could be removed from outside ({removed})"
+        assert after and after[-1] == f"D {mt.group(1)}", f"control: SetDelete(false) wrote no 'D {mt.group(1)}' line: {after[-2:]}"
         v = view(lab, [])
     finally:
         m.stop()
