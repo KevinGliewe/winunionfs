@@ -1,4 +1,4 @@
-# selftest.ps1 - checks of the test scripts themselves (no build; about 30 s).
+# selftest.ps1 - checks of the test scripts themselves (no build; about 55 s).
 #
 # Usage:
 #   pwsh -NoProfile -File tools\selftest.ps1 [-Drive T]
@@ -43,17 +43,41 @@
 #       record (skipped when the exe is missing)
 #   P15 the rules of DS3 (disturb_checks.py scan) on prepared scratch trees: nothing is found in a
 #       tree with sources, editor files, the normal outputs and .git; each kind of thing of a
-#       test union (metadata folder, journal, markers, run and place markers, the lock file of a
-#       place, state file, mount logs, branch folders, a folder link) is found and named, also
-#       below .work\tp and .work\runs (only .work\mount is skipped); a folder mount point that
-#       only the reader's change events saw is found
+#       test union (metadata folder, copy-up temp folder, journal, markers, run and place
+#       markers, the lock file of a place, both state files, mount logs, branch folders, a
+#       folder link) is found and named, also
+#       below .work\tp and .work\runs (only .work\mount is skipped); a folder mount point and
+#       branch folders that only the reader's change events saw are found
 #   P16 the verdict of DS2 (disturb_checks.py verdict) on prepared records: it passes only when
 #       the reader ran the whole run and every other check passed; it fails for a reader that
 #       died, never started or made no walk, that opened nothing or failed most opens, saw no
-#       change, had an ended thread, stopped writing its statistics or stopped walking long
-#       before the end; for a failed or old result of another suite, for a failed DS1 or DS3;
-#       DS3 fails when the reader's events file is missing or shorter than its count of new
-#       names; without the reader DS2 and DS3 are skipped
+#       change, had an ended thread, stopped writing its statistics, stopped walking long
+#       before the end, or stopped opening the names of its walk or of its change events while
+#       the walk went on; that was not seen running when the first mount suite started, or
+#       started after it; whose statistics name another PID or an older start; for a record
+#       without its stop time; for a reader of a sub-folder, with a longer skip list or other
+#       settings than DS1; whose holders did not open each name of its last full walk, or whose
+#       last full walk listed far fewer names than the tree has; when the probe file of the end
+#       of the run is not in its events, its last change events are older than the probe, no
+#       holder took a new name after the probe, or there was no probe; for a failed or old
+#       result of another suite, for a failed DS1 or DS3; DS3 fails when the reader's events
+#       file is missing or shorter than its count of new names; without the reader DS2 and DS3
+#       are skipped
+#   P17 disturb.py itself, short runs on scratch trees: on a missing folder it counts no walk,
+#       names its ended thread and ends itself with exit code 3; a change event below a --skip
+#       folder is written to the events file but not opened; with --watch-new-only a change of a
+#       listed file is not queued; it records the times of its last walk opens and of the last
+#       queued and taken new name, the counts of its last full walk and its settings; a new
+#       folder that becomes a link 0.6 s later gets a second events line with the link bit (a
+#       folder turned into a junction in place); a rename inside the tree gets a line for the
+#       new name
+#   P18 Start-Reader, Set-ReaderFirstMountSuite, Invoke-ReaderProbe and Stop-Reader
+#       (tools\common.ps1, used by tools\test.ps1): the reader starts with the settings of DS1,
+#       its root and --parent-pid, and its PID is recorded; the start of the first mount suite
+#       records whether the reader ran then; the probe file is reported and opened by a running
+#       reader and removed, and no probe is made for a reader that does not run; Stop-Reader
+#       finds a running reader alive and ends it; a reader ended before is recorded as not
+#       running; a PID with another start time is left alone
 #   Not in the self-test (they need a full run; done by hand, see ISSUE-29): DS3 with a real test
 #   place inside a repository, and DS2 with the real reader ended by its PID during a run.
 #
@@ -591,6 +615,8 @@ try {
         'a mount log (its text'                = @{ File = 'x\any-name.log'; Text = $mountLog }
         'branch folders'                       = @{ Dir = 'x\lab\upper'; Dir2 = 'x\lab\lowerA' }
         'a folder that is a link'              = @{ Junction = 'x\mnt' }
+        'the copy-up temp folder of a union'   = @{ Dir = 'x\branches\upper\.copyup_TMP~' }
+        'a state file of a test mount (tools'  = @{ File = 'x\state\mount-args.json' }
     }
     $k = 0
     foreach ($what in $cases.Keys) {
@@ -637,6 +663,10 @@ try {
     Set-Content -LiteralPath $evBad -Value ("410`t" + (Join-Path $evTree 'x\mnt'))
     $r = & $scanTree $evTree $evBad
     Check 'P15' 'DS3 finds a folder mount point that only the change events saw' ($r[0] -eq 1 -and $r[1].Contains('a folder that is a link') -and $r[1].Contains('change event')) ($r[1].Trim() -replace '\s+', ' ')
+    $evBranch = Join-Path $Scratch 'ds3\events-branch.txt'
+    Set-Content -LiteralPath $evBranch -Value ("10`t" + (Join-Path $evTree 'gone\lab\upper') + "`n10`t" + (Join-Path $evTree 'gone\lab\lower1'))
+    $r = & $scanTree $evTree $evBranch
+    Check 'P15' 'DS3 finds branch folders that only the change events saw' ($r[0] -eq 1 -and $r[1].Contains('branch folders') -and $r[1].Contains('change event')) ($r[1].Trim() -replace '\s+', ' ')
 
     # ---- P16: the verdict of DS2 (disturb_checks.py verdict) on prepared records, no mount: a
     # reader that died, never started, made no walk; another check that failed or is older than
@@ -654,19 +684,28 @@ try {
     $vEvents = Join-Path $vd 'new-names.txt'
     $verdict = {
         param([hashtable]$Change, [int]$Walks = 2, [string]$Tree = $clean, [string]$Ds1Status = 'PASS', [string]$Bad = '',
-            [hashtable]$Stats = @{}, [string]$Events = 'ok')
+            [hashtable]$Stats = @{}, [string]$Events = 'ok', [hashtable]$Settings2 = @{})
         $e = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0
+        $probe = Join-Path $Tree '.work\results\reader-probe-1-1.txt'
         $rec = [ordered]@{ reader = $true; why_off = ''; started = $true; pid = 1234; seen_before_first_mount_suite = $true
-            first_mount_suite = 'battery'; alive_after_last_suite = $true; last_suite = 'disturb'; run_started = $now
-            suites = @('unit', 'battery', 'disturb'); stats = $vStats; events = $vEvents; started_at = $e - 100; stopped_at = $e }
+            first_mount_suite = 'battery'; first_mount_suite_at = $e - 95; alive_after_last_suite = $true; last_suite = 'disturb'
+            run_started = $now; suites = @('unit', 'battery', 'disturb'); stats = $vStats; events = $vEvents; started_at = $e - 100
+            stopped_at = $e; root = $Tree; probe_path = $probe; probe_at = $e - 3; probe_seen = $true }
         foreach ($key in $Change.Keys) { $rec[$key] = $Change[$key] }
+        $settings = [ordered]@{ roots = @($Tree); skip = @('.git', '.venv', 'target'); mode = 'both'; hold_ms = 20.0; threads = 4
+            watch_new_only = $true; follow_mounts = $false }
         $st = [ordered]@{ pid = 1234; seconds = 99; walks = $Walks; folders = 5; files = 7; failed_opens = 0; change_events = 3
-            new_names = 2; started_at = $e - 100; updated_at = $e - 1; last_walk_at = $e - 10; dead_threads = @() }
+            new_names = 3; started_at = $e - 99; updated_at = $e - 1; last_walk_at = $e - 10; walk_folder_at = $e - 2
+            walk_file_at = $e - 2; watch_queued_at = $e - 5; watch_taken_at = $e - 2; last_event_at = $e - 2
+            last_walk_listed = 100000; last_walk_opened = 99990; last_walk_failed = 10; settings = $settings; dead_threads = @() }
         foreach ($key in $Stats.Keys) { $st[$key] = $Stats[$key] }
-        $st | ConvertTo-Json | Set-Content -LiteralPath $vStats
+        foreach ($key in $Settings2.Keys) { $st.settings[$key] = $Settings2[$key] }
+        $st | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $vStats
         Remove-Item -LiteralPath $vEvents -ErrorAction SilentlyContinue
-        if ($Events -eq 'ok') {
-            Set-Content -LiteralPath $vEvents -Value ("20`t" + (Join-Path $Tree 'src\a.rs') + "`n20`t" + (Join-Path $Tree 'src\b.rs'))
+        if ($Events -in 'ok', 'noprobe') {
+            $lines = "20`t" + (Join-Path $Tree 'src\a.rs') + "`n20`t" + (Join-Path $Tree 'src\b.rs')
+            if ($Events -eq 'ok') { $lines += "`n20`t$probe" }
+            Set-Content -LiteralPath $vEvents -Value $lines
         }
         $d1 = Get-Content -LiteralPath $vDs1 -Raw | ConvertFrom-Json
         $d1.checks[0].status = $Ds1Status
@@ -676,6 +715,7 @@ try {
         if ($Bad -eq 'failed') { $b.unexpected_failures = @('W6') }
         if ($Bad -eq 'old') { $b.created = (Get-Date).AddHours(-1).ToString('s') }
         $b | ConvertTo-Json | Set-Content -LiteralPath $bf
+        if ($Bad -eq 'missing') { Remove-Item -LiteralPath $bf }
         $recFile = Join-Path $vd 'record.json'
         $rec | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $recFile
         $out = Join-Path $vd 'out.json'
@@ -697,6 +737,40 @@ try {
     Check 'P16' 'DS2 fails when another check of the run failed' ("$($v.DS2)" -match '^FAIL: .*suite battery failed: W6') "$($v.DS2)"
     $v = & $verdict @{} -Bad 'old'
     Check 'P16' 'DS2 fails when a result file is older than the run' ("$($v.DS2)" -match '^FAIL: .*older than this run') "$($v.DS2)"
+    $v = & $verdict @{} -Bad 'missing'
+    Check 'P16' 'DS2 fails when a suite of the run has no result file' ("$($v.DS2)" -match '^FAIL: .*suite battery has no result file') "$($v.DS2)"
+    $v = & $verdict @{ seen_before_first_mount_suite = $false }
+    Check 'P16' 'DS2 fails when the reader was not seen running when the first mount suite started' ("$($v.DS2)" -match '^FAIL: .*not seen running when the first mount suite') "$($v.DS2)"
+    $e0 = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0
+    # a reader started late (its own statistics give the start time), with a record that says it ran
+    $v = & $verdict @{ started_at = $e0 - 60 } -Stats @{ started_at = $e0 - 59 }
+    Check 'P16' 'DS2 fails when the reader started after the first mount suite' ("$($v.DS2)" -match '^FAIL: .*reader started \d+ s after the first mount suite') "$($v.DS2)"
+    $v = & $verdict @{} -Stats @{ pid = 9999 }
+    Check 'P16' 'DS2 fails when the statistics name another PID than the reader of the run' ("$($v.DS2)" -match '^FAIL: .*statistics name the PID 9999') "$($v.DS2)"
+    $v = & $verdict @{} -Stats @{ started_at = $e0 - 3700 }
+    Check 'P16' 'DS2 fails when the statistics are of a reader that started before this run started it' ("$($v.DS2)" -match '^FAIL: .*not of this reader') "$($v.DS2)"
+    $v = & $verdict @{ stopped_at = 0 }
+    Check 'P16' 'DS2 fails when the record has no time of the look after the last suite' ("$($v.DS2)" -match '^FAIL: .*no time of the look') "$($v.DS2)"
+    $v = & $verdict @{} -Settings2 @{ roots = @((Join-Path $clean '.work')) }
+    Check 'P16' 'DS2 fails when the reader read a sub-folder of the repository' ("$($v.DS2)" -match '^FAIL: .*the reader read .*not the repository folder') "$($v.DS2)"
+    $v = & $verdict @{} -Settings2 @{ skip = @('.git', '.venv', 'target', 'crates') }
+    Check 'P16' 'DS2 fails when the reader skipped more folders than DS1' ("$($v.DS2)" -match '^FAIL: .*ran with skip') "$($v.DS2)"
+    $v = & $verdict @{} -Settings2 @{ watch_new_only = $false; hold_ms = 5.0 }
+    Check 'P16' 'DS2 fails when the reader ran with other settings than DS1' ("$($v.DS2)" -match '^FAIL: .*ran with hold_ms .*ran with watch_new_only') "$($v.DS2)"
+    $v = & $verdict @{} -Stats @{ last_walk_listed = 100000; last_walk_opened = 11000; last_walk_failed = 0 }
+    Check 'P16' 'DS2 fails when the holders did not open each name that the last full walk listed' ("$($v.DS2)" -match '^FAIL: .*does not open what it lists') "$($v.DS2)"
+    $v = & $verdict @{} -Stats @{ last_walk_listed = 3; last_walk_opened = 3; last_walk_failed = 0 }
+    Check 'P16' 'DS2 fails when the last full walk listed far fewer names than the tree has' ("$($v.DS2)" -match '^FAIL: .*did not read the whole tree') "$($v.DS2)"
+    $v = & $verdict @{} -Events 'noprobe' -Stats @{ new_names = 2 }
+    Check 'P16' 'DS2 fails when the change events do not have the probe file of the end of the run' ("$($v.DS2)" -match '^FAIL: .*do not have the probe file') "$($v.DS2)"
+    $v = & $verdict @{} -Stats @{ last_event_at = $e0 - 50 }
+    Check 'P16' 'DS2 fails when the last change events are older than the probe' ("$($v.DS2)" -match '^FAIL: .*last batch of change events is not from the probe') "$($v.DS2)"
+    $v = & $verdict @{} -Stats @{ watch_taken_at = $e0 - 10 }
+    Check 'P16' 'DS2 fails when no holder took a new name after the probe' ("$($v.DS2)" -match '^FAIL: .*took a new name of a change event after the probe') "$($v.DS2)"
+    $v = & $verdict @{ probe_path = ''; probe_at = 0 }
+    Check 'P16' 'DS2 fails when the run made no probe file' ("$($v.DS2)" -match '^FAIL: .*made no probe file') "$($v.DS2)"
+    $v = & $verdict @{ suites = @() }
+    Check 'P16' 'DS2 fails when the record lists no suites' ("$($v.DS2)" -match '^FAIL: .*the record lists the suites') "$($v.DS2)"
     $v = & $verdict @{} -Ds1Status 'FAIL'
     Check 'P16' 'DS2 fails when DS1 failed' ("$($v.DS2)" -match '^FAIL: .*DS1 did not pass') "$($v.DS2)"
     $v = & $verdict @{} -Tree (Join-Path $Scratch 'ds3\case1')
@@ -715,13 +789,203 @@ try {
     Check 'P16' 'DS2 fails when the last statistics are older than the end of the run' ("$($v.DS2)" -match '^FAIL: .*last statistics were written') "$($v.DS2)"
     $v = & $verdict @{} -Stats @{ started_at = $e0 - 300; last_walk_at = $e0 - 200 }
     Check 'P16' 'DS2 fails when the last full walk ended long before the end of the run' ("$($v.DS2)" -match '^FAIL: .*last full walk ended') "$($v.DS2)"
+    # the walk and the statistics went on, but the holders stopped opening
+    $v = & $verdict @{} -Stats @{ walk_file_at = $e0 - 60 }
+    Check 'P16' 'DS2 fails when the walk stopped opening files long before the end of the run' ("$($v.DS2)" -match '^FAIL: .*opened its last file') "$($v.DS2)"
+    $v = & $verdict @{} -Stats @{ walk_folder_at = $e0 - 60 }
+    Check 'P16' 'DS2 fails when the walk stopped opening folders long before the end of the run' ("$($v.DS2)" -match '^FAIL: .*opened its last folder') "$($v.DS2)"
+    $v = & $verdict @{} -Stats @{ walk_file_at = 0 }
+    Check 'P16' 'DS2 fails when the walk opened no file' ("$($v.DS2)" -match '^FAIL: .*walk opened no file') "$($v.DS2)"
+    $v = & $verdict @{} -Stats @{ watch_queued_at = $e0 - 5; watch_taken_at = $e0 - 60 }
+    Check 'P16' 'DS2 fails when new names of change events were no longer taken for opening' ("$($v.DS2)" -match '^FAIL: .*stopped opening new names') "$($v.DS2)"
     $v = & $verdict @{} -Events 'missing'
     Check 'P16' 'DS3 fails when the change events of the reader are missing' ("$($v.DS3)" -match '^FAIL: .*change events are missing') "$($v.DS3)"
     $v = & $verdict @{} -Stats @{ new_names = 5 }
-    Check 'P16' 'DS3 fails when the events file has fewer lines than new names' ("$($v.DS3)" -match '^FAIL: .*2 lines, but the reader counted 5') "$($v.DS3)"
+    Check 'P16' 'DS3 fails when the events file has fewer lines than new names' ("$($v.DS3)" -match '^FAIL: .*3 lines, but the reader counted 5') "$($v.DS3)"
     $v = & $verdict @{ reader = $false; why_off = 'this run used -NoReader: without the reader it does not prove ISSUE-29' }
     Check 'P16' 'without the reader DS2 and DS3 are skipped and say that the run does not prove ISSUE-29' (
         "$($v.DS2)" -match '^SKIP: .*does not prove ISSUE-29' -and "$($v.DS3)" -match '^SKIP: ') "DS2 $($v.DS2) | DS3 $($v.DS3)"
+
+    # ---- P17: disturb.py itself (the reader of DS2 and DS3): short runs on scratch trees, no mount.
+    $dp = Join-Path $RepoRoot 'tests\system\disturb.py'
+    $rt = Join-Path $Scratch 'reader'
+    New-Item -ItemType Directory -Force $rt | Out-Null
+    $pyExe = (Get-Command $Python).Source
+    $startReader = {
+        param([string[]]$A)
+        $p = Start-Process -FilePath $pyExe -ArgumentList (@('-I', '-X', 'utf8', "`"$dp`"") + $A) -PassThru -WindowStyle Hidden
+        $null = $p.Handle   # keeps the exit code readable
+        return $p
+    }
+    $readStats = { param([string]$F) try { return (Get-Content -LiteralPath $F -Raw -ErrorAction Stop | ConvertFrom-Json) } catch { return $null } }
+    $waitStats = {
+        param([string]$F, [scriptblock]$Ok)
+        for ($i = 0; $i -lt 100; $i++) { $d = & $readStats $F; if ($d -and (& $Ok $d)) { return $d }; Start-Sleep -Milliseconds 100 }
+        return $null
+    }
+    # (a) a folder that does not exist: no walk counts, the thread of the change notification ends,
+    # and the reader ends itself with exit code 3 (a reader that does not read must not look alive)
+    $sa = Join-Path $rt 'a.json'
+    $pa = & $startReader @("`"$(Join-Path $rt 'missing')`"", '--seconds', '30', '--stats', "`"$sa`"")
+    $endedA = $pa.WaitForExit(15000)
+    if (-not $endedA) { Stop-Process -Id $pa.Id -Force -ErrorAction SilentlyContinue }
+    $docA = & $readStats $sa
+    Check 'P17' 'the reader on a missing folder counts no walk, names its ended thread and ends itself with exit code 3' (
+        $endedA -and $pa.ExitCode -eq 3 -and $docA -and $docA.walks -eq 0 -and "$($docA.dead_threads)" -match 'watcher') (
+        "ended $endedA, exit code $(if ($endedA) { $pa.ExitCode }), walks $($docA.walks), ended threads $($docA.dead_threads)")
+    # (b) --skip also holds for change events: new files below target are written to the events
+    # file but not opened (this test holds them open without sharing, so an open would fail)
+    $tb = Join-Path $rt 'tb'
+    New-Item -ItemType Directory -Force (Join-Path $tb 'target'), (Join-Path $tb 'src') | Out-Null
+    $sb = Join-Path $rt 'b.json'
+    $eb = Join-Path $rt 'b-events.txt'
+    $pb = & $startReader @("`"$tb`"", '--mode', 'watch', '--skip', 'target', '--seconds', '30', '--stats', "`"$sb`"", '--events', "`"$eb`"")
+    $null = & $waitStats $sb { param($d) $d.pid }
+    Start-Sleep -Milliseconds 500
+    $held = @(foreach ($i in 1..5) { $h = [IO.File]::Open((Join-Path $tb "target\o$i.bin"), 'CreateNew', 'ReadWrite', 'None'); $h.WriteByte(1); $h.Flush(); $h })
+    foreach ($i in 1..3) { Set-Content -LiteralPath (Join-Path $tb "src\n$i.rs") 'x' }
+    $docB = & $waitStats $sb { param($d) $d.files -ge 1 }
+    Start-Sleep -Milliseconds 1500
+    $docB = & $readStats $sb
+    foreach ($h in $held) { $h.Dispose() }
+    Stop-Process -Id $pb.Id -Force -ErrorAction SilentlyContinue
+    $evB = @(Get-Content -LiteralPath $eb -ErrorAction SilentlyContinue | Where-Object { $_ -like '*\target\o*.bin' })
+    Check 'P17' 'a change event below a --skip folder is written to the events file but not opened' (
+        $docB -and $docB.failed_opens -eq 0 -and $docB.files -ge 1 -and $evB.Count -ge 5) (
+        "failed opens $($docB.failed_opens) (an open of a held file below target), files opened $($docB.files), events below target $($evB.Count)")
+    Check 'P17' 'the reader records the times of the last new name queued for opening and taken by a holder' (
+        $docB -and $docB.watch_queued_at -gt 0 -and $docB.watch_taken_at -gt 0) "queued at $($docB.watch_queued_at), taken at $($docB.watch_taken_at)"
+    # (c) --watch-new-only: a change of a file that the walk has listed is not queued for opening
+    # (a new name is, see (b)); the walk records the times of its last folder and file opens
+    $tc = Join-Path $rt 'tc'
+    New-Item -ItemType Directory -Force (Join-Path $tc 'src') | Out-Null
+    Set-Content -LiteralPath (Join-Path $tc 'src\known.rs') 'x'
+    $sc = Join-Path $rt 'c.json'
+    $pc = & $startReader @("`"$tc`"", '--mode', 'both', '--watch-new-only', '--seconds', '30', '--stats', "`"$sc`"")
+    $null = & $waitStats $sc { param($d) $d.walks -ge 1 }
+    foreach ($i in 1..3) { Add-Content -LiteralPath (Join-Path $tc 'src\known.rs') "y$i"; Start-Sleep -Milliseconds 100 }
+    Start-Sleep -Milliseconds 1500
+    $docC1 = & $readStats $sc
+    Stop-Process -Id $pc.Id -Force -ErrorAction SilentlyContinue
+    Check 'P17' 'with --watch-new-only a change of a file that the walk listed is not queued for opening' (
+        $docC1 -and $docC1.change_events -ge 1 -and $docC1.watch_queued_at -eq 0) "change events $($docC1.change_events), queued at $($docC1.watch_queued_at)"
+    Check 'P17' 'the reader records the times of the last folder and file that its walk opened' (
+        $docC1 -and $docC1.walk_folder_at -gt 0 -and $docC1.walk_file_at -gt 0) "walk folder at $($docC1.walk_folder_at), walk file at $($docC1.walk_file_at)"
+    # the counts of the last full walk (tc has src and src\known.rs: 2 names) and the settings
+    $setC = $docC1.settings
+    Check 'P17' 'the reader records the counts of its last full walk and its settings' (
+        $docC1 -and $docC1.last_walk_listed -eq 2 -and $docC1.last_walk_opened -eq 2 -and $docC1.last_walk_failed -eq 0 -and
+        @($setC.roots).Count -eq 1 -and "$(@($setC.roots)[0])" -ieq $tc -and (@($setC.skip) -join ',') -eq '' -and $setC.mode -eq 'both' -and
+        $setC.watch_new_only -eq $true -and $docC1.last_event_at -gt 0) (
+        "listed $($docC1.last_walk_listed), opened $($docC1.last_walk_opened), failed $($docC1.last_walk_failed), roots $($setC.roots), mode $($setC.mode), last event at $($docC1.last_event_at)")
+    # (d) a new folder that becomes a link a moment later (as WinFsp makes the folder of a folder
+    # mount point): the events file gets a first line without and a second line with the link bit;
+    # (e) a rename inside the tree: the events file gets a line for the new name
+    if (-not ('WufsSelftest.Junction' -as [type])) {
+        Add-Type -Language CSharp -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text;
+namespace WufsSelftest {
+public static class Junction {
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr sa, uint c, uint f, IntPtr t);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(IntPtr h, uint code, byte[] inb, int inlen, IntPtr outb, int outlen, out int ret, IntPtr ov);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    // Turns the existing empty folder into a junction to target (FSCTL_SET_REPARSE_POINT). 0 or a Windows error.
+    public static int SetInPlace(string folder, string target) {
+        byte[] sub = Encoding.Unicode.GetBytes(@"\??\" + target), prn = Encoding.Unicode.GetBytes(target);
+        int dataLen = 8 + sub.Length + 2 + prn.Length + 2;
+        byte[] buf = new byte[8 + dataLen];
+        BitConverter.GetBytes(0xA0000003u).CopyTo(buf, 0);
+        BitConverter.GetBytes((ushort)dataLen).CopyTo(buf, 4);
+        BitConverter.GetBytes((ushort)sub.Length).CopyTo(buf, 10);
+        BitConverter.GetBytes((ushort)(sub.Length + 2)).CopyTo(buf, 12);
+        BitConverter.GetBytes((ushort)prn.Length).CopyTo(buf, 14);
+        sub.CopyTo(buf, 16);
+        prn.CopyTo(buf, 16 + sub.Length + 2);
+        IntPtr h = CreateFileW(folder, 0x40000000, 7, IntPtr.Zero, 3, 0x02000000 | 0x00200000, IntPtr.Zero);
+        if (h == new IntPtr(-1)) return Marshal.GetLastWin32Error();
+        int ret;
+        bool ok = DeviceIoControl(h, 0x900A4, buf, buf.Length, IntPtr.Zero, 0, out ret, IntPtr.Zero);
+        int err = ok ? 0 : Marshal.GetLastWin32Error();
+        CloseHandle(h);
+        return err;
+    }
+}
+}
+'@
+    }
+    $td = Join-Path $rt 'td'
+    New-Item -ItemType Directory -Force (Join-Path $td 'x'), (Join-Path $td 'src'), (Join-Path $rt 'td-target') | Out-Null
+    Set-Content -LiteralPath (Join-Path $td 'src\old.txt') 'x'
+    $sd = Join-Path $rt 'd.json'
+    $ed = Join-Path $rt 'd-events.txt'
+    $pd = & $startReader @("`"$td`"", '--mode', 'watch', '--seconds', '30', '--stats', "`"$sd`"", '--events', "`"$ed`"")
+    $null = & $waitStats $sd { param($d) $d.pid }
+    Start-Sleep -Milliseconds 500
+    $mnt = Join-Path $td 'x\mnt'
+    New-Item -ItemType Directory -Path $mnt | Out-Null
+    Start-Sleep -Milliseconds 600
+    $jerr = [WufsSelftest.Junction]::SetInPlace($mnt, (Join-Path $rt 'td-target'))
+    Rename-Item -LiteralPath (Join-Path $td 'src\old.txt') -NewName 'renamed.txt'
+    Start-Sleep -Milliseconds 3000
+    Stop-Process -Id $pd.Id -Force -ErrorAction SilentlyContinue
+    $evD = @(Get-Content -LiteralPath $ed -ErrorAction SilentlyContinue)
+    $mntLines = @($evD | Where-Object { $_.EndsWith("`t$mnt") -and -not $_.StartsWith('gone') } | ForEach-Object { [Convert]::ToInt32(($_ -split "`t")[0], 16) })
+    $isLink = [bool]((Get-Item -LiteralPath $mnt -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
+    Check 'P17' 'a new folder that becomes a link a moment later gets a second events line with the link bit' (
+        $jerr -eq 0 -and $isLink -and $mntLines.Count -ge 2 -and -not ($mntLines[0] -band 0x400) -and ($mntLines[-1] -band 0x400)) (
+        "junction error $jerr, link $isLink, lines for the folder: $(($mntLines | ForEach-Object { '{0:x}' -f $_ }) -join ', ')")
+    Check 'P17' 'a rename inside the tree gets an events line for the new name' (
+        @($evD | Where-Object { $_.EndsWith("`t$(Join-Path $td 'src\renamed.txt')") }).Count -ge 1) "$($evD.Count) lines"
+    if ($isLink) { [IO.Directory]::Delete($mnt, $false) }
+
+    # ---- P18: Start-Reader and Stop-Reader of tools\common.ps1 (the reader of tools\test.ps1).
+    $Reader = New-ReaderRecord 'test'
+    $rr = Join-Path $Scratch 'reader-run1'
+    New-Item -ItemType Directory -Force $rr | Out-Null
+    Start-Reader $rr 'battery' $tc
+    $rpid = $Reader.pid
+    Check 'P18' 'Start-Reader starts the reader and records its PID' ($Reader.started -and $rpid -gt 0 -and [bool](Get-Process -Id $rpid -ErrorAction SilentlyContinue)) "PID $rpid, start error '$($Reader.start_error)'"
+    $cmd = "$((Get-CimInstance Win32_Process -Filter "ProcessId=$rpid" -ErrorAction SilentlyContinue).CommandLine)"
+    Check 'P18' 'Start-Reader gives the reader the settings of DS1, its root and --parent-pid of this process' (
+        $cmd -match "--parent-pid $PID(\s|$)" -and $cmd -match '--watch-new-only' -and $cmd -match '--skip \.git,\.venv,target\s' -and
+        $cmd -match '--mode both' -and $cmd -match '--hold-ms 20 ' -and $cmd.Contains("`"$tc`"")) $cmd
+    Set-ReaderFirstMountSuite 'battery'
+    Check 'P18' 'Set-ReaderFirstMountSuite records the time and that the reader ran then' (
+        $Reader.seen_before_first_mount_suite -and $Reader.first_mount_suite_at -gt $Reader.started_at) "seen $($Reader.seen_before_first_mount_suite), at $($Reader.first_mount_suite_at)"
+    Start-Sleep -Milliseconds 500
+    Invoke-ReaderProbe
+    Check 'P18' 'Invoke-ReaderProbe makes a new file that the reader reports and opens, then removes it' (
+        $Reader.probe_seen -and $Reader.probe_at -gt 0 -and $Reader.probe_path.StartsWith((Join-Path $tc '.work\results')) -and
+        -not (Test-Path -LiteralPath $Reader.probe_path)) "seen $($Reader.probe_seen), $($Reader.probe_path)"
+    Stop-Reader 'disturb'
+    Check 'P18' 'Stop-Reader finds a running reader alive and ends it by its PID' (
+        $Reader.alive_after_last_suite -and $Reader.stopped_at -gt 0 -and -not (Get-Process -Id $rpid -ErrorAction SilentlyContinue)) "$($Reader.ended)"
+    $Reader = New-ReaderRecord 'test'
+    $rr = Join-Path $Scratch 'reader-run2'
+    New-Item -ItemType Directory -Force $rr | Out-Null
+    Start-Reader $rr 'battery' $tc
+    if ($Reader.pid) { Stop-Process -Id $Reader.pid -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 }
+    Set-ReaderFirstMountSuite 'battery'
+    Check 'P18' 'Set-ReaderFirstMountSuite records a reader that does not run then as not seen' (
+        -not $Reader.seen_before_first_mount_suite -and $Reader.first_mount_suite_at -gt 0) "seen $($Reader.seen_before_first_mount_suite)"
+    Invoke-ReaderProbe
+    Check 'P18' 'Invoke-ReaderProbe makes no probe for a reader that does not run' (-not $Reader.probe_seen -and -not $Reader.probe_path) "$($Reader.probe_path)"
+    Stop-Reader 'disturb'
+    Check 'P18' 'Stop-Reader records a reader that was ended during the run as not running' (
+        $Reader.started -and -not $Reader.alive_after_last_suite -and $Reader.ended -match 'did not run any more') "$($Reader.ended)"
+    $Reader = New-ReaderRecord 'test'
+    $rr = Join-Path $Scratch 'reader-run3'
+    New-Item -ItemType Directory -Force $rr | Out-Null
+    Start-Reader $rr 'battery' $tc
+    $rpid = $Reader.pid
+    $Reader.start_ticks = 1   # as if the PID now belonged to another process
+    Stop-Reader 'disturb'
+    $still = [bool]($rpid -and (Get-Process -Id $rpid -ErrorAction SilentlyContinue))
+    if ($still) { Stop-Process -Id $rpid -Force -ErrorAction SilentlyContinue }
+    Check 'P18' 'Stop-Reader leaves a process with another start time alone and does not count it as the reader' (
+        $rpid -and -not $Reader.alive_after_last_suite -and $still) "alive $($Reader.alive_after_last_suite), the process still ran: $still"
 }
 catch { Check 'ERR' "the self-test stopped: $($_.Exception.Message)" $false }
 finally {

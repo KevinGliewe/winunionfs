@@ -25,6 +25,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 /// Every crash point. The option parser accepts only these names.
 /// @relation(REQ-CRASH-05)
 pub const POINTS: &[&str] = &[
+    // delete (Union::remove_entry) of an entry that a lower branch still shows: no step on disk
+    // is done yet. A step that must come after the whiteout (dropping the markers below a
+    // folder) shows here when it comes too early.
+    "delete.before-whiteout",
     // delete (Union::remove_entry): the whiteout is written, the upper entry is still there
     "delete.after-whiteout",
     // Cleanup with the delete flag: nothing of the delete is done yet (WinFsp will report it done)

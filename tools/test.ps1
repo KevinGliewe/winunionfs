@@ -17,12 +17,12 @@
 #   -Kills        number of random kills of the suite "kill" (RK1, default 20). The M1 acceptance
 #                 run uses 200 or more: tools\test.ps1 -Suite kill -Kills 250
 #   -KillPoints   number of rounds of the suite "kill" that end at a named crash point (RK2,
-#                 default 37, point seed 1: 16 crash points twice each with random changes,
-#                 then 5 directed rounds with fixed changes, each on fresh branches; 0 = no RK2).
+#                 default 48, point seed 1: 16 crash points twice each with random changes,
+#                 then 16 directed rounds with fixed changes, each on fresh branches; 0 = no RK2).
 #                 RK2 fails when a round does not end at its crash point. With the 20 kills
-#                 about 35 s in all.
+#                 about 50 to 55 s in all.
 #   -Seed         random seed of the suite "kill" (default: a new one each run; it is in the result)
-#   -Issue23       violation (default) or expected: whether a pending delete that a copy-up or a
+#   -Issue23      violation (default) or expected: whether a pending delete that a copy-up or a
 #                 rename lost at the kill (ISSUE-23) fails RK1 and RK2, or is only reported (not
 #                 in a directed round of RK2: there every violation fails)
 #   -CppExe       the exe of the earlier C++ program (WinUnionFsNative), for the suite "crosscheck";
@@ -75,11 +75,15 @@
 #                   --hold-ms 20 --threads 4 --skip .git,.venv,target; it only reads). It runs in
 #                   the kill-on-close job of this script and writes its statistics (walks, opens,
 #                   change events, failed opens) and the new names it saw to <test place>\reader.
-#                   After the last suite the script ends it by its PID, and disturb_checks.py
-#                   "verdict" adds two checks to the suite disturb: DS2 (the reader started before
-#                   the first mount suite, still ran after the last one, made at least one full
-#                   walk, and every other check of the run passed; a reader that died or never
-#                   started is a FAIL) and DS3 (nothing of a test union below the repository:
+#                   When the first mount suite starts, the script records the time. After the last
+#                   suite it makes a probe file below the repository (.work\results), waits until
+#                   the reader reported and opened it, removes it, and ends the reader by its PID.
+#                   Then disturb_checks.py "verdict" adds two checks to the suite disturb: DS2 (the
+#                   reader started before the first mount suite, read the repository folder with
+#                   the settings of DS1, still ran after the last one, opened every name of its
+#                   last full walk, saw the probe, and every other check of the run passed; a
+#                   reader that died, started late or stopped reading is a FAIL) and DS3 (nothing
+#                   of a test union below the repository:
 #                   checked on the reader's new names and on a walk of the tree after the run).
 #                   Not with -NoReader.
 #   crosscheck      format cross-check FX1-FX3 with the C++ program (format_crosscheck.py). Not in
@@ -107,7 +111,7 @@ param(
     [switch]$NoBuild,
     [ValidateRange(1, 1440)][int]$TimeoutMinutes = 30,
     [ValidateRange(1, 100000)][int]$Kills = 20,
-    [ValidateRange(0, 100000)][int]$KillPoints = 37,
+    [ValidateRange(0, 100000)][int]$KillPoints = 48,
     [int]$Seed = -1,
     [ValidateSet('violation', 'expected')][string]$Issue23 = 'violation',
     [string]$CppExe = $env:WINUNIONFS_CPP_EXE,
@@ -399,89 +403,14 @@ function Invoke-Disturb {
 # editor's file watcher, an indexer, the docs server; ISSUE-29). It only opens, reads and closes.
 # It is a child of this script, so it is in the kill-on-close job; with --parent-pid it also
 # ends when this script ends without the job. Its statistics and the list of new names it saw
-# go to the run folder "reader" of the test place. It is ended by its PID after the last suite.
+# go to the run folder "reader" of the test place. After the last suite a probe file below the
+# repository checks that it still reports and opens new names; then it is ended by its PID.
 # Then disturb_checks.py "verdict" writes DS1, DS2 and DS3 into the result of the suite disturb.
 $DisturbRaw = ''
-$Reader = [ordered]@{ reader = $false; why_off = $WhyNoReader; started = $false; start_error = ''; pid = 0; start_ticks = 0
-    launcher_pid = 0; launcher_ticks = 0; seen_before_first_mount_suite = $false; first_mount_suite = ''
-    alive_after_last_suite = $false; last_suite = ''; ended = ''; run_started = ''; suites = @(); stats = ''; events = ''
-    started_at = 0.0; stopped_at = 0.0 }
-
-# Seconds since 1970 (UTC), as Python's time.time() gives them.
-function Get-EpochSeconds { return [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0 }
-
-function Start-Reader([string]$Dir, [string]$FirstMountSuite) {
-    $Reader.reader = $true
-    $Reader.why_off = ''
-    $Reader.first_mount_suite = $FirstMountSuite
-    $Reader.stats = Join-Path $Dir 'stats.json'
-    $Reader.events = Join-Path $Dir 'new-names.txt'
-    $py = (Get-Command $Python).Source
-    $readerArgs = @('-I', '-X', 'utf8', "`"$(Join-Path $SysTests 'disturb.py')`"", "`"$RepoRoot`"", '--mode', 'both', '--hold-ms', '20',
-        '--threads', '4', '--skip', '.git,.venv,target', '--stats', "`"$($Reader.stats)`"", '--events', "`"$($Reader.events)`"",
-        '--parent-pid', "$PID", '--watch-new-only')
-    $Reader.started_at = Get-EpochSeconds
-    try {
-        # its output (the last statistics, or the error that ended it) goes to files in $Dir
-        $p = Start-Process -FilePath $py -ArgumentList $readerArgs -PassThru -WindowStyle Hidden `
-            -RedirectStandardOutput (Join-Path $Dir 'reader.out') -RedirectStandardError (Join-Path $Dir 'reader.err')
-    } catch {
-        $Reader.start_error = "$($_.Exception.Message)"
-        Write-Host "the reader could not start: $($Reader.start_error)"
-        return
-    }
-    $Reader.launcher_pid = $p.Id
-    try { $Reader.launcher_ticks = $p.StartTime.Ticks } catch { $Reader.launcher_ticks = 0 }
-    # The reader rewrites its statistics every second; the first file names its PID.
-    $deadline = (Get-Date).AddSeconds(20)
-    while ((Get-Date) -lt $deadline -and -not $p.HasExited) {
-        try {
-            $doc = Get-Content -LiteralPath $Reader.stats -Raw -ErrorAction Stop | ConvertFrom-Json
-            if ($doc.pid) { $Reader.pid = [int]$doc.pid; break }
-        } catch { }
-        Start-Sleep -Milliseconds 200
-    }
-    $proc = if ($Reader.pid) { Get-Process -Id $Reader.pid -ErrorAction SilentlyContinue }
-    if (-not $proc) {
-        $Reader.start_error = "no statistics with a PID within 20 s (launcher PID $($p.Id), exited: $($p.HasExited))"
-        Write-Host "the reader did not start: $($Reader.start_error)"
-        return
-    }
-    $Reader.started = $true
-    $Reader.start_ticks = $proc.StartTime.Ticks
-    $Reader.seen_before_first_mount_suite = $true   # the suites have not started yet
-    Write-Host "reader on the repository tree: PID $($Reader.pid) (disturb.py --mode both --hold-ms 20 --watch-new-only), files in $Dir"
-}
-
-function Stop-Reader([string]$LastSuite) {
-    $Reader.last_suite = $LastSuite
-    if (-not $Reader.started -or $Reader.stopped_at) { return }
-    # DS2 compares this time with the reader's own statistics (written every second), so a
-    # reader that stopped reading during the run fails DS2 also without the check below.
-    $Reader.stopped_at = Get-EpochSeconds
-    $proc = Get-Process -Id $Reader.pid -ErrorAction SilentlyContinue
-    $ours = $proc -and $proc.StartTime.Ticks -eq $Reader.start_ticks
-    $Reader.alive_after_last_suite = [bool]($ours -and -not $proc.HasExited)
-    if ($Reader.alive_after_last_suite) {
-        Stop-Process -Id $Reader.pid -Force -ErrorAction SilentlyContinue
-        $null = $proc.WaitForExit(10000)
-        $Reader.ended = "ended by its PID $($Reader.pid) after the last suite"
-    } else {
-        $Reader.ended = 'it did not run any more after the last suite'
-        $err = Join-Path (Split-Path -Parent $Reader.stats) 'reader.err'
-        $tail = @(Get-Content -LiteralPath $err -Tail 3 -ErrorAction SilentlyContinue) -join ' | '
-        if ($tail) { $Reader.ended += "; its last error output: $tail" }
-    }
-    # the launcher, when the python on PATH started another process; only the process that this
-    # script started (same PID and start time), never a reused PID
-    if ($Reader.launcher_pid -and $Reader.launcher_pid -ne $Reader.pid -and $Reader.launcher_ticks) {
-        $l = Get-Process -Id $Reader.launcher_pid -ErrorAction SilentlyContinue
-        $same = $false
-        try { $same = $l -and $l.StartTime.Ticks -eq $Reader.launcher_ticks } catch { $same = $false }
-        if ($same) { Stop-Process -Id $Reader.launcher_pid -Force -ErrorAction SilentlyContinue }
-    }
-    Write-Host "reader: $($Reader.ended)"
-}
+# The functions of the reader (New-ReaderRecord, Start-Reader, Set-ReaderFirstMountSuite,
+# Invoke-ReaderProbe, Stop-Reader) are in tools\common.ps1, so that tools\selftest.ps1 can check
+# them (P18).
+$Reader = New-ReaderRecord $WhyNoReader
 
 # Writes the result of the suite disturb: DS1 (from its own run), DS2 and DS3. Returns 0 or 1.
 function Complete-Disturb([string]$Dir) {
@@ -561,6 +490,8 @@ foreach ($s in $Suite) {
     $name = $s
     $names += $name
     Write-Host "`n=== suite $name ==="
+    # DS2 compares this time with the start time in the reader's own statistics
+    if ($WithReader -and $ReaderDir -and $s -ne 'unit') { Set-ReaderFirstMountSuite $s }
     try {
         $rc = switch ($s) {
             'unit' { Invoke-Unit }
@@ -587,7 +518,11 @@ $loopDone = $true
     # Also when the run is stopped (Ctrl+C, or a stop of the pipeline that runs this script in a
     # session that goes on): the reader must not outlive the run, and the place must not stay
     # locked. (A kill of this process ends the reader through the job object and --parent-pid.)
-    if ($ReaderDir -and $WithReader) { Stop-Reader $Suite[-1] }
+    if ($ReaderDir -and $WithReader) {
+        # a new file below the repository: the reader must report it and open it (DS2)
+        if ($loopDone) { Invoke-ReaderProbe }
+        Stop-Reader $Suite[-1]
+    }
     if (-not $loopDone -and $PlaceLock) { $PlaceLock.Dispose(); $PlaceLock = $null }
 }
 if ($ReaderDir) {

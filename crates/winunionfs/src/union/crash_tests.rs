@@ -901,6 +901,97 @@ fn repair_leaves_changed_entries_alone() {
     assert!(v.contains_key("\\d\\child.txt"));
 }
 
+/// The repair finishes the delete of a folder only when the folder is empty in the merged view:
+/// a lower-only folder whose delete was pending at the kill, and a file put into the lower folder
+/// by hand before the next mount. The file stays visible. (The union's own changes put every new
+/// child in upper, where the removal of the folder fails anyway; only this change by hand shows
+/// the check.)
+/// @relation(REQ-CRASH-06, ISSUE-24)
+#[test]
+fn repair_keeps_a_folder_that_is_not_empty_any_more() {
+    let lab = Lab::new();
+    lab.mkdir("lo", "d");
+    {
+        let u = lab.mount();
+        let n = node(&u, "\\d", false);
+        u.request_delete(&n, true);
+        assert_eq!(u.open_intents(), 1);
+    } // the process dies here
+    lab.put("lo", "d\\child.txt", "C");
+    let v = view(&lab.mount(), &[]);
+    assert_eq!(v.get("\\d\\child.txt").map(String::as_str), Some("C"), "{v:?}");
+}
+
+/// The identities of the open intents in the journal of `u`, as (identity, path) per intent.
+fn journal_identities(u: &Union) -> Vec<Vec<(journal::Ident, String)>> {
+    journal::read_open(&u.journal_path()).iter().map(|it| it.candidates().map(|(i, p)| (i, wstr::s(p))).collect()).collect()
+}
+
+fn upper_id(lab: &Lab, rel: &str) -> u64 {
+    win::file_index(&crate::cli::full_branch_path(lab.path("up", rel).to_str().unwrap()).unwrap()).unwrap()
+}
+
+/// The journal follows the entry of a pending delete (REQ-FMT-05, the crash-state table): an `A`
+/// line before each move, and after a copy-up a new `I` line that names only the upper copy. Some
+/// of these lines change no view after a kill (the repair finds the entry without them), so only
+/// the journal shows them. After a copy-up of a lower file, the intent names only the upper copy.
+/// After a copy-up through a named stream, the intent of the open main file names only the upper
+/// copy (the node of the main file follows the copy). A case-only rename of an upper file writes
+/// an `A` line with the new name before the move.
+/// @relation(ISSUE-23, ISSUE-24, REQ-FMT-05)
+#[test]
+fn the_journal_follows_a_pending_delete_through_each_move() {
+    use journal::Ident::{Lower, Upper};
+    // a copy-up of a lower file
+    let lab = Lab::new();
+    lab.put("lo", "a.txt", "A");
+    let u = lab.mount();
+    let n = node(&u, "\\a.txt", true);
+    u.request_delete(&n, true);
+    assert_eq!(journal_identities(&u), vec![vec![(Lower, "\\a.txt".to_string())]]);
+    u.ensure_upper(&n, true).unwrap();
+    assert_eq!(journal_identities(&u), vec![vec![(Upper(upper_id(&lab, "a.txt")), "\\a.txt".to_string())]], "after the copy-up");
+    u.release_node(&n);
+    drop((n, u));
+
+    // a copy-up through a named stream, while the main file is open with a pending delete
+    let lab = Lab::new();
+    lab.put("lo", "a.txt", "A");
+    std::fs::write(lab.path("lo", "a.txt:s"), "S").unwrap();
+    let u = lab.mount();
+    let main = node(&u, "\\a.txt", true);
+    let sn = u.acquire_node(&w("\\a.txt:s"), &w(":s"), &hit(&u, "\\a.txt"), true, false).unwrap();
+    u.request_delete(&main, true);
+    u.ensure_upper(&sn, true).unwrap();
+    assert_eq!(
+        journal_identities(&u),
+        vec![vec![(Upper(upper_id(&lab, "a.txt")), "\\a.txt".to_string())]],
+        "after the copy-up through the stream"
+    );
+    u.release_node(&sn);
+    u.release_node(&main);
+    drop((sn, main, u));
+
+    // a case-only rename of an upper file, stopped before the open nodes are re-keyed
+    let lab = Lab::new();
+    lab.put("up", "c.txt", "C");
+    let id = upper_id(&lab, "c.txt");
+    let u = lab.mount();
+    let n = node(&u, "\\c.txt", false);
+    u.request_delete(&n, true);
+    crash::stop_here_in_this_thread("rename.before-rekey", 1);
+    let r = catch_unwind(AssertUnwindSafe(|| ren(&u, "\\c.txt", "\\C.txt", false)));
+    crash::clear_stop_in_this_thread();
+    assert!(r.is_err_and(|e| e.is::<crash::Stopped>()), "crash point rename.before-rekey#1 was not reached");
+    assert_eq!(upper_id(&lab, "C.txt"), id, "the move keeps the file ID");
+    assert_eq!(
+        journal_identities(&u),
+        vec![vec![(Upper(id), "\\c.txt".to_string()), (Upper(id), "\\C.txt".to_string())]],
+        "before the re-key of a case-only rename"
+    );
+    drop((n, u));
+}
+
 /// A repair that was itself killed half way (the whiteout is written, the upper file is still
 /// there, the journal still holds the intent) is finished by the next mount; then the journal
 /// and the copy-up temp folder are gone.
@@ -1432,5 +1523,57 @@ fn an_unknown_line_form_can_only_refuse_the_delete() {
         } else {
             assert_eq!(v.keys().collect::<Vec<_>>(), ["\\b.txt"], "an unknown line form deleted something: {v:?}");
         }
+    }
+}
+
+fn lower_dir_with_one_file(l: &Lab) {
+    l.put("lo", "d\\a.txt", "A");
+}
+fn delete_the_file_in_the_dir(u: &Union) {
+    del(u, "\\d\\a.txt");
+}
+fn delete_the_dir(u: &Union) {
+    del(u, "\\d");
+}
+
+/// A lower-only folder whose lower file was deleted (a marker below the folder hides it) is
+/// deleted. The markers below the folder must stay until the whiteout of the folder is on disk:
+/// after a kill before the whiteout the deleted file must not come back.
+/// @relation(REQ-CRASH-01)
+#[test]
+fn kill_before_the_whiteout_of_a_folder_keeps_the_markers_below() {
+    let sc = Scenario {
+        name: "delete of a lower folder with a deleted file",
+        setup: lower_dir_with_one_file,
+        pre: delete_the_file_in_the_dir,
+        op: delete_the_dir,
+        probes: &["\\d\\a.txt"],
+    };
+    check(&sc, &[("delete.before-whiteout", 1), ("delete.after-whiteout", 1)]);
+}
+
+/// A delete is pending on the upper file t.txt (its handle stays open). The lower-only file
+/// s.txt is renamed over it with replace, and the process is killed before the move. The intent
+/// of t.txt must still be open then: the next mount finishes the delete of t.txt, and s.txt is
+/// still there.
+/// @relation(REQ-CRASH-04, ISSUE-23)
+#[test]
+fn a_replaced_target_keeps_its_pending_delete_until_the_move() {
+    for point in ["rename.after-copyup", "rename.after-whiteout"] {
+        let lab = Lab::new();
+        lab.put("up", "t.txt", "T");
+        lab.put("lo", "s.txt", "S");
+        let u = lab.mount();
+        let n = node(&u, "\\t.txt", true);
+        u.request_delete(&n, true);
+        crash::stop_here_in_this_thread(point, 1);
+        let r = catch_unwind(AssertUnwindSafe(|| ren(&u, "\\s.txt", "\\t.txt", true)));
+        crash::clear_stop_in_this_thread();
+        assert!(r.is_err_and(|e| e.is::<crash::Stopped>()), "{point} was not reached");
+        std::mem::forget(n);
+        drop(u);
+        let v = view(&lab.mount(), &[]);
+        assert!(!v.contains_key("\\t.txt"), "kill at {point}: the pending delete of t.txt was lost: {v:?}");
+        assert!(v.contains_key("\\s.txt"), "kill at {point}: s.txt is gone: {v:?}");
     }
 }

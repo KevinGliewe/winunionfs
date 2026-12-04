@@ -9,17 +9,31 @@ mount the merged view is compared with a model.
 RK1 (--kills N, default 20): each round mounts, compares the view with the model, starts the
 worker threads (--threads, default 4), waits a random time (5 to 250 ms) and kills the process
 (TerminateProcess on the PID this script started). RK2 (--point-rounds N, default 0; tools\test.ps1
-runs 37 with --point-seed 1) is a fixed-seed part. Rounds 1 to 32: each round mounts with
+runs 48 with --point-seed 1) is a fixed-seed part. Rounds 1 to 32: each round mounts with
 --test-crash-at NAME#N (16 crash points in turn, so each one twice, N from 1 to 3 from the
 point seed), the workers' choices come from the point seed (not from --seed), the operations that
 reach NAME get 8 times their weight, and the workers run until the process ends itself there (or
-is killed after 3 s). Rounds 33 to 37 are directed rounds (SCENARIOS): each starts on fresh
+is killed after 3 s). Rounds 33 to 48 are directed rounds (SCENARIOS): each starts on fresh
 branches, one thread runs fixed changes and the round ends at a fixed NAME#N, so these rounds are
-the same in every run: a pending delete renamed through its handle (killed after the copy-up and
-after the whiteout of the old name), a pending delete renamed with replace over another file (the
-repair must check the file ID, not only the name), a pending delete copied up by a write (killed
-right after the copy moved into place), and a pending delete of a file in upper and lower (killed
-in its Cleanup after the whiteout). More rounds repeat this schedule. RK2 fails when a round does
+the same in every run. Each has a pending delete (SetDelete(true), the handle stays open): a
+lower-only file renamed through its handle (33: killed right after its copy under the old name
+moved into place; 34: after the whiteout of the old name), a file in upper and lower renamed with
+replace over another file (35: the repair must check the file ID, not only the name), a
+lower-only file copied up by a write (36: killed right after the copy moved into place), a file
+in upper and lower with no change (37: killed in its Cleanup after the whiteout), a lower-only
+file copied up by a write to its named stream (38), a lower-only file renamed to another case
+(39), a file in upper and lower renamed (40: killed right after the move to the new name), and
+an emptied lower-only folder renamed (41: killed right after the folder moved into place under
+its old name; 42: right after the move to the new name). Rounds 33, 36, 38, 39 and 41 end at
+copyup.after-place, rounds 40 and 42 at rename.after-move: right after a move before which an A
+line of the journal must be written (ISSUE-23), so a missing A line and one written after the
+move both lose the delete there. Rounds 43 to 48 kill the same moves just BEFORE the move, after
+the A line: a write (43), a write to the named stream (44), a case-only rename (45) and a rename
+(46) of a lower-only file, and the emptied lower-only folder renamed (47) at copyup.after-temp
+(the copy is complete in the temp folder), and that folder at rename.after-whiteout (48). There the
+intent must still name the entry where it is, so an intent that names only the new identity too
+early (the final I line before the move) loses the delete. More rounds repeat this
+schedule. RK2 fails when a round does
 not end at its crash point (in the round or in the mount-time repair before it), and a violation
 in a directed round always fails. The random kills alone hit the short windows of the M1 fixes too
 rarely (see ISSUE-24); the teeth check of ISSUE-24 lists which round finds which fault build.
@@ -151,12 +165,20 @@ FOCUS = {
 # one thread runs fixed changes in its zone and the round ends at a fixed crash point, so these
 # rounds are the same in every run. Each one reaches a short window that random choices hit too
 # rarely. A violation in a directed round always fails (also with --issue23 expected).
-#   op ("pending", file, force) = op_pending with that change; ("delete", file) = op_delete.
+#   op ("pending", name, force) = op_pending with that change (force "dir": the name is a folder);
+#   ("delete", file) = op_delete; ("rmdir", folder) = op_rmdir.
+# Each A line of a pending delete (ISSUE-23) is written before a move; a directed round kills
+# right after that move (copyup.after-place is inside the move of a copy into place,
+# rename.after-move right after the move to the new name), so a missing A line and an A line
+# written after the move both lose the delete there.
+FOLDER_EMPTIED = [("delete", "dir0\\f0.txt"), ("delete", "dir0\\f1.txt"), ("delete", "dir0\\f2.txt"),
+                  ("delete", "dir0\\f3.txt"), ("delete", "dir0\\sub\\s.txt"), ("rmdir", "dir0\\sub")]
 SCENARIOS = [
-    # A pending delete on a lower-only file that is renamed through its handle: the kill after
-    # the copy-up under the old name (and after the whiteout of the old name), before the move.
-    # Only the A line that names the copy keeps the delete (ISSUE-23, REQ-CRASH-04).
-    {"point": "rename.after-copyup#1", "zone": 0, "ops": [("pending", "l01.txt", {"x": "rename"})]},
+    # A pending delete on a lower-only file that is renamed through its handle: the kill right
+    # after its copy under the OLD name moved into place (round 33), and after the whiteout of
+    # the old name, before the move (round 34). Only the A line that names the copy keeps the
+    # delete (ISSUE-23, REQ-CRASH-04).
+    {"point": "copyup.after-place#1", "zone": 0, "ops": [("pending", "l01.txt", {"x": "rename"})]},
     {"point": "rename.after-whiteout#1", "zone": 1, "ops": [("pending", "l04.txt", {"x": "rename"})]},
     # A pending delete on a file in upper and lower that is renamed with replace over another
     # upper file: the kill before the move. The intent then also names the target's name, where
@@ -172,6 +194,36 @@ SCENARIOS = [
     # the delete must be done: its intent may be closed only after the delete is complete on disk,
     # and the whiteout must come before the upper entry goes (REQ-CRASH-04, REQ-CRASH-01).
     {"point": "delete.after-whiteout#1", "zone": 0, "ops": [("pending", "l00.txt", {"x": "none"})]},
+    # A pending delete on a lower-only file; a write to its named stream (opened before the
+    # SetDelete) copies the main file up: the kill right after that copy moved into place.
+    {"point": "copyup.after-place#1", "zone": 1, "ops": [("pending", "l01.txt", {"x": "stream"})]},
+    # A pending delete on a lower-only file, renamed through its handle to another case only
+    # (l04.txt -> L04.txt; the copy moves into place under the new case): the kill right after it.
+    {"point": "copyup.after-place#1", "zone": 2, "ops": [("pending", "l04.txt", {"x": "caserename"})]},
+    # A pending delete on a file in upper and lower, renamed through its handle: the kill right
+    # after the move to the new name. Only the A line that names the new name keeps the delete.
+    {"point": "rename.after-move#1", "zone": 3, "ops": [("pending", "l03.txt", {"x": "rename"})]},
+    # A lower-only folder, emptied first (its lower files and its subfolder deleted), then a
+    # pending delete on it, renamed through its handle: the folder is made in the temp folder and
+    # moved into place under the old name (kill right after that move), then moved to the new
+    # name (kill right after that move).
+    {"point": "copyup.after-place#1", "zone": 0,
+     "ops": FOLDER_EMPTIED + [("pending", "dir0", {"x": "rename", "dir": True})]},
+    {"point": "rename.after-move#1", "zone": 1,
+     "ops": FOLDER_EMPTIED + [("pending", "dir0", {"x": "rename", "dir": True})]},
+    # The same moves, killed BEFORE the move, after the A line (rounds 43 to 48): the entry is
+    # still where it was, so the intent must still name its old identity there. An intent that
+    # names only the new identity this early (the final I line written before the move instead of
+    # the A line) loses the delete here. copyup.after-temp: the copy is complete in the temp
+    # folder; rename.after-whiteout: the whiteout of the old name is written, the move not yet.
+    {"point": "copyup.after-temp#1", "zone": 2, "ops": [("pending", "l01.txt", {"x": "write"})]},
+    {"point": "copyup.after-temp#1", "zone": 3, "ops": [("pending", "l01.txt", {"x": "stream"})]},
+    {"point": "copyup.after-temp#1", "zone": 0, "ops": [("pending", "l04.txt", {"x": "caserename"})]},
+    {"point": "copyup.after-temp#1", "zone": 1, "ops": [("pending", "l01.txt", {"x": "rename"})]},
+    {"point": "copyup.after-temp#1", "zone": 2,
+     "ops": FOLDER_EMPTIED + [("pending", "dir0", {"x": "rename", "dir": True})]},
+    {"point": "rename.after-whiteout#1", "zone": 3,
+     "ops": FOLDER_EMPTIED + [("pending", "dir0", {"x": "rename", "dir": True})]},
 ]
 SCHEDULE = [(p, None) for p in POINTS] * 2 + [(s["point"], s) for s in SCENARIOS]
 
@@ -695,10 +747,11 @@ class Worker(threading.Thread):
     def op_pending(self, name, force=None):
         """SetDelete(true) on a handle that stays open, maybe a change through it, maybe
         SetDelete(false), a hold, the close. `force` (directed RK2 rounds): {"x": the change,
-        "target": the file that a "replace" (a rename with replace through the handle) replaces};
-        then no take-back and no hold."""
+        "target": the file that a "replace" (a rename with replace through the handle) replaces,
+        "dir": the name is an empty folder}; then no take-back and no hold. The change "caserename"
+        renames the entry to another case of its name."""
         b = dict(self.v)
-        is_dir = False
+        is_dir = bool(force and force.get("dir"))
         if not force and self.rnd.random() < 0.15:
             empty = [d for d in self.dirs() if not self.children(d)]
             if empty:
@@ -740,10 +793,18 @@ class Worker(threading.Thread):
             tag = "copy-up by a time change" if lo else None
         elif x == "rename":
             for _ in range(self.rnd.randint(1, 3)):
-                nn, _ = self.new_name("pr", ".txt")
+                # a folder gets a new name at the top of the zone (never below itself)
+                nn, _ = self.new_name("pr", "" if is_dir else ".txt", top=is_dir)
                 renames.append(nn)
                 xv = moved(xv, cur[-1], nn)
                 cur.append(nn)
+            tag = "rename"
+        elif x == "caserename":
+            head, leaf = name.rsplit("\\", 1)
+            nn = head + "\\" + (leaf[0].lower() if leaf[0].isupper() else leaf[0].upper()) + leaf[1:]
+            renames.append(nn)
+            xv = moved(xv, name, nn)
+            cur.append(nn)
             tag = "rename"
         elif x == "replace":
             # a rename onto an existing file with replace: the target's old content goes too
@@ -779,7 +840,7 @@ class Worker(threading.Thread):
                     h_basic(h, xv[name][1] or 0x80)
                 elif x == "time":
                     h_basic(h, 0, xv[name][2])
-                elif x == "rename":
+                elif x in ("rename", "caserename"):
                     for nn in renames:
                         h_rename(h, self.u(nn))
                 elif x == "replace":
@@ -966,11 +1027,14 @@ class Worker(threading.Thread):
         force = dict(rest[0]) if rest else None
         if force and "target" in force:
             force["target"] = self.z.prefix + force["target"]
-        need = [name] + ([force["target"]] if force and "target" in force else [])
+        folder = kind == "rmdir" or bool(force and force.get("dir"))
+        need = [name + ("\\" if folder else "")] + ([force["target"]] if force and "target" in force else [])
         if any(n not in self.v for n in need):
             raise RuntimeError(f"directed round: {need} not in the zone (the round needs fresh branches)")
         if kind == "pending":
             return self.op_pending(name, force=force)
+        if kind == "rmdir":
+            return self.op_rmdir(name)
         return self.op_delete(name)
 
     def run(self):

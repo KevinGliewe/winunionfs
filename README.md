@@ -18,20 +18,21 @@ WinUnionFs is a union file system for Windows, written in Rust on top of
 Version 0.1.0 is the baseline. It is the Rust port from an earlier lab, imported without a change
 in behaviour. On this baseline, the shared test battery gives 47 of 48 checks passed. The one
 failure (C8, hard links) is a known limit of WinFsp. The extra checks (9 of 9), the Rust port
-checks (6 of 6) and the crash-delete check pass. Milestone M1 (crash consistency) is not done:
-15 of its 17 items are Verified; ISSUE-24 (the teeth of the random-kill gate) and ISSUE-29 (the
-reader in the gate) are Implemented until their fixes of the last confirmation have been
-proven by teeth runs and the gate. A kill of the process no longer makes hidden lower
+checks (6 of 6) and the crash-delete check pass. Milestone M1 (crash consistency) is done: all
+17 of its items are Verified, the last two in the final round of M1 (ISSUE-24, the teeth of the
+random-kill gate, and ISSUE-29, the reader in the gate; see `docs\04_milestones.sdoc`). The
+threat of M1 is a kill of the process, not a power loss. A kill of the process no longer makes hidden lower
 content visible, shows an entry under two names, or loses a delete through DeleteFile,
 RemoveDirectory or a delete disposition that returned success. A pending delete (SetDelete
 while a handle stays open) survives a kill also when its entry was copied up or renamed
 meanwhile (ISSUE-23). A delete through FILE_FLAG_DELETE_ON_CLOSE is done when its Cleanup has
 run; a kill before that leaves the file in place (see "Known limits" and the change log). The
-gate runs the random-kill suite (RK1, and RK2 at named crash points) and 130 unit tests. Which M1
-fixes, taken out one at a time, the gate finds is listed in ISSUE-24; that check is not
-complete for the latest version of the suite. The whole gate runs while a reader reads the
+gate runs the random-kill suite (RK1, and RK2 at named crash points) and 134 unit tests. Which M1
+fixes, taken out one at a time, the gate finds is listed in ISSUE-24 (37 fault builds, checked
+by hand). The whole gate runs while a reader reads the
 repository tree like an editor, and checks that no test union leaves anything in that tree
-(DS2, DS3, ISSUE-29). Every part of
+(DS2, DS3, ISSUE-29); while it runs, the reader can make a few of your saves fail (see
+"Test"). Every part of
 the journal format has a test in the gate (REQ-FMT-05). Open outside M1: a power loss
 (ISSUE-20), the delete of a named stream and a journal that cannot be written (ISSUE-21), a
 pending delete of a folder whose new child came and went (ISSUE-27), a program that reads the
@@ -113,9 +114,9 @@ pwsh -NoProfile -File tools\test.ps1 -Suite battery-folder -Drive R
 Suites: `unit` (cargo test), `battery` (48 checks on a drive), `battery-folder` (the same on a
 folder mount), `extra` (X1-X10), `rust` (R1-R6), `crash` (CD1), `crashwin` (crash windows
 CW1-CW18), `kill` (random kills RK1 by 4 threads, `-Kills N`, default 20, the M1 acceptance run
-uses 200 or more; and RK2, 37 rounds that end at named crash points, 5 of them directed rounds
+uses 200 or more; and RK2, 48 rounds that end at named crash points, 16 of them directed rounds
 with fixed changes, `-KillPoints N`; RK2 fails when a round does not end at its crash point;
-about 35 s; `-Issue23 expected` reports ISSUE-23 cases of the random rounds without a failure),
+about 50 to 55 s; `-Issue23 expected` reports ISSUE-23 cases of the random rounds without a failure),
 `watchfault` (watcher faults
 WF1-WF6), `disturb` (DS1: 40 merged-folder renames while a helper reads the repository tree like
 an editor's file watcher, about 5 s; DS2 and DS3, see below), and, not in `all`,
@@ -129,17 +130,31 @@ change event it opens each new name for 20 ms; it only reads). It does not open 
 already listed (`--watch-new-only`), so that it does not block a save of a file that is already
 there. Even so, a save that writes a temp file and renames it over a file can fail with "access
 denied" while the walk holds that file (the walk opens each file once per walk, about every 20
-s). The reader runs in the kill-on-close job of `test.ps1` when `test.ps1` was started with
-`pwsh -File` (as `check.ps1` does it); a stop of the run with Ctrl+C also ends it. It is ended
-by its PID after the last suite; its statistics and the new names it saw are in
-`<test place>\reader`. Then two more checks of the suite `disturb` run: DS2 passes only when the
-reader ran from before the first mount suite to after the last one, still wrote its statistics
-and still walked the tree near the end, opened names and saw change events, and every other
-check of the run passed; DS3 passes when nothing of a test union (branches, folder mount points,
-mount logs and state files, markers) is below the repository. This is the automated proof of
-ISSUE-29. `test.ps1 -NoReader` runs all suites without the reader; DS2 and DS3 are then skipped,
-and such a run does not prove ISSUE-29. `check.ps1` never uses `-NoReader`. A run of single
-suites has no reader.
+s here): in a clone with a walk about every second, 15 of 400 such saves failed with the reader
+and 0 of 400 without it. Cargo builds and git commands had no failure with the reader. If you
+edit the repository while a full check runs, use `-NoReader` for runs that need not prove
+ISSUE-29, or save again when a save fails. The reader runs in the kill-on-close job of `test.ps1` when `test.ps1` was started with
+`pwsh -File` (as `check.ps1` does it); a stop of the pipeline also ends it (a real Ctrl+C was
+not tested). Start `test.ps1` with `pwsh -File`: a kill of a run started in another way can
+leave the union of the running suite mounted until you end it by its PID, and `test.ps1`
+prints a note then. The reader is ended
+by its PID after the last suite; just before that, `test.ps1` makes a probe file in
+`.work\results`, waits until the reader reported and opened it, and removes it. The reader's
+statistics and the new names it saw are in `<test place>\reader`. Then two more checks of the
+suite `disturb` run: DS2 passes only when the reader ran when the first mount suite started (its
+own statistics give its start time), read the repository folder itself with the settings above,
+still ran after the last suite, still wrote its statistics, still walked the tree and still opened
+folders and files near the end (at most 30 s before it), opened each name that its last full
+walk listed, listed at least 90 % of the tree in that walk, saw and opened the probe file, and
+every other check of the run passed; DS3 passes
+when nothing of a test union (branches, folder mount points, mount logs and state files,
+markers) is below the repository. This is the automated proof of ISSUE-29. `test.ps1 -NoReader`
+runs all suites without the reader; DS2 and DS3 are then skipped, and such a run does not prove
+ISSUE-29. `check.ps1` never uses `-NoReader`. A run of single suites has no reader. The reader
+costs little time: in the confirmation of the final round of M1 all suites with the reader (the
+step `system` of `check.ps1 -System`) took 153 and 155 s, and the whole `check.ps1 -System` 226
+and 229 s; an
+earlier round measured about 133 s with the reader and 130 s with `-NoReader`.
 
 Each mount suite removes its old run folder, makes a fresh test fixture in a new one, mounts it,
 runs the checks and unmounts. The run folders (branches, folder mount points, logs of the mounts)
@@ -166,7 +181,8 @@ processes it started (a job object), so they cannot go on using the place. It re
 folder that is a link, and it stops only a union whose PID, exe and start time match the record
 of `tools\mount.ps1`. After a full run the test place holds about 9500 files and 640 MB; it
 stays until the next run.
-`tools\selftest.ps1` (a step of `check.ps1`) checks these rules in about 30 s; one of its
+`tools\selftest.ps1` (a step of `check.ps1`) checks these rules, the rules of DS2 and DS3, and
+the reader itself (P15 to P18) with 134 checks in about 55 s; one of its
 checks mounts a union of scratch folders on the drive of `check.ps1` (skipped when the drive is
 in use or the release exe is missing), and one mounts such a union on a folder in its scratch
 folder (skipped when the release exe is missing). `tools\unmount.ps1` keeps the record of a

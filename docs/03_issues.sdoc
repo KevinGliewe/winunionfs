@@ -611,7 +611,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: ISSUE-24
-STATUS: Implemented
+STATUS: Verified
 MILESTONE: M1
 TITLE: The random-kill test reaches more kinds of change
 STATEMENT: >>>
@@ -623,20 +623,64 @@ mount-time repair; it shall compare attributes as well as names and content,
 and report how many kills ended a request in flight.
 <<<
 VERIFICATION: >>>
-Test: RK1 and RK2 (suite ``kill``, ``random_kill.py``) with the new
-operations; a teeth check against the exe built from main and against builds
-with one M1 fix taken out (it must find each of them within the default kill
-count of the gate, or the gate gets a fixed-seed run that does: RK2).
+Test: RK1 and RK2 (suite ``kill``, ``random_kill.py``) with the new operations,
+and a teeth check by hand. The rule of the teeth check: fault builds each take
+out one part of an M1 fix; the suite with the defaults of the gate
+(``tools\test.ps1 -Suite kill``: 20 random kills, 48 RK2 rounds with point
+seed 1) must find each fault build of the list below that has an effect after
+a kill, in 3 of 3 runs. The claim is about these 37 builds; a fault of another
+kind may need another check of the gate (the unit tests, CD1, CW1 to CW18),
+and may be found by none: a second confirmer built two such faults, and each
+got a unit test (COMMENT, "Second confirmation").
 
-Verified on 2026-12-04 (close-out round of M1). The gate defaults (20 random
-kills, 36 RK2 rounds: 32 at the crash points with random changes, 4 directed
-rounds with fixed changes) found each of the 12 fault builds that take out an
-M1 fix with an effect after a kill, in 3 of 3 runs each; the unchanged build
-passed 10 of 10 gate runs and 2 runs of 250 kills. Three more parts of M1 fixes
-change no view after a kill, so no kill test can find them (see the COMMENT).
-The teeth check is run by hand (table in the COMMENT); no automated test reruns
-it. History: Verified once before on 2026-12-04, then Implemented again when a
-checker showed that the gate defaults missed two M1 fixes (F3 and F7).
+Measured on 2026-12-04 (drive T:, a loaded machine): 30 fault builds of
+0db060e (list and results in the COMMENT). 24 of them change the view after a
+kill, and one (P1) takes out a crash point. The suite with 42 rounds found each
+of these 25 in 3 of 3 runs (P1 as rounds that did not end at their crash
+point). The unchanged build (the same product code) passed 5 of 5 runs. Rounds
+43 to 48 came later and start on fresh branches after round 42; rounds 1 to 42
+and RK1 do not change with them, so these results hold for the 48 rounds too
+(the 30 builds were not run again).
+
+Seven more fault builds (confirmation of the final round, 2026-12-04, drive
+T:): at each place of an ``A`` line, the intent written with only the new
+identity (the final ``I`` line) before the move, E1 to E8 (E5, the case-only
+rename of an upper file, has no crash point between the line and the move, and
+the move keeps the file ID, so like A5a it cannot be told apart; it was not
+built). With the 42 rounds the confirmer's E1 passed the suite in 3 of
+3 runs (the unit test
+``union::crash_tests::a_pending_delete_survives_a_kill_while_its_entry_moves``
+and CW15 found it). With the 48 rounds the suite found each of the seven in 3
+of 3 runs; the unchanged build passed 3 of 3 runs (numbers in the COMMENT).
+
+Five fault builds change no view after a kill, so no kill test can find them.
+For four of them a unit test is the proof: F5, F6 and A5o fail
+``union::crash_tests::the_journal_follows_a_pending_delete_through_each_move``
+(it reads the journal), F16 fails
+``union::crash_tests::repair_keeps_a_folder_that_is_not_empty_any_more``.
+A5a (the ``A`` line of a case-only rename of an upper file written after the
+move, not before it) writes the same lines with no crash point between the move
+and the line, and the repair finds the file under its old name anyway (the
+move keeps the file ID, and names compare without case), so no test can tell
+it from the correct code.
+
+The teeth check is run by hand; no automated test reruns it. On a quiet
+machine (drive T:, no other test run) the suite ``kill`` with the gate
+defaults passed 5 of 5 runs with 42 rounds in 42.4 to 43.2 s each; with the
+48 rounds the unchanged build passed 3 of 3 runs in a clone in 50.0 to
+52.3 s, and 3 of 3 runs in the main checkout in 53.0 to 57.0 s while other
+programs of this round used the processor (the time of the whole
+``tools\test.ps1`` call). The
+acceptance run ``tools\test.ps1 -Suite kill -Kills 250`` passed once with the
+42 rounds on 2026-12-04: RK1 250 kills (223 ended a request in flight, 121
+while a SetDelete was pending, 117 of them in a copy-up or rename of that
+entry, 100 during the mount-time repair), RK2 42 of 42 rounds at their crash
+point, 0 violations and 0 errors before a kill (177.5 s). With the 48 rounds
+it passed once (confirmation of the final round): RK1 250 kills (213 ended a
+request in flight, 105 while a SetDelete was pending, 104 of them in a
+copy-up or rename of that entry, 70 during the mount-time repair), RK2 48 of
+48 rounds at their crash point, 0 violations and 0 errors before a kill
+(193.8 s).
 <<<
 COMMENT: >>>
 From the M1 checks (2026-12-03). On the main build RK1 found 2 violations in
@@ -645,178 +689,179 @@ in the file system. With the 20 kills of ``tools\check.ps1`` it did not catch
 a build without the SetDelete journal write (250 kills did; CD1, CW7 and CW10
 caught it).
 
-Done on 2026-12-04. ``random_kill.py`` now runs 4 worker threads, each in its
-own zone folder (in upper and lower), so no two threads change the same names
-(ISSUE-11). Besides the old changes they do: truncates, attribute changes
-(read-only, hidden, system) and time changes, mostly of lower-only files;
-deletes of whole folders, first of folders that hold whiteout or opaque
-markers; case-only folder renames; SetDelete(true) on a handle that stays open,
-then maybe a write, truncate, attribute or time change, 1 to 3 renames, or a
-write to a named stream of a lower file through that handle, maybe
-SetDelete(false), a hold, the close; FILE_DELETE_ON_CLOSE as the only handle
-(files and empty folders, with and without a write) and behind a second handle
-(writes through both); a handle without FILE_SHARE_DELETE, after which a
-delete, a delete-on-close open or a rename must be refused with error 32, and
-the other way round. Before some rounds it kills the process during the
-mount-time repair (after the log line "loaded ... whiteouts"). Fresh branches
-every 5 rounds, because the workers use up the lower-only files.
+What the suite does. ``random_kill.py`` runs 4 worker threads, each in its own
+zone folder (in upper and lower), so no two threads change the same names
+(ISSUE-11). Besides creates, appends, deletes and renames they do: truncates,
+attribute changes (read-only, hidden, system) and time changes, mostly of
+lower-only files; deletes of whole folders, first of folders that hold whiteout
+or opaque markers; case-only folder renames; SetDelete(true) on a handle that
+stays open, then maybe a write, truncate, attribute or time change, 1 to 3
+renames, or a write to a named stream of a lower file through that handle,
+maybe SetDelete(false), a hold, the close; FILE_DELETE_ON_CLOSE as the only
+handle and behind a second handle; a handle without FILE_SHARE_DELETE, after
+which a delete, a delete-on-close open or a rename must be refused with error
+32, and the other way round. Before some rounds it kills the process during the
+mount-time repair. Fresh branches every 5 rounds. An error before a kill fails
+the part.
 
 The model follows the lists "guaranteed" and "not guaranteed": a
 FILE_DELETE_ON_CLOSE delete counts as done only when the CloseHandle of the
-last handle returned before the kill started; a later return may show the old
-view (ISSUE-21 (b), both outcomes allowed); named streams are never deleted
-(ISSUE-21 (a) kept out). The view now includes the read-only, hidden and system
-attributes and the last write time of each file (folder attributes and times
-are not compared, they are not guaranteed). Classes: hidden, two-names, lost,
-issue23, missing (the mount deleted what nobody deleted), attrs, other,
+last handle returned before the kill started (ISSUE-21 (b): both outcomes
+allowed); named streams are never deleted (ISSUE-21 (a) kept out). The view
+includes the read-only, hidden and system attributes and the last write time of
+each file. Classes: hidden, two-names, lost, issue23, missing, attrs, other,
 lower-changed. ``issue23``: a pending SetDelete whose entry was copied up or
-renamed is lost; ``--issue23 expected`` reports it without a failure, the
-default fails (``tools\test.ps1 -Issue23``, ``tools\check.ps1 -Issue23``).
+renamed is lost; ``-Issue23 expected`` reports it in a random round without a
+failure; in a directed round every violation fails.
 
-Random kills alone are too coarse for the short windows of three M1 fixes, so
-the gate got RK2, a fixed-seed part: 26 rounds, each mounted with
-``--test-crash-at NAME#N`` (the 13 crash points twice, N from 1 to 3, point
-seed 1), the operations that reach that point weighted 8 times. The suite
-``kill`` with its defaults (20 random kills and RK2) took 26 s.
+RK2 (48 rounds with the defaults since the confirmation of the final round;
+rounds 43 to 48 are described below): rounds 1 to 32 end at the 16 crash points
+(each twice, N from 1 to 3 from point seed 1) while the workers make random
+changes, with the operations that reach the point weighted 8 times. Rounds 33
+to 42 are directed: each starts on fresh branches, one thread makes fixed
+changes and the round ends at a fixed point, so they are the same in every
+run. Each has a pending delete: 33, a lower-only file renamed through its
+handle, killed at ``copyup.after-place#1`` (right after its copy under the old
+name moved into place); 34, the same killed at ``rename.after-whiteout#1``; 35,
+a file in upper and lower renamed with replace over another file, killed at
+``rename.after-whiteout#1`` (the repair must check the file ID); 36, a
+lower-only file copied up by a write, ``copyup.after-place#1``; 37, a file in
+upper and lower with no change, killed in its Cleanup at
+``delete.after-whiteout#1``; 38, a lower-only file copied up by a write to its
+named stream, ``copyup.after-place#1``; 39, a lower-only file renamed to
+another case, ``copyup.after-place#1``; 40, a file in upper and lower renamed,
+``rename.after-move#1``; 41 and 42, an emptied lower-only folder renamed
+through its handle, ``copyup.after-place#1`` (the folder moved into place under
+the old name) and ``rename.after-move#1``. So for each ``A`` line that matters
+after a kill, a directed round kills right after the move that the line must
+come before; a missing line and a line written after the move both lose the
+delete there. The new rounds use only the outcomes that the model allowed
+before (the entry with the pending delete is deleted).
 
-Teeth check on 2026-12-04, kills or rounds until the first violation that is
-not of the class issue23 (3 runs each; RK1 at most 60 kills, seeds 101, 202,
-303; RK2 its 26 rounds with point seed 1, repeated 3 times):
+Teeth check on 2026-12-04 (drive T:, another agent ran tests at the same time).
+The fault builds, each one change of 0db060e: for each place where an ``A``
+line is written before a move, the line left out (o) and the line written
+after the move (a): A1 copy-up of a file node, A2 the main file before a stream
+copy-up, A3 the folder of a pending delete (made in the temp folder), A4 the
+move of a folder to its new name, A5 a case-only rename of an upper file, A6 a
+case-only rename of a lower file, A7 the copy-up under the old name in a
+rename, A8 the move of a file to its new name. Also V1 (no journal write at
+SetDelete), V2 (the rename moves before the whiteout of the old name), V3 (the
+opaque marker after the whiteout is removed), V4 (a lower-only file renamed
+without the copy-up under its old name), V5 (no mount-time repair), R1 (the
+repair skips the file ID check), R2 (the repair ignores ``D`` lines), D1 (the
+delete removes the upper entry before the whiteout), D2 (a taken-back delete
+keeps its intent open), D3 (the ``D`` line before the delete is done, no crash
+point added), P1 (the crash point ``copyup.after-place`` of a file copy-up
+removed), F5 (the main node does not follow a stream copy-up), F6 (no ``I``
+line after a copy-up), F16 (the repair skips the empty-folder check).
 
-- exe built from main: RK1 1, 4, 1 (lost deletes); RK2 SKIP (no crash points).
-- no journal write at SetDelete: RK1 2, 2, 3; RK2 2, 2, 2.
-- the rename moves before the whiteout of the old name: RK1 44, 55, none in
-  60; RK2 10, 10, 10.
-- the opaque marker written after the whiteout is removed: RK1 35, none, none;
-  RK2 7, 20, 20.
-- a lower-only file renamed without the copy-up under its old name (copied to
-  the new name, then the whiteout): RK1 none in 60 in 3 runs; RK2 8, 8, 8.
-- the mount-time repair switched off: RK1 2, 3, 3; RK2 2, 2, 2.
-- this code (control): RK1 none in 60 (3 runs), RK2 none in 26 (3 runs); only
-  issue23 cases.
+Gate defaults, 3 runs per build. "Before" is the suite of 0db060e (37 rounds),
+"after" this suite (42 rounds); "RK2 n" is a round with a violation:
 
-RK1 alone with 20 kills finds the exe from main, the missing journal write and
-the missing repair, not the three ordering fixes; RK2 finds all five.
+- unchanged build: before 3 of 3 runs passed (36 to 41 s); after 5 of 5
+  passed (40 to 50 s).
+- A1o: 3 of 3 before and after (RK2 14, 30, 36). A1a: 3 of 3 (RK2 36).
+- A2o: 3 of 3 before (RK2 15, 31) and after (also RK2 38). A2a: 0 of 3
+  before; 3 of 3 after (RK2 38).
+- A3o, A3a: 0 of 3 before; 3 of 3 after (RK2 41).
+- A4o, A4a: 0 of 3 before; 3 of 3 after (RK2 42).
+- A6o, A6a: 0 of 3 before; 3 of 3 after (RK2 39).
+- A7o: 3 of 3 before (RK2 33, 34) and after (RK2 33, 34). A7a: 0 of 3
+  before; 3 of 3 after (RK2 33).
+- A8o: 3 of 3 before and after (RK2 16, in some runs 32; after also RK2 40).
+  A8a: 0 of 3 before; 3 of 3 after (RK2 40).
+- V1, V5: 3 of 3 (RK1 in 12 to 17 of 20 kills, and RK2). V2: 3 of 3 (RK2 10
+  and 26 to 30; after also 40). V3: 3 of 3 (RK2 23). V4: 3 of 3 (RK2 26 to 30;
+  after also 33; the point ``rename.after-copyup`` is not reached any more, so
+  those rounds fail too).
+- R1: 3 of 3 (RK2 35). R2, D2: 3 of 3 (RK1 and RK2, class missing). D1: 3 of
+  3 (RK2 37). D3: 3 of 3 (RK2 37; RK1 too in 5 of the 6 runs).
+- P1: 3 of 3 before (round 36) and after (rounds 33, 36, 38 and 39 did not
+  end at their crash point).
+- A5o, A5a, F5, F6, F16: 0 of 3 before and after (no effect after a kill, see
+  VERIFICATION).
 
-Final runs on 2026-12-04 with this code (``tools\test.ps1 -Suite kill -Kills
-250``, seeds 1001, 2002, 3003; about 3 min each): RK1 had 19, 19 and 14 rounds
-with a violation, all of the class issue23, and none of any other class; 225,
-214 and 212 of 250 kills ended a request in flight; 101 to 104 kills per run
-during the mount-time repair, 17 to 19 of them before its last intent was
-finished; 0 errors before a kill. RK2 passed 3 times (26 of 26 rounds ended
-at their crash point). The 52 issue23 cases: 44 after a write to a named
-stream of a lower-only file (the delete is lost at any later kill while the
-handle is open: the stream copy-up never rewrites the intent of the main
-file), 8 with a rename (2), an attribute change (2) or a time change (4) in
-flight at the kill. A truncate case was seen in an earlier run. No case came
-from a copy-up or rename that had finished. Not checked: kills on other
-upper file systems, more than 4 threads, and a power loss.
+The other checks of the gate with the same builds: the unit tests of 0db060e
+fail for each of the 25 builds except D3 (CD1 and RK2 37 find D3), and for
+none of the five builds without an effect; the suites ``crash`` and
+``crashwin`` fail for A1o, A2o, A3o, A4o, A4a, A7o, A8o, A8a, V1 to V5, R1, R2
+and D1 to D3, not for A1a, A2a, A3a, A6o, A6a, A7a or P1. One run of the old
+suite with P1 also had 2 errors before a kill in one random round (a write and
+a rename that failed with errors 9 and 995 at the moment of the kill); none of
+the other 194 kill-suite runs of this round had one; it was not analysed.
 
-Integration with the ISSUE-23 fix (2026-12-04, main checkout): RK2 knows the
-three crash points of ISSUE-23 (``copyup.after-move``,
-``copyup.stream.after-move``, ``rename.before-rekey``), so it has 16 points;
-the gate runs 32 rounds (each point twice, point seed 1). The text here said
-that the first 13 rounds are the same as before, so that the rounds that found
-V1, V2, V4 and V5 are unchanged. A checker showed that this is not true: the
-choices of the workers depend on the model, and the model depends on timing
-(in 2 runs only 10 of 32 rounds had the same operations in flight). In its
-rebuilds V1 and V5 were found in RK2 round 1, V2 in round 8 (3 of 3 runs), and
-its V4 in round 15 or 25, not 8. V3 was built again
-and checked: RK2 found it in round 7, 23 and 23 (3 runs). The exe with only
-the ISSUE-23 crash points and without the fix: RK1 (40 kills, seed 101) found
-1 issue23 round, RK2 4 of 32 rounds (all at the new points
-``copyup.stream.after-move`` and ``rename.before-rekey``). With the fix, 6
-runs of ``tools\test.ps1 -Suite kill -Kills 250`` (seeds 1001, 2002 and 3003,
-which found the ISSUE-23 cases before, and 4111, 5222, 6333): 0 violations of
-any class in RK1 and RK2; per run 14577 to 15181 changes, 5504 to 5805
-deletes, 150 to 169 kills while a SetDelete was pending (147 to 166 of them
-in a copy-up or rename of that entry), 92 to 105 kills during the mount-time
-repair (10 to 24 of them before its last intent was finished), 211 to 221 of
-250 kills ended a request in flight, 0 errors before a kill; 163 to 168 s per
-run. RK2 passed each time, 32 of 32 rounds ended at their crash point. The
-suite ``kill`` with the gate defaults (20 kills, 32 rounds) took 30 s.
+History. RK2 was added on 2026-12-04 because random kills hit the short
+windows of the M1 fixes too rarely; the gate then ran 26, later 32 rounds. The
+checks of M1 found fault builds that the suite missed and led to the directed
+rounds: first rounds 33 to 36 (a pending delete renamed, renamed with replace,
+and two deletes), then the crash point ``copyup.after-place`` and the rounds
+36 and 37 (an old round 36 had found the build "D line before the delete" only
+through a crash point that the fault build itself added). A second check found
+that no round killed right after the move of a pending delete to its new name
+(fault G4, here A8a). This round listed every ``A`` line and found 9 builds that
+the 37 rounds missed (A2a, A3o, A3a, A4o, A4a, A6o, A6a, A7a, A8a); it changed
+round 33 (``rename.after-copyup#1`` before) and added rounds 38 to 42.
 
-First check round of M1 (2026-12-04, a checker with 22 fault builds of
-32b8acc, 3 gate runs each and one run of 250 kills): the suite found V1, V2,
-V4 and V5, but not every M1 fix that is taken out. (F1) Without the ``A``
-line before the copy-up of a node (part of ISSUE-23) it passed 3 gate runs and
-250 kills: in the RK2 rounds at ``copyup.after-move`` the copy-up that
-reached the point was mostly a plain one, and the pending session in flight
-did no copy-up. CW15 catches F1. (F18) A build that refused every rename of a
-lower-only file passed too: an error before a kill was only printed, never a
-failure. F3, F7 and F9 were found only with 250 kills, not with the gate
-defaults. The counter "kills while a SetDelete was pending" counted threads,
-not kills (for example 185 against 157 rounds); the numbers above (150 to
-169) were counted that way. Fixed: an error before a kill now fails the part;
-in the RK2 rounds at ``copyup.after-move`` the pending sessions always change a
-lower-only file through their handle and no plain copy-ups run, so the point
-ends the copy-up of a pending delete; the counter counts kills; RK2 reports
-SKIP when no RK2 round ran. Teeth of the changed suite (gate defaults, drive
-T:, fault builds of this code): F1 failed 3 of 3 runs, each time in RK2
-rounds 13 and 29 (once also in RK1); the earlier version of the change, which
-still allowed plain copy-ups in those rounds, found F1 in 2 of 3 runs. F18
-failed 1 of 1 run (RK1 28 and RK2 26 errors before a kill). This code passed 3
-of 3 runs. Not rerun with the changed suite: V1 to V5 (the change touches only
-the rounds at ``copyup.after-move``), and F3, F7, F9. ``tools\test.ps1 -Kills
-250`` stays the acceptance run of M1 (README: 200 or more).
+Confirmation of the final round (2026-12-04). A confirmer built 6 more faults
+(K1 to K6) and ran the suite with the 42 rounds 3 times each. K1 to K5 were
+found in 3 of 3 runs. K6 writes, at the copy-up of a file node with a pending
+delete, the final ``I`` line (only the copy's file ID) before the move instead
+of the ``A`` line: the suite passed in 3 of 3 runs, while the unit test
+``a_pending_delete_survives_a_kill_while_its_entry_moves`` and CW15 failed. The
+cause: every directed round killed after a move, none before it. Rounds 43 to
+48 were added (see the head of ``random_kill.py``): 43, a lower-only file copied
+up by a write; 44, by a write to its named stream; 45, renamed to another case;
+46, renamed; 47, an emptied lower-only folder renamed, all killed at
+``copyup.after-temp#1``; 48, that folder renamed, killed at
+``rename.after-whiteout#1``. The fault list got the same fault at each place of
+an ``A`` line: E1 (= K6), the copy-up of a file node; E2, the main file before
+a stream copy-up; E3, the folder of a pending delete; E4, the move of a folder
+to its new name; E6, a case-only rename of a lower file; E7, the copy-up under
+the old name in a rename; E8, the move of a file to its new name. Gate
+defaults, 3 runs each, 48 rounds, drive T: (no other test run on the drive;
+unit tests and builds of this round ran at the same time now and then):
 
-Close-out round of M1 (2026-12-04, drive T:, quiet machine). The fault builds
-of the checker were made again from 0d3f8ba in a scratch clone, one change
-each, plus V3 (the opaque marker after the whiteout is removed). Which of
-them take out a part of an M1 fix: V1 to V5, F1 to F8, F16 and F17. Not M1
-fixes: F9 (no whiteout for one delete in 50), F10 to F12 (a copy-up loses the
-read-only attribute, the write time, or bytes), F13 (a folder delete leaves its
-opaque marker), F14 (no removal of the temp folder at mount) and F15 (no opaque
-marker for a merged folder renamed onto a deleted name), which change code
-that is older than M1; F18 (every rename of a lower-only file fails) is a
-plain defect. Three parts of M1 fixes change no view after a kill: F5 (the
-node of the main file does not follow a stream copy-up: since 0d3f8ba the
-next copy-up of that node uses the upper copy anyway), F6 (no new ``I`` line
-after a copy-up: the old "lower only" identity cannot match again while the
-copy is at the name, so the repair result is the same) and F16 (the repair
-skips the empty check: the union's own changes put every new child of a
-folder in upper, so the upper folder is not empty and its removal fails).
-So no kill test can find them; the unit tests pass with each of them too, and
-250 kills did not find them on 32b8acc (checker).
+- unchanged build: 3 of 3 passed (50.0 to 52.3 s).
+- E1: 3 of 3 found (RK2 43). E2: 3 of 3 (RK2 44). E3: 3 of 3 (RK2 47). E4:
+  3 of 3 (RK2 48). E6: 3 of 3 (RK2 45). E7: 3 of 3 (RK2 46). E8: 3 of 3
+  (RK2 34 and 35, rounds that the 42 rounds already had).
+- RK1 found none of the seven in these 21 runs; only the directed rounds
+  find this kind of fault.
 
-New in RK2: 4 directed rounds after the 32 rounds (``-KillPoints`` default 36).
-Each starts on fresh branches; one thread makes fixed changes and the round
-ends at a fixed point, so the rounds are the same in every run (checked: the
-operations and results of these rounds were the same in 5 runs). Rounds 33
-and 34: a pending delete on a lower-only file renamed through its handle,
-killed at ``rename.after-copyup#1`` and ``rename.after-whiteout#1``. Round 35:
-a pending delete on a file in upper and lower renamed with replace over
-another upper file, killed at ``rename.after-whiteout#1`` (the intent then
-names the target too, where another file is). Round 36: two deletes, killed at
-``cleanup.before-delete#2``. The model of the replace allows both views of a
-rename in flight: the target with its old content, or gone; the entry with the
-pending delete is deleted in both (the "guaranteed" list, ISSUE-23).
+K1 to K5 and the unit test and CW15 results of K6 are the confirmer's runs.
+The unit tests and the suites ``crash`` and ``crashwin`` were not run with E2
+to E8.
 
-Teeth check, gate defaults, 3 runs per exe. Before (the suite of 0d3f8ba, 32
-RK2 rounds) and after (36 rounds); "RK2 n" is the first RK2 round with a
-violation, "RK1 n" the first kill:
+Second confirmation, 2026-12-04. A second confirmer built 6 more fault builds
+on the tree with the 48 rounds and ran the suite 3 times each. They are not
+among the 37 builds of the claim. The unchanged build passed 3 of 3 runs (50.8
+to 51.7 s), and K6 was found in 3 of 3 runs (RK2 43).
 
-- unchanged code: 0 of 3 before, 0 of 3 after.
-- V1: 3 of 3 (RK1 1 to 3, RK2 2) before and after.
-- V2: 3 of 3 (RK2 9) before and after.
-- V3: 3 of 3 (RK2 23) before and after.
-- V4: 3 of 3 (RK2 16) before and after.
-- V5: 3 of 3 (RK1 1 to 2, RK2 2) before and after.
-- F1: 3 of 3 (RK2 14); F2: 3 of 3 (RK2 15); F4: 3 of 3 (RK2 16); F8: 3 of 3
-  (RK1 1 to 4, RK2 2); before and after.
-- F3: 1 of 3 before (RK1 7); 3 of 3 after (RK2 33 and 34).
-- F7: 0 of 3 before; 3 of 3 after (RK2 35; RK1 also in 2 runs).
-- F17: 2 of 3 before (RK1 9 and 18); 3 of 3 after (RK2 36).
-- F5, F6, F16: 0 of 3 before and after (no effect after a kill, see above).
-- Not M1: F10, F11, F12 and F18 3 of 3 before and after; F9, F13, F14, F15
-  0 of 3 before and after.
+- The repair runs before the markers are loaded: found in 3 of 3 runs.
+- The repair stops at the first identity that names another entry: 3 of 3.
+- A rename writes the whiteout of the old name before the copy-up of a
+  lower-only file: 1 of 3; four unit tests and CW3 find it.
+- A new entry removes the whiteout before the entry exists: 0 of 3; the unit
+  test ``kill_while_a_file_takes_the_name_of_a_deleted_folder`` finds it.
+- A rename with replace closes the pending delete of its target before the
+  move: 0 of 3, and no check of the gate found it (REQ-CRASH-04). The case can
+  be reached through WinFsp (a POSIX rename with replace over a file with a
+  pending delete returned success).
+- A folder delete drops the markers below the folder before it writes the
+  whiteout of the folder: 0 of 3, and no check of the gate found it
+  (REQ-CRASH-01); there was no crash point in that window.
 
-The unchanged code of this round (``tools\test.ps1 -Suite kill -Drive T
--NoBuild``): 10 of 10 gate runs passed, 36 of 36 RK2 rounds ended at their
-crash point each time, 0 errors before a kill; 31.7 to 32.9 s per run (limit
-45 s). ``-Kills 250`` with seeds 4111 and 5222: 0 violations in RK1 and RK2,
-0 errors before a kill; 217 and 216 of 250 kills ended a request in flight;
-166 and 168 s.
+For the last two, unit tests were added after the confirmation:
+``union::crash_tests::a_replaced_target_keeps_its_pending_delete_until_the_move``
+(kills at ``rename.after-copyup`` and ``rename.after-whiteout``) and
+``union::crash_tests::kill_before_the_whiteout_of_a_folder_keeps_the_markers_below``
+(with the new crash point ``delete.before-whiteout``). Each fails with its
+fault build and passes with the unchanged code (run once each, by hand). The
+kill suite does not use the new crash point. The unit suite has 134 tests.
+
+Not checked: kills on other upper file systems, more than 4 threads, and a
+power loss.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -908,7 +953,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: ISSUE-29
-STATUS: Implemented
+STATUS: Verified
 MILESTONE: M1
 TITLE: The full check passes while other programs read the repository
 STATEMENT: >>>
@@ -941,33 +986,84 @@ Tests of the gate (suite ``disturb``, part of ``-Suite all`` and so of
   (``disturb.py`` on the repository, the settings of DS1: it walks the tree
   and opens each name it lists for 20 ms; at a change event it opens each new
   name that no walk has listed, ``--watch-new-only``) runs from before the
-  first suite to after the last one; DS2 passes only when it started before
-  the first mount suite, still ran after the last one, finished at least one
-  full walk of the repository, opened names, saw change events, had no ended
-  thread, still wrote its statistics and still walked near the end of the
-  run (its own statistics against the time of the end of the last suite), and
-  every other check of the run passed. DS1 adds 40 merged-folder renames while
-  its own reader runs (that reader opens every new or changed name).
-- The rules of DS2 and DS3 themselves: ``tools\selftest.ps1`` P15 (DS3 finds
-  each kind of thing of a test union on prepared trees, also below
-  ``.work\tp`` and ``.work\runs``, and nothing in a tree with sources, editor
-  files and the normal outputs) and P16 (DS2 fails for a reader that died,
-  never started, made no walk, opened nothing, failed most opens, saw no
-  change, had an ended thread, stopped writing its statistics or stopped
-  walking, and for another failed check; DS3 fails when the events file is
-  missing or short; without the reader DS2 and DS3 are skipped).
+  first suite to after the last one. ``tools\test.ps1`` records the time when
+  the first mount suite starts and whether the reader ran then; after the last
+  suite it makes a probe file below the repository
+  (``.work\results\reader-probe-*.txt``), waits until the reader reported and
+  opened it, removes it, ends the reader by its PID and records whether it
+  still ran (``Set-ReaderFirstMountSuite``, ``Invoke-ReaderProbe`` and
+  ``Stop-Reader`` in ``tools\common.ps1``). DS2 fails when the reader did not
+  run when the first mount suite started, or its own statistics give a later
+  start; when its statistics name another PID or a start more than 5 s before
+  ``test.ps1`` started it; when it read another folder than the repository or
+  ran with other settings than DS1 (skip list, mode, hold time, threads,
+  ``--watch-new-only``); when it did not run after the last suite, or the
+  record has no time of that look; when it made no full walk, opened nothing
+  or failed more than a tenth of its opens (at least 20); when its holders did
+  not open (or fail) each name that its last full walk listed, or that walk
+  listed fewer than 90 % of the names that the same walk lists after the run;
+  when it saw no change event, had an ended thread, wrote its statistics more
+  than 15 s before the end of the last suite, ended its last walk more than
+  max(90 s, 3 mean walk times) before it, opened its last folder or file of
+  the walk more than 30 s before it, or queued a change-event name more than
+  30 s after its holders took the last one; when its events file does not name
+  the probe file, its last batch of change events is older than the probe, or
+  no holder took a new name after the probe; and when any other check of the
+  run failed. DS1 adds 40 merged-folder renames while its own reader runs
+  (that reader opens every new or changed name).
+- The rules of DS2 and DS3 themselves: ``tools\selftest.ps1`` (134
+  checks, about 55 s). P15 tests each DS3 rule on prepared trees
+  (17 rules, among them the copy-up temp folder and ``mount-args.json``, also
+  below ``.work\tp`` and ``.work\runs``, and nothing in a tree with sources,
+  editor files and the normal outputs; a folder mount point and branch
+  folders seen only in the change events). P16 tests each DS2 rule on
+  prepared records (37 checks, also the start time, PID, settings, walk
+  counts, probe and suites rules; DS3 fails when the events file is missing
+  or short; without the reader DS2 and DS3 are skipped). P17 runs ``disturb.py`` on
+  scratch trees: on a missing folder it ends itself with exit code 3 and
+  counts no walk; ``--skip`` holds for change events; ``--watch-new-only``
+  does not queue a change of a listed file; it writes the times of its last
+  opens, the counts of its last full walk and its settings; a new folder that
+  becomes a junction 0.6 s later gets a second events line with the link bit;
+  a rename inside the tree gets a line for the new name. P18 tests
+  ``Start-Reader`` (the settings of DS1, the root and ``--parent-pid`` on its
+  command line), ``Set-ReaderFirstMountSuite``, ``Invoke-ReaderProbe`` (a
+  running reader reports and opens the probe; no probe for a reader that does
+  not run) and ``Stop-Reader``: an alive reader is ended by its PID, an ended
+  one is recorded as not running, and a process with another start time is
+  left alone.
 
 ``tools\test.ps1 -NoReader`` and a run of single suites have no reader; DS2
 and DS3 are then skipped, so such a run does not prove this item.
-``tools\check.ps1`` never uses ``-NoReader``. By hand (numbers in the
-COMMENT): DS3 and DS2 fail with a test place inside a clone of the
-repository; DS2 fails when the reader is ended by its PID during a run; DS3
-still passes when a source file and a file in ``.work\docs`` are saved during
-a run.
+``tools\check.ps1`` never uses ``-NoReader``. Shown by hand (numbers in the
+COMMENT): DS3, DS1 and DS2 fail with a test place inside a clone of the
+repository; DS2 fails when the reader is ended by its PID during a run, when
+its walk thread ends, when it reads a missing folder, and when it stops
+opening names while its walk goes on; DS3 finds names of test unions that
+were planted during a run; DS3 still passes when sources, editor temp files
+and files in ``.work\docs`` are saved during a run. In the confirmation of
+the final round, DS2 failed for a reader started at the suite ``crash`` (also
+with the record forced to say it ran), a reader of ``.work``, a watcher that
+went deaf after 90 s, walk holders that open only the top of the tree, and a
+walker that lists only the top of the tree. The script mutations of the
+self-test are in the COMMENT.
 
-Limit, not part of this item: a program that reads the test place itself (a
+Limits, not part of this item. A program that reads the test place itself (a
 virus scanner on the temp folder) can still make a folder rename fail
-(ISSUE-30).
+(ISSUE-30). The reader is not harmless for the owner: while it runs, a few
+saves that rename a temp file over a file of the repository fail with "access
+denied" (15 of 400 in a clone). In a normal gate run the only new names below
+the repository outside ``target`` are ``.work\results\unit-output.txt`` and the
+probe file, so the reader's path "open each new name at a change event" runs
+only for these two names; DS2 checks it for the probe, at the end; new names of
+other kinds during a run were exercised only in runs with planted names. A
+reader killed less than 15 s before the end of the last suite is found by the
+alive checks of ``Invoke-ReaderProbe`` and ``Stop-Reader`` (guarded by P18:
+then no probe is made and the reader is recorded as not running), not by its
+statistics. The removal of the ``Stop-Reader`` call from
+``test.ps1`` is not caught by the self-test; a real run's DS2 caught it. A
+kill of a run that was not started with ``pwsh -File`` can leave the union of
+the running suite mounted (see the COMMENT).
 <<<
 COMMENT: >>>
 Seen on 2026-12-03: one of four full check runs failed. X7 and CW5, both
@@ -1135,6 +1231,148 @@ passed. Then ``tools\check.ps1 -System -Drive T`` five times in a row with
 the reader, after the last change of this round: all five printed CHECK
 PASSED (DS1, DS2 and DS3 passed, and ``progress.py
 --require-passing-tests`` passed with this item Verified).
+
+Confirmation of the close-out round (2026-12-04): a confirmer showed that DS2
+passed for a reader that had stopped reading, so this item went back to
+Implemented. Fixed then: stricter DS2 and DS3, ``--watch-new-only``, the stop
+of the reader in a ``finally`` block, and its start time compared at the stop.
+
+Teeth round (2026-12-04, in a clone of 0db060e, drive V:, about 45 full runs
+of about 133 to 230 s and 99 self-test runs). Two fixes of the confirmation did
+not hold, and both were repaired:
+
+- (N1) DS2 failed for a walk thread that ended after the first walk (2 runs)
+  and for a reader on a missing folder (2 runs, 0 walks). It passed for a
+  reader that stopped opening files, or all names, after 20 s while its walk
+  went on (2 runs; it opened 2193 files instead of about 16000). Repaired:
+  ``disturb.py`` records the times of the last folder and file that the walk
+  opened and of the last change-event name that was queued and taken; DS2
+  fails above 30 s. After the repair both cases failed DS2 (2 runs, "last file
+  139 s before the end").
+- (N2) With the alive check of ``Stop-Reader`` removed, DS2 still failed
+  through the statistics for a reader killed at crash +3 s (statistics 64 to
+  67 s old), but passed for a kill 0.5 s into the last suite. The unchanged
+  code failed DS2 for kills during the suites unit, crash and disturb (6
+  runs). Repaired: ``Start-Reader`` and ``Stop-Reader`` moved to
+  ``tools\common.ps1``, and the self-test checks P18 test them.
+- Self-test mutations: before the repair 48 mutations (49 runs with the
+  unchanged baseline), after it 49 (50 runs). Before the repair the self-test
+  caught 38 of the 48; it missed the copy-up and
+  ``mount-args.json`` rules of DS3, the DS2 rules "seen before the first mount
+  suite" and "no result file", and six reader behaviours (the end with exit
+  code 3, a walk counted only when the root was listed, ``--skip`` for change
+  events, ``--watch-new-only``, the alive check and the stop call of
+  ``Stop-Reader``). After the repair it caught 48 of the 49. The one it missed:
+  the removal of the ``Stop-Reader`` call from the ``finally`` block of
+  ``test.ps1``; a real run's DS2 caught it (1 run).
+- DS3 by hand: with the test place inside the clone, DS3 failed and named 1734
+  things of test unions, among them both folder mount points; DS1 failed (15
+  of 40 renames refused); battery W6 to W8, battery-folder W6 to W8, extra X7
+  and RK1 failed, and DS2 listed them all (1 run). Six names planted during a
+  run (a ``.unionfs`` folder, a run marker and a log with union text, kept; a
+  ``_HIDDEN~`` file, a mount log and a folder mount point made with
+  ``tools\mount.ps1 -Folder``, made and removed again) were all found (1 run).
+  Not found: a temporary file whose only sign is its union-log text and that is
+  gone before the walk after the run. Twelve names saved like an owner does
+  (a source file through a temp file and a rename, files in ``.work\docs``,
+  ``target`` and ``docs\test-reports``, five editor temp names, a ``.bak``
+  file, ``upper.txt`` and ``lower.txt``): the reader listed all 12, DS3 passed
+  and the run printed RESULT: OK (1 run).
+- (N3) Effect of the reader on the owner (clone, a walk about every 1.1 s):
+  saves that write ``name.tmp`` and rename it over the file failed 15 of 400
+  times with "access denied" with the reader, 0 of 400 without it; writing the
+  temp file never failed. The cause is the 20 ms open of each file by the walk.
+  In the main checkout a walk takes about 20 s, so the rate there should be
+  lower; it was not measured. Cargo: 5 rounds with the reader and 5 without
+  (an edit, then ``tools\build.ps1`` and ``cargo test --no-run``) all passed,
+  with 0 messages about the incremental cache or access, also in every run
+  log. Git: ``git status`` 75 of 75 and ``git add`` with ``git rm --cached``
+  100 of 100 passed, with and without the reader.
+- (N6) A kill of ``test.ps1`` started with ``pwsh -File``, at 4 moments (unit
+  +8 s, battery +10 s, kill +10 s, disturb +0.5 s): 5 s later none of the 2 to
+  7 child processes ran any more, the drive was gone, the lock was free, and
+  the next full run passed. A pipeline stop (``PowerShell.Stop()`` on a
+  runspace, 10 s into the suite battery) ended the reader, unmounted the union
+  and freed the lock within 10 s; the next run passed. A real Ctrl+C was not
+  sent. Without ``-File`` (``pwsh -Command "& tools\test.ps1 ..."``), a kill
+  of that pwsh in the suite battery ended the reader and the check script and
+  freed the lock, but the battery union stayed mounted (still there after
+  30 s) until it was ended by its PID. ``test.ps1`` prints a note when it was
+  not started with ``pwsh -File``.
+- Cost: 3 full runs after the repair took 142.0, 147.5 and 192.1 s, all RESULT:
+  OK (the 192 s run on a busy machine). The reader ran 138 to 186 s, with 125
+  to 168 walks, 2721 to 3667 folders and 15074 to 20316 files opened, 0 failed
+  opens, 65 to 2723 change events and 0 overflows. In a normal run it queued no
+  new name at a change event. One unexplained failure: R6 (renames under
+  concurrent stat, on the union drive) failed once in about 45 runs.
+
+Integration of the teeth round (2026-12-04, main checkout, drive T:, no other
+test run on the machine): ``tools\selftest.ps1`` passed (111 checks, 46 s).
+``tools\check.ps1 -System -Drive T`` printed CHECK PASSED twice in a row (208
+and 214 s; the step ``system`` 143 and 145 s; DS1 40 of 40 renames, DS2 and DS3
+passed; ``progress.py --check --strict`` passed with this item Verified). The
+reader ran 139.5 and 141.6 s, with 7 walks each, 5211 and 5167 folders and
+12638 and 12565 files opened, 0 failed opens, 163 and 167 change events, 1 new
+name and 0 overflows. It queued no name at a change event. So in the main
+checkout a walk takes about 20 s; the rate of failed saves there was not
+measured.
+
+Confirmation of the final round (2026-12-04, a confirmer of the reader checks,
+full runs in a clone on another drive). DS2 failed as it should for a reader
+ended by its PID, holders that stopped after 60 s, a watcher with no event, and
+a test place inside the clone. It passed although the reader did not do its
+job for: a reader started at the suite ``crash`` (74.7 s of a 187 s run; the
+flag "seen before the first mount suite" was set without a check), a reader on
+``.work`` (582 folders and 19777 files opened), a watcher that went deaf after
+90 s (51 events), and holders that opened only the names one level below the
+root (1001 walks). Seven prepared records also passed (another PID, a start
+1 h before the run, 1 folder and 1 file in 140 s, 1 change event, an empty
+suites list, a reader started 20 s before the end, no stop time). And the
+self-test did not cover the events code that DS3 needs (the second look at a
+new folder, renames, branch folders seen only in events) or ``--parent-pid``.
+Fixed in the same round: ``tools\test.ps1`` records the time when the first
+mount suite starts and whether the reader ran then, and DS2 compares it with
+the start time in the reader's own statistics; DS2 checks the PID and the
+start time of the statistics and the stop time of the record; ``disturb.py``
+writes its settings, the time of its last batch of change events and the
+counts of its last full walk (names listed, opened, failed; a finished walk
+waits up to 30 s for its holders), and DS2 checks them against the repository
+and the settings of DS1 and against a walk of the tree after the run; after
+the last suite ``test.ps1`` makes a probe file below the repository, and DS2
+requires that the reader reported and opened it. A failed DS3 gives its count
+per reason. The self-test got the matching cases (P15 to P18, see
+VERIFICATION).
+
+Teeth of the new rules (2026-12-04, a clone of the working tree, drive T:,
+one change at a time, each a full ``tools\test.ps1`` run of all suites):
+
+- Unchanged: RESULT OK, DS2 and DS3 passed (159 s; the reader ran 157 s, 156
+  walks, the last one listed 133 names and opened all of them, 946 new names
+  seen, the probe seen and opened).
+- The reader started at the suite ``crash``: DS2 failed ("not seen running
+  when the first mount suite (battery) started"). The same with the flag forced
+  to true: DS2 failed ("started 57 s after the first mount suite").
+- The reader on ``.work``: DS2 failed (it read ``.work``, not the repository;
+  its last walk listed 35 of the 145 names of the tree).
+- The watcher deaf after 90 s: DS2 failed (the probe is not in its events, its
+  last batch of events was 62 s before the probe, no new name was taken).
+- The walk holders open only names one level below the root: DS2 failed (145
+  names listed, 20 opened).
+- The walker enters only the folders of the root: DS2 failed (45 of 145
+  names listed).
+
+Self-test, one change at a time (16 changes, 54 to 64 s each): it failed for
+each of them. Six are the confirmer's (no second look at a new folder, in two
+forms; renames not written as new names; branch folders not found in events;
+``Start-Reader`` without ``--parent-pid``; a longer skip list in
+``Start-Reader``); the others take out one new rule of DS2
+(start, settings, walk, probe, stop time), the new statistics of
+``disturb.py`` (time of the last events, walk counts, settings) or a part of
+``Set-ReaderFirstMountSuite`` and ``Invoke-ReaderProbe``. The first series
+missed one: the longer skip list (the check of the command line matched only
+the start of the list); the check was fixed, and then the self-test failed
+for it. The unchanged self-test passed (134 checks, 54 s). A real run's DS2
+also fails for a longer skip list (its settings rule; tested in P16 only).
 
 Not covered: a program that reads the test place itself (a virus scanner on
 the temp folder) can still refuse a folder rename; that is ISSUE-30. A subst

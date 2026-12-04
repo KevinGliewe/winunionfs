@@ -1756,6 +1756,7 @@ impl Union {
         let r = rel(key).to_vec();
         let lower_visible = !self.lower_hidden(&upper(&r)) && self.lower_exists(key);
         if lower_visible {
+            crash::point("delete.before-whiteout");
             self.write_whiteout(g, &r).map_err(io)?;
             crash::point("delete.after-whiteout");
         }

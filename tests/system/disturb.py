@@ -39,8 +39,15 @@ milliseconds and then closed.
 --stats     a JSON file that is rewritten every second: opened folders and files, failed
             opens, finished walks, change events, lost event batches (overflows), new names, and
             the times (seconds since 1970) of the start, of this write and of the end of the last
-            finished walk. A walk counts only when every root could be listed. The last state is
-            also printed at the end.
+            finished walk. A walk counts only when every root could be listed. It also has the
+            times of the last folder and the last file that the walk's holders opened, of the last
+            change-event name that was queued for opening, and of the last one that a holder took
+            from that queue: a reader whose holders stopped while its walk goes on shows old times
+            there. It also has the time of the last batch of change events, the settings of the
+            reader (roots, skip list, mode, hold time, threads, --watch-new-only), and the counts
+            of the last finished walk: names listed, opened and failed (a finished walk waits up to
+            30 s until its holders took every name it listed). The last state is also printed at
+            the end.
 
 The reader ends itself with exit code 3 when one of its threads has ended (an error in the walk or
 in the change notification): a reader that no longer reads must not look alive. The stats file
@@ -109,17 +116,54 @@ class Stats:
         self.new_names = 0
         self.started = time.time()
         self.last_walk_at = 0.0
+        # The times of the last folder and the last file that a holder of the walk opened, and of
+        # the last change-event name that was queued for opening and that a holder of the watch
+        # took (opened, failed, or found gone). A reader whose holders stopped while its walk and
+        # its statistics go on shows old times here.
+        self.walk_folder_at = 0.0
+        self.walk_file_at = 0.0
+        self.watch_queued_at = 0.0
+        self.watch_taken_at = 0.0
+        self.last_event_at = 0.0   # the last batch of change events
         self.dead_threads = []
+        # The settings of this reader (roots, skip list, mode, ...), so that a check can see what it
+        # read and how.
+        self.settings = {}
+        # The names that the holders took of each walk: {walk number: [opened, failed]}; and the
+        # counts of the last finished walk: names listed, opened and failed. When the walk is done,
+        # the walker waits until the holders took every name it listed, so the counts are complete.
+        self.handled = {}
+        self.last_walk_listed = 0
+        self.last_walk_opened = 0
+        self.last_walk_failed = 0
 
     def add(self, **kw):
         with self.lock:
             for k, v in kw.items():
                 setattr(self, k, getattr(self, k) + v)
 
-    def walk_done(self):
+    def walk_item(self, walk_no, opened):
+        """A holder took a name of walk `walk_no` and opened it (or failed to)."""
+        with self.lock:
+            c = self.handled.setdefault(walk_no, [0, 0])
+            c[0 if opened else 1] += 1
+
+    def walk_taken(self, walk_no):
+        with self.lock:
+            return sum(self.handled.get(walk_no, (0, 0)))
+
+    def walk_done(self, walk_no, listed):
         with self.lock:
             self.walks += 1
             self.last_walk_at = time.time()
+            opened, failed = self.handled.pop(walk_no, [0, 0])
+            self.last_walk_listed, self.last_walk_opened, self.last_walk_failed = listed, opened, failed
+            for k in [k for k in self.handled if k < walk_no]:
+                del self.handled[k]
+
+    def mark(self, name):
+        with self.lock:
+            setattr(self, name, time.time())
 
     def doc(self):
         with self.lock:
@@ -128,7 +172,11 @@ class Stats:
                     "files": self.files, "failed_opens": self.failed, "walks": self.walks, "change_events": self.events,
                     "overflows": self.overflows, "new_names": self.new_names, "started_at": round(self.started, 3),
                     "updated_at": round(now, 3), "last_walk_at": round(self.last_walk_at, 3),
-                    "dead_threads": list(self.dead_threads)}
+                    "walk_folder_at": round(self.walk_folder_at, 3), "walk_file_at": round(self.walk_file_at, 3),
+                    "watch_queued_at": round(self.watch_queued_at, 3), "watch_taken_at": round(self.watch_taken_at, 3),
+                    "last_event_at": round(self.last_event_at, 3), "last_walk_listed": self.last_walk_listed,
+                    "last_walk_opened": self.last_walk_opened, "last_walk_failed": self.last_walk_failed,
+                    "settings": dict(self.settings), "dead_threads": list(self.dead_threads)}
 
 
 class Newest:
@@ -157,14 +205,17 @@ def open_handle(path, is_dir, follow):
     return None if h in (None, INVALID) else h
 
 
-def holder(q, stats, hold, follow, stop):
+def holder(q, stats, hold, follow, stop, kind):
+    """kind: "walk" (the names of the walk) or "watch" (the names of change events)."""
     buf = ctypes.create_string_buffer(4096)
     got = wintypes.DWORD()
     while not stop.is_set():
         try:
-            path, is_dir = q.get(timeout=0.2)
+            path, is_dir, walk_no = q.get(timeout=0.2)
         except (queue.Empty, IndexError):
             continue
+        if kind == "watch":
+            stats.mark("watch_taken_at")
         if is_dir is None:   # from a change event: find out what it is
             attrs = k32.GetFileAttributesW(path)
             if attrs == 0xFFFFFFFF:
@@ -173,6 +224,8 @@ def holder(q, stats, hold, follow, stop):
         h = open_handle(path, is_dir, follow)
         if h is None:
             stats.add(failed=1)
+            if kind == "walk":
+                stats.walk_item(walk_no, False)
             continue
         try:
             if not is_dir:
@@ -181,6 +234,9 @@ def holder(q, stats, hold, follow, stop):
         finally:
             k32.CloseHandle(h)
         stats.add(**({"folders": 1} if is_dir else {"files": 1}))
+        if kind == "walk":
+            stats.mark("walk_folder_at" if is_dir else "walk_file_at")
+            stats.walk_item(walk_no, True)
 
 
 def put(q, item, stop):
@@ -199,10 +255,16 @@ def is_reparse(entry):
         return True
 
 
+WALK_DRAIN_SECONDS = 30   # how long a finished walk waits for its holders to take its last names
+
+
 def walker(roots, q, stats, skip, follow, stop, known):
+    walk_no = 0
     while not stop.is_set():
+        walk_no += 1
         todo = list(roots)
         listed_roots = 0
+        listed = 0
         while todo and not stop.is_set():
             d = todo.pop()
             try:
@@ -215,7 +277,8 @@ def walker(roots, q, stats, skip, follow, stop, known):
                         except OSError:
                             continue
                         known.add(os.path.normcase(e.path))
-                        put(q, (e.path, is_dir), stop)
+                        put(q, (e.path, is_dir, walk_no), stop)
+                        listed += 1
                         if is_dir and e.name.lower() not in skip and (follow or not is_reparse(e)):
                             todo.append(e.path)
                 if d in roots:
@@ -225,7 +288,12 @@ def walker(roots, q, stats, skip, follow, stop, known):
         if stop.is_set():
             break
         if listed_roots == len(roots):
-            stats.walk_done()
+            # The holders take the last names of this walk from the queue: wait for them, so that
+            # the counts of the walk are complete (a holder that skips names shows here).
+            end = time.monotonic() + WALK_DRAIN_SECONDS
+            while stats.walk_taken(walk_no) < listed and time.monotonic() < end and not stop.is_set():
+                time.sleep(0.05)
+            stats.walk_done(walk_no, listed)
         else:
             time.sleep(1.0)   # a root that cannot be listed: no walk is counted, and no busy loop
 
@@ -282,6 +350,7 @@ def watcher(root, q, stats, stop, log, skip, known, new_only):
         if not k32.ReadDirectoryChangesW(h, buf, len(buf), True, NOTIFY_FILTER, ctypes.byref(got), None, None):
             time.sleep(0.1)
             continue
+        stats.mark("last_event_at")
         if not got.value:   # the system lost events (its buffer was full)
             stats.add(overflows=1)
             continue
@@ -299,7 +368,8 @@ def watcher(root, q, stats, stop, log, skip, known, new_only):
             if action in (1, 3, 5):   # added, modified, renamed (new name)
                 below_skip = any(part.lower() in skip for part in name.split("\\")[:-1])
                 if not below_skip and not (new_only and os.path.normcase(path) in known):
-                    q.put_nowait((path, None))
+                    q.put_nowait((path, None, None))
+                    stats.mark("watch_queued_at")
             if not nxt:
                 break
             off += nxt
@@ -327,6 +397,8 @@ def main():
     skip = {x.strip().lower() for x in a.skip.split(",") if x.strip()}
     roots = [os.path.abspath(r) for r in a.roots]
     stats, stop = Stats(), threading.Event()
+    stats.settings = {"roots": roots, "skip": sorted(skip), "mode": a.mode, "hold_ms": a.hold_ms, "threads": a.threads,
+                      "watch_new_only": a.watch_new_only, "follow_mounts": a.follow_mounts}
     log = EventLog(a.events)
     parent = None
     if a.parent_pid:
@@ -341,14 +413,14 @@ def main():
         wq = queue.Queue(maxsize=256)
         threads.append(threading.Thread(target=walker, name="walker", daemon=True,
                                         args=(roots, wq, stats, skip, a.follow_mounts, stop, known)))
-        threads += [threading.Thread(target=holder, name=f"walk-holder-{i}", args=(wq, stats, hold, a.follow_mounts, stop),
+        threads += [threading.Thread(target=holder, name=f"walk-holder-{i}", args=(wq, stats, hold, a.follow_mounts, stop, "walk"),
                                      daemon=True) for i in range(max(1, a.threads))]
     if a.mode in ("watch", "both"):
         eq = Newest()
         threads += [threading.Thread(target=watcher, name=f"watcher-{i}", daemon=True,
                                      args=(r, eq, stats, stop, log, skip, known, a.watch_new_only))
                     for i, r in enumerate(roots)]
-        threads += [threading.Thread(target=holder, name=f"watch-holder-{i}", args=(eq, stats, hold, a.follow_mounts, stop),
+        threads += [threading.Thread(target=holder, name=f"watch-holder-{i}", args=(eq, stats, hold, a.follow_mounts, stop, "watch"),
                                      daemon=True) for i in range(max(1, a.threads))]
     for t in threads:
         t.start()

@@ -8,7 +8,9 @@
 #   3. It defines functions that find the build prerequisites. Each one stops with a clear message
 #      when something is missing. It also defines the functions of the test place (the folder of
 #      the system test runs, outside the repository): Get-TestRoot, Test-InRepo,
-#      Assert-TestPlace, Initialize-TestPlace, Lock-TestPlace, New-RunDir, Remove-RunDir.
+#      Assert-TestPlace, Initialize-TestPlace, Lock-TestPlace, New-RunDir, Remove-RunDir, and of
+#      the reader of a test run: New-ReaderRecord, Start-Reader, Test-ReaderAlive,
+#      Set-ReaderFirstMountSuite, Invoke-ReaderProbe, Stop-Reader.
 
 $ErrorActionPreference = 'Stop'
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -408,4 +410,145 @@ public static int JoinCurrent() {
 function Invoke-Checked([string]$What, [scriptblock]$Block) {
     & $Block
     if ($LASTEXITCODE -ne 0) { throw "$What failed (exit code $LASTEXITCODE)" }
+}
+
+# ------------------------------------------------------------------ the reader of a test run
+# tools\test.ps1 -Suite all runs a reader on the repository tree (checks DS2 and DS3, ISSUE-29):
+# disturb.py with the settings of DS1. These functions are here, not in test.ps1, so that
+# tools\selftest.ps1 (P18) can check them. They work on the record $Reader of the caller (made by
+# New-ReaderRecord); disturb_checks.py "verdict" reads that record.
+
+# Seconds since 1970 (UTC), as Python's time.time() gives them.
+function Get-EpochSeconds { return [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0 }
+
+function New-ReaderRecord([string]$WhyOff) {
+    return [ordered]@{ reader = $false; why_off = $WhyOff; started = $false; start_error = ''; pid = 0; start_ticks = 0
+        launcher_pid = 0; launcher_ticks = 0; seen_before_first_mount_suite = $false; first_mount_suite = ''
+        alive_after_last_suite = $false; last_suite = ''; ended = ''; run_started = ''; suites = @(); stats = ''; events = ''
+        started_at = 0.0; stopped_at = 0.0; root = ''; first_mount_suite_at = 0.0; probe_path = ''; probe_at = 0.0
+        probe_seen = $false }
+}
+
+# True when the reader of the record still runs (same PID and start time).
+function Test-ReaderAlive {
+    if (-not $Reader.started -or -not $Reader.pid) { return $false }
+    $proc = Get-Process -Id $Reader.pid -ErrorAction SilentlyContinue
+    return [bool]($proc -and $proc.StartTime.Ticks -eq $Reader.start_ticks -and -not $proc.HasExited)
+}
+
+# Called by tools\test.ps1 when the first mount suite starts: records that time and whether the
+# reader ran then. DS2 compares that time with the start time in the reader's own statistics.
+function Set-ReaderFirstMountSuite([string]$Suite) {
+    if ($Reader.first_mount_suite_at) { return }
+    $Reader.first_mount_suite = $Suite
+    $Reader.first_mount_suite_at = Get-EpochSeconds
+    $Reader.seen_before_first_mount_suite = Test-ReaderAlive
+}
+
+# After the last suite, before Stop-Reader: makes a new file below the reader's root
+# (.work\results\reader-probe-<PID>-<ms>.txt) and waits up to $Seconds until the reader's events
+# file names it and a holder of the reader took a new name after it. Records the probe for DS2,
+# then removes the file.
+function Invoke-ReaderProbe([int]$Seconds = 15) {
+    if (-not (Test-ReaderAlive)) { return }
+    $dir = Join-Path $Reader.root '.work\results'
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $Reader.probe_at = Get-EpochSeconds
+    $Reader.probe_path = Join-Path $dir ("reader-probe-$PID-{0}.txt" -f [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+    Set-Content -LiteralPath $Reader.probe_path -Value 'a new file for the reader of the test run (check DS2)'
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        $inEvents = $false
+        try {
+            # the reader keeps its events file open for writing: share read, write and delete
+            $fs = [IO.File]::Open($Reader.events, 'Open', 'Read', 'ReadWrite, Delete')
+            try { $text = ([IO.StreamReader]::new($fs)).ReadToEnd() } finally { $fs.Dispose() }
+            $inEvents = $text.Contains("`t$($Reader.probe_path)")
+        } catch { }
+        $taken = 0.0
+        try { $taken = [double](Get-Content -LiteralPath $Reader.stats -Raw -ErrorAction Stop | ConvertFrom-Json).watch_taken_at } catch { }
+        if ($inEvents -and $taken -ge $Reader.probe_at) { $Reader.probe_seen = $true; break }
+        Start-Sleep -Milliseconds 200
+    }
+    Remove-Item -LiteralPath $Reader.probe_path -ErrorAction SilentlyContinue
+    Write-Host "reader probe: $(if ($Reader.probe_seen) { 'seen and opened' } else { "not seen within $Seconds s" }) ($($Reader.probe_path))"
+}
+
+# Starts the reader on $Root (the repository) with its files in $Dir. It is a child of the caller,
+# so it is in the caller's kill-on-close job; with --parent-pid it also ends when the caller ends
+# without the job. Needs $Reader and $Python of the caller.
+function Start-Reader([string]$Dir, [string]$FirstMountSuite, [string]$Root = $RepoRoot) {
+    $Reader.reader = $true
+    $Reader.why_off = ''
+    $Reader.first_mount_suite = $FirstMountSuite
+    $Reader.root = $Root
+    $Reader.stats = Join-Path $Dir 'stats.json'
+    $Reader.events = Join-Path $Dir 'new-names.txt'
+    $py = (Get-Command $Python).Source
+    $readerArgs = @('-I', '-X', 'utf8', "`"$(Join-Path $RepoRoot 'tests\system\disturb.py')`"", "`"$Root`"", '--mode', 'both', '--hold-ms', '20',
+        '--threads', '4', '--skip', '.git,.venv,target', '--stats', "`"$($Reader.stats)`"", '--events', "`"$($Reader.events)`"",
+        '--parent-pid', "$PID", '--watch-new-only')
+    $Reader.started_at = Get-EpochSeconds
+    try {
+        # its output (the last statistics, or the error that ended it) goes to files in $Dir
+        $p = Start-Process -FilePath $py -ArgumentList $readerArgs -PassThru -WindowStyle Hidden `
+            -RedirectStandardOutput (Join-Path $Dir 'reader.out') -RedirectStandardError (Join-Path $Dir 'reader.err')
+    } catch {
+        $Reader.start_error = "$($_.Exception.Message)"
+        Write-Host "the reader could not start: $($Reader.start_error)"
+        return
+    }
+    $Reader.launcher_pid = $p.Id
+    try { $Reader.launcher_ticks = $p.StartTime.Ticks } catch { $Reader.launcher_ticks = 0 }
+    # The reader rewrites its statistics every second; the first file names its PID.
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $deadline -and -not $p.HasExited) {
+        try {
+            $doc = Get-Content -LiteralPath $Reader.stats -Raw -ErrorAction Stop | ConvertFrom-Json
+            if ($doc.pid) { $Reader.pid = [int]$doc.pid; break }
+        } catch { }
+        Start-Sleep -Milliseconds 200
+    }
+    $proc = if ($Reader.pid) { Get-Process -Id $Reader.pid -ErrorAction SilentlyContinue }
+    if (-not $proc) {
+        $Reader.start_error = "no statistics with a PID within 20 s (launcher PID $($p.Id), exited: $($p.HasExited))"
+        Write-Host "the reader did not start: $($Reader.start_error)"
+        return
+    }
+    $Reader.started = $true
+    $Reader.start_ticks = $proc.StartTime.Ticks
+    # whether it ran before the first mount suite is recorded when that suite starts
+    # (Set-ReaderFirstMountSuite), not here
+    Write-Host "reader on the repository tree: PID $($Reader.pid) (disturb.py --mode both --hold-ms 20 --watch-new-only), files in $Dir"
+}
+
+# Looks whether the reader still runs (same PID and start time) and ends it by its PID.
+function Stop-Reader([string]$LastSuite) {
+    $Reader.last_suite = $LastSuite
+    if (-not $Reader.started -or $Reader.stopped_at) { return }
+    # DS2 compares this time with the reader's own statistics (written every second), so a
+    # reader that stopped reading during the run fails DS2 also without the check below.
+    $Reader.stopped_at = Get-EpochSeconds
+    $proc = Get-Process -Id $Reader.pid -ErrorAction SilentlyContinue
+    $ours = $proc -and $proc.StartTime.Ticks -eq $Reader.start_ticks
+    $Reader.alive_after_last_suite = [bool]($ours -and -not $proc.HasExited)
+    if ($Reader.alive_after_last_suite) {
+        Stop-Process -Id $Reader.pid -Force -ErrorAction SilentlyContinue
+        $null = $proc.WaitForExit(10000)
+        $Reader.ended = "ended by its PID $($Reader.pid) after the last suite"
+    } else {
+        $Reader.ended = 'it did not run any more after the last suite'
+        $err = Join-Path (Split-Path -Parent $Reader.stats) 'reader.err'
+        $tail = @(Get-Content -LiteralPath $err -Tail 3 -ErrorAction SilentlyContinue) -join ' | '
+        if ($tail) { $Reader.ended += "; its last error output: $tail" }
+    }
+    # the launcher, when the python on PATH started another process; only the process that this
+    # script started (same PID and start time), never a reused PID
+    if ($Reader.launcher_pid -and $Reader.launcher_pid -ne $Reader.pid -and $Reader.launcher_ticks) {
+        $l = Get-Process -Id $Reader.launcher_pid -ErrorAction SilentlyContinue
+        $same = $false
+        try { $same = $l -and $l.StartTime.Ticks -eq $Reader.launcher_ticks } catch { $same = $false }
+        if ($same) { Stop-Process -Id $Reader.launcher_pid -Force -ErrorAction SilentlyContinue }
+    }
+    Write-Host "reader: $($Reader.ended)"
 }

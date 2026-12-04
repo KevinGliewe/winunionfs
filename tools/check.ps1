@@ -13,8 +13,8 @@
 #   selftest  tools\selftest.ps1: checks of the test scripts (the test place refuses folders it must
 #             not remove, run folders are removed only with their marker, one run per place,
 #             DS1 leaves no helper process, unmount.ps1 stops only its own unions, the rules of
-#             DS2 and DS3 on prepared records and trees); no build;
-#             two checks mount scratch unions (on -Drive and on a folder); about 30 s
+#             DS2 and DS3 on prepared records and trees, the reader itself); no build;
+#             two checks mount scratch unions (on -Drive and on a folder); about 55 s
 #   unit      tools\test.ps1 -Suite unit (cargo test)
 #   docs      tools\docs.ps1: StrictDoc export to .work\docs without warnings
 #   progress  tools\progress.py --check --strict: basic rules, plus a linked test for each
@@ -28,14 +28,16 @@
 #             in docs\test-reports. The branches of the test unions go to the test place outside the
 #             repository (-TestRoot, see tools\test.ps1). During the whole step a reader
 #             (tests\system\disturb.py) reads the repository tree like an editor's file watcher;
-#             DS2 fails when it died or another check failed, DS3 when something of a test union
-#             is in the repository tree after the run (ISSUE-29). This script never passes
-#             -NoReader. The drive letter (-Drive, default T) must be free. -Kills sets
+#             DS2 fails when it died, started late, read another folder, stopped reading or did not
+#             see the probe file of the end of the run, or another check failed; DS3 when something
+#             of a test union is in the repository tree after the run (ISSUE-29). This script never
+#             passes -NoReader. The drive letter (-Drive, default T) must be free. -Kills sets
 #             the number of random kills of the random-kill suite (RK1, default 20); the suite also
-#             runs 37 rounds that end at named crash points from a fixed seed (RK2: 32 with random
-#             changes, 5 directed ones); together about 35 s. The teeth check of ISSUE-24 (fault
-#             builds that each take out one M1 fix, run by hand) lists which of them the suite
-#             finds with these defaults, and which other check of the gate finds the rest.
+#             runs 48 rounds that end at named crash points from a fixed seed (RK2: 32 with random
+#             changes, 16 directed ones); together about 50 to 55 s. The teeth check of ISSUE-24
+#             (fault builds that each take out one part of an M1 fix, run by hand) lists which of
+#             them the suite finds with these defaults, and which unit test finds the parts that
+#             change no view after a kill.
 #             Before a release run -Kills 250. -Issue23 expected: a lost pending delete after a
 #             copy-up or rename (ISSUE-23) does not fail the suite (default: it does), except in a
 #             directed round of RK2.

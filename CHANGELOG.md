@@ -6,6 +6,157 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Findings of the confirmation of the final round of M1
+
+Two confirmers examined the final round. What was fixed:
+
+#### Added
+
+- RK2 of `random_kill.py` has 16 directed rounds (was 10), and `tools\test.ps1 -KillPoints` has
+  the default 48 (was 42). The new rounds 43 to 48 kill a move of a pending delete just BEFORE
+  the move, after its `A` line: a write, a write to the named stream, a case-only rename and a
+  rename of a lower-only file, and the rename of an emptied lower-only folder, at
+  `copyup.after-temp`; that folder also at `rename.after-whiteout`. A confirmer's fault build
+  that writes the final `I` line (only the new identity) before the move of a copy-up passed the
+  kill suite in 3 of 3 runs (the unit tests and CW15 found it). Round 43 now finds it.
+- DS2 has new rules. The start: `tools\test.ps1` records the time when the first mount suite
+  starts and whether the reader ran then, and DS2 compares it with the start time in the
+  reader's own statistics (before, a flag that was always true; a reader started at the suite
+  `crash` passed). The statistics must name the PID of the reader and a start not more than 5 s
+  before `test.ps1` started it, and the record must have its stop time. The settings: the reader
+  writes its roots, skip list, mode, hold time, threads and `--watch-new-only` into its
+  statistics, and DS2 requires the repository folder and the settings of DS1 (before, a reader of
+  `.work` passed). The walk: the reader counts the names of its last full walk that it listed,
+  opened and failed; DS2 requires that each listed name was opened or failed, and that the walk
+  listed at least 90 % of the names that the same walk lists after the run (before, a reader that
+  opened only the top level passed). The probe: after the last suite `test.ps1` makes a new file
+  in `.work\results`, waits until the reader reported and opened it, and removes it; DS2 requires
+  the probe in the reader's events, a batch of change events after it, and a holder that took a
+  new name after it (before, a watcher that went deaf after 90 s passed). So the path "open each
+  new name at a change event" now runs once in every run of all suites.
+- A failed DS3 gives its count of names per reason.
+- A second confirmer built 6 more fault builds. The gate found 4 of them (the kill suite 2 in 3
+  of 3 runs and 1 in 1 of 3 runs; unit tests and CW3 the rest). No check found the other two:
+  a rename with replace that closes the pending delete of its target before the move, and a
+  folder delete that drops the markers below the folder before it writes the whiteout of the
+  folder. Each has a unit test now
+  (`a_replaced_target_keeps_its_pending_delete_until_the_move`,
+  `kill_before_the_whiteout_of_a_folder_keeps_the_markers_below`), and the second one a new
+  crash point, `delete.before-whiteout`. Each test fails with its fault build. The unit suite
+  has 134 tests (was 132).
+- Self-test: P15 finds branch folders that only the change events saw; P16 has 15 more cases
+  for the new DS2 rules; P17 checks the counts of the last walk and the settings, a new folder
+  turned into a junction 0.6 s later (a second events line with the link bit), and a rename
+  inside the tree (a line for the new name); P18 checks the command line of the reader
+  (settings, root, `--parent-pid`), `Set-ReaderFirstMountSuite` and `Invoke-ReaderProbe`. The
+  self-test has 134 checks (was 111) and takes about 55 s.
+
+#### Changed
+
+- ISSUE-24 stays Verified, with a narrower claim: the teeth rule now names its list of 37 fault
+  builds (30 of the final round, 7 new ones: at each place of an `A` line, the intent written
+  with only the new identity before the move). With the 48 rounds the suite found each of the 7
+  in 3 of 3 runs (the confirmer's build, the same as E1, was missed by the 42 rounds); RK1 found
+  none of them. The unchanged build passed 3 of 3 runs. Rounds 1 to 42 did not change, so the
+  results of the 30 older builds still hold; they were not run again.
+- ISSUE-29 stays Verified. Teeth of the new DS2 rules, full runs in a clone: DS2 failed for a
+  reader started at the suite `crash` (also with the record forced to say it ran), a reader of
+  `.work`, a watcher that went deaf after 90 s, walk holders that open only the top of the
+  tree, and a walker that lists only the top of the tree; the unchanged run passed. The
+  self-test failed for each of 16 script mutations (one, a longer skip list, only after its
+  check was fixed in this round).
+- M1 stays done: all 17 items are Verified.
+- The suite `kill` with the 48 rounds: the unchanged build passed 6 of 6 runs in 50.0 to 57.0 s
+  (3 in a clone, 3 in the main checkout). One run with 250 kills passed: 0 violations and 0
+  errors before a kill, 48 of 48 RK2 rounds at their crash point (193.8 s).
+
+#### Fixed
+
+- Two TAB characters in the VERIFICATION of ISSUE-24, where `tools\test.ps1` was meant.
+- "48 of 50 script mutations" said 50 where it meant 50 runs: it was 48 of 49 mutations (the
+  50th run was the unchanged baseline).
+- The time of the suite `kill` in the texts: about 50 to 55 s now with 48 rounds.
+- Stale texts: the round count in the milestone history (48 since the confirmation), the run
+  times of the full check in the README (226 and 229 s), and the sentence that the probe file is
+  the only new name below the repository in a gate run (`.work\results\unit-output.txt` is
+  one too).
+
+### Final round of M1: ISSUE-24 and ISSUE-29 are Verified, M1 is done
+
+#### Added
+
+- DS2 also fails when the reader's walk opened its last folder or file more than 30 s before
+  the end of the last suite, or opened none, or when a change-event name was queued more than
+  30 s after the reader's holders took the last one. `disturb.py` writes these times to its
+  statistics. Before, DS2 passed for a reader that stopped opening names while its walk went on
+  (2 runs in a clone).
+- Self-test P17 (`disturb.py` on scratch trees: a missing folder, `--skip` for change events,
+  `--watch-new-only`, the new times) and P18 (`Start-Reader` and `Stop-Reader`); P15 and P16 have
+  8 more cases. The self-test has 111 checks (was 94) and takes about 48 s. Of 49 script
+  mutations (50 runs with the unchanged baseline) it caught 48; the one it missed (no
+  `Stop-Reader` call in `test.ps1`) fails a real run's DS2.
+
+#### Changed
+
+- `New-ReaderRecord`, `Start-Reader` and `Stop-Reader` moved from `tools\test.ps1` to
+  `tools\common.ps1`, with the same logic, so that the self-test can call them.
+- ISSUE-24 is Verified (see the section below). On a quiet machine the suite `kill` with the
+  gate defaults passed 5 of 5 runs in 42.4 to 43.2 s. One run with 250 kills and
+  the 42 rounds had 0 violations and 0 errors before a kill.
+- ISSUE-29 is Verified. In the main checkout `tools\check.ps1 -System` printed CHECK PASSED twice
+  in a row, with DS1, DS2 and DS3 passed (the reader: 7 walks, about 5200 folders and 12600 files
+  opened, 0 failed opens, 163 and 167 change events). The teeth runs are in ISSUE-29.
+- M1 is done: all 17 items are Verified (see `docs\04_milestones.sdoc`).
+
+#### Known limits (written down, not fixed)
+
+- The reader is not harmless for the owner. While it runs, a save that renames a temp file over
+  a file of the repository can fail with "access denied": 15 of 400 in a clone with a walk about
+  every second, 0 of 400 without the reader. Cargo and git had no failure. This corrects the
+  "Fixed" entry about saves in the confirmation section below: only the open at a change event
+  was removed, the walk still holds each file for 20 ms.
+- A kill of a run of `tools\test.ps1` that was not started with `pwsh -File` can leave the union
+  of the running suite mounted (seen once, still mounted after 30 s).
+- In a normal run of all suites the reader opens no name at a change event, because the run
+  makes no new name below the repository outside `target`. That path was exercised only in runs
+  with planted names. (Closed in the confirmation round above: the probe file runs that path in
+  every run of all suites.)
+
+### The teeth of the random-kill gate, measured for every journal line (ISSUE-24)
+
+#### Added
+
+- RK2 of `random_kill.py` has 10 directed rounds (was 5), and `tools\test.ps1 -KillPoints` has
+  the default 42 (was 37). New rounds, each with a pending delete: 38, a write to a named stream
+  of a lower-only file, killed at `copyup.after-place#1`; 39, a case-only rename of a lower-only
+  file, at `copyup.after-place#1`; 40, a rename of a file in upper and lower, at
+  `rename.after-move#1`; 41 and 42, the rename of an emptied lower-only folder, at
+  `copyup.after-place#1` and at `rename.after-move#1`. Round 33 (a lower-only file renamed) now
+  ends at `copyup.after-place#1` (was `rename.after-copyup#1`). A directed round can now also
+  delete folders (`rmdir`) and hold a pending delete on a folder. The suite `kill` with the gate
+  defaults took 40 to 50 s per run on a loaded machine (37 rounds: 36 to 41 s).
+- Unit tests `the_journal_follows_a_pending_delete_through_each_move` (the `A` and `I` lines of a
+  pending delete after a copy-up, a copy-up through a named stream and a case-only rename of an
+  upper file) and `repair_keeps_a_folder_that_is_not_empty_any_more` (the repair keeps a folder
+  that got a lower child by hand after the kill).
+
+#### Changed
+
+- ISSUE-24 is Verified. 30 fault builds of 0db060e, one change each: every place where an `A`
+  line is written before a move, with the line left out and with the line written after the
+  move, and 14 other parts of M1 fixes. With the 37 rounds, the gate missed 9 builds in 3 of 3
+  runs (an `A` line written after the move of a stream copy-up, of a copy-up under the old name
+  in a rename, of the move to the new name; both faults for the folder of a pending delete, for
+  the move of a folder to its new name, and for a case-only rename of a lower file). With the 42
+  rounds it finds each of the 25 builds with an effect after a kill in 3 of 3 runs, and the
+  unchanged build passed 5 of 5 runs. Four of the five builds without an effect after a kill fail
+  the new unit tests; for the fifth no test can tell it apart (details in ISSUE-24).
+
+#### Fixed
+
+- The note about the renamed IDs below named `docs\03_issues.sdoc` and `tools\test.ps1` with
+  broken characters.
+
 ### The IDs `OPEN-NN` are now `ISSUE-NN`
 
 #### Changed
@@ -14,8 +165,8 @@ All notable changes to this project are listed here. The format follows
   prefix `OPEN` was wrong for most of them. Each `OPEN-NN` is now `ISSUE-NN` with the same
   number; the STATUS field says whether an issue is still open. This changelog uses the new
   form for old entries too; older commit messages keep `OPEN-NN`.
-- `docs_open_items.sdoc` is now `docs_issues.sdoc` (title "WinUnionFs issues").
-- Names made from the old ID changed with it: the switch `-Open23` of `tools	est.ps1` and
+- `docs\03_open_items.sdoc` is now `docs\03_issues.sdoc` (title "WinUnionFs issues").
+- Names made from the old ID changed with it: the switch `-Open23` of `tools\test.ps1` and
   `tools\check.ps1` is `-Issue23`, `--open23` of `random_kill.py` is `--issue23`, the violation
   class `open23` is `issue23`, and the unit tests `open23_*` are `issue23_*`.
 
@@ -56,6 +207,8 @@ Two confirmers examined the close-out round. What was fixed:
   ends.
 - DS3 also fails when the reader's events file is missing or shorter than its count of new
   names.
+- ISSUE-24 and ISSUE-29 went back to Implemented in this confirmation, and M1 was not done then.
+  The final round (above) set both to Verified again.
 
 #### Fixed
 
@@ -65,7 +218,8 @@ Two confirmers examined the close-out round. What was fixed:
   left the reader running and the test place locked; the reader is now stopped and the lock
   released in a `finally` block.
 - The reader made saves fail that rename a temp file over a file of the repository, and cargo's
-  renames in `target\debug\incremental`, because it opened every changed name for 20 ms.
+  renames in `target\debug\incremental`, because it opened every changed name for 20 ms. (Only
+  partly fixed: the walk still makes a few such saves fail; see the final round above.)
 
 ### Close-out round of M1: the reader in the gate (ISSUE-29) and the split of REQ-FMT-05
 

@@ -116,7 +116,8 @@ of the 20 script mutations of the first round (P14 got one more check); the
 texts on the error codes below a hiding file (ISSUE-31) were corrected.
 
 State on 2026-12-04, close-out round of M1: ISSUE-24 is Verified, so 15 of the
-17 items are Verified. RK2 got 4 directed rounds (36 rounds by default); with
+17 items are Verified. RK2 got 4 directed rounds (36 rounds by default then;
+42 in the final round, 48 since its confirmation); with
 the gate defaults the suite found each of the 12 fault builds that take out an
 M1 fix with an effect after a kill, 3 of 3 runs each (F3, F7 and F17 of the
 checker were found only by chance before). ISSUE-29 and REQ-FMT-05 stay
@@ -133,29 +134,70 @@ C++ program is no longer part of M1, so M1 can be done while that rule is
 checked only by hand (FX3). This decision is recorded only here; the
 confirmation of the close-out round could not check it in another place.
 
-State on 2026-12-04, end of the close-out round: M1 is done. All 17 items are
-Verified. What "done" rests on: every item has linked tests that passed in
-``tools\check.ps1 -System`` (five runs in a row printed CHECK PASSED, with
-``progress.py --require-passing-tests``); ISSUE-24 rests on the teeth check of
-the random-kill gate (fault builds, see ISSUE-24); ISSUE-29 now rests on DS2 and
-DS3, which run in every full check with a reader on the repository, and on
-self-test checks P15 and P16 (teeth by hand: see ISSUE-29); REQ-FMT-05 rests on
-unit tests and CW14, one or more for each part of its statement (see its
-VERIFICATION). The threat is a kill of the process. Open outside M1: ISSUE-20
-(power loss), ISSUE-21 (a named stream, a journal that cannot be written),
-ISSUE-27 (a pending folder delete whose new child came and went), ISSUE-30 (a
-program that reads the test place itself), and REQ-FMT-06 (M0, needs the C++
-program).
+End of the close-out round and its confirmation, 2026-12-04 (short history).
+The close-out round set ISSUE-29 to Verified and said that M1 was done. Its
+confirmation withdrew that on the same day: ISSUE-24 and ISSUE-29 went back to
+Implemented, so M1 was NOT done then. A confirmer showed that the gate missed
+two M1 step-order faults (the ``A`` line after the copy-up move; the upper
+entry removed before the whiteout), that the old round 36 found F17 only
+through a crash point that its own build added, and that DS2 passed for a
+reader that had stopped reading. The fixes went in (new crash point
+``copyup.after-place``, RK2 rounds 36 and 37, a missed crash point fails RK2,
+stricter DS2 and DS3), but their teeth runs and gate runs were not finished in
+that round.
 
-State on 2026-12-04, after the confirmation of the close-out round: M1 is
-NOT done. ISSUE-24 and ISSUE-29 are Implemented again. A confirmer showed that
-the gate missed two M1 step-order faults (the ``A`` line after the copy-up
-move; the upper entry removed before the whiteout) and that the old round 36
-found F17 only through a crash point that its own build added; and that DS2
-passed for a reader that had stopped reading. The fixes are in (new crash
-point ``copyup.after-place``, RK2 rounds 36 and 37, a missed crash point fails
-RK2, stricter DS2 and DS3), but their teeth runs and the gate runs were not
-finished in that round (see the change log).
+State on 2026-12-04, final round of M1: M1 is done by the rule of this
+document; all 17 items of M1 are Verified. ISSUE-24 is Verified again: for
+each ``A`` line of the journal a fault build without the line and one with the
+line after the move, and 14 other M1 fault builds (30 in all); with the gate
+defaults (20 kills, 42 RK2 rounds, 10 of them directed) the suite found each of
+the 25 builds with an effect after a kill in 3 of 3 runs, and 4 of the 5
+builds without an effect fail a unit test (the fifth cannot be told apart;
+see ISSUE-24). ISSUE-29 is Verified again: two fixes of the confirmation did
+not hold in its teeth round (DS2 passed for a reader that stopped opening
+names; the self-test did not check the start and stop of the reader); both
+were repaired, and the self-test caught 48 of 49 script mutations (the one
+missed is caught by a real run's DS2). What "done" rests on: in the main
+checkout ``tools\check.ps1 -System -Drive T`` printed CHECK PASSED twice in a
+row with ``progress.py --check --strict`` (every Verified item has passing
+linked tests; DS1, DS2 and DS3 passed with the reader on the repository); the
+suite ``kill`` passed 5 of 5 runs in 42.4 to 43.2 s on a quiet machine;
+one run with 250 kills had 0 violations and 0 errors before a kill; the teeth checks of ISSUE-24 and ISSUE-29 were run by hand,
+no automated test reruns them. The threat is a kill of the process. Known
+limits inside M1, written in the items: the reader makes a few rename-over
+saves of the owner fail while a full check runs (ISSUE-29), and the ``A``
+line of a case-only rename of an upper file has no test that can tell its
+order (ISSUE-24). Open outside M1: ISSUE-20 (power loss), ISSUE-21 (a named
+stream, a journal that cannot be written), ISSUE-27 (a pending folder delete
+whose new child came and went), ISSUE-30 (a program that reads the test place
+itself), and REQ-FMT-06 (M0, needs the earlier C++ program, which the gate
+cannot run; FX1 to FX3 passed by hand on 2026-12-04).
+
+Confirmation of the final round, 2026-12-04. Two confirmers found that the
+claims were wider than the proof: the kill suite missed a fault that writes
+the final ``I`` line of a pending delete before the move of a copy-up (the unit
+tests and CW15 found it, so the gate as a whole did), and DS2 could not fail
+for a reader that started late, read a sub-folder of the repository, opened
+only the top of the tree, or whose change notification went deaf late in the
+run. Fixed in the same round: RK2 rounds 43 to 48 (48 rounds by default, 16 of
+them directed; the suite found each of 7 such fault builds in 3 of 3 runs);
+DS2 compares the start time in the reader's own statistics with the start of
+the first mount suite, checks the reader's PID, folder and settings, the
+counts of its last full walk, and a probe file that ``tools\test.ps1`` makes
+after the last suite. The teeth runs of the new DS2 rules are in ISSUE-29.
+
+State after the confirmation of the final round, 2026-12-04: M1 is still done;
+all 17 items of M1 are Verified. ISSUE-24 now claims its teeth for a list of 37
+fault builds (30 of the earlier round, 7 of this one), not for every possible
+fault; a fault of another kind may need another check of the gate, and may
+be found by none (a second confirmer built two such faults; each has a unit
+test now, see ISSUE-24). What "done"
+rests on is the same as above, with the suite ``kill`` at 48 rounds (50 to
+57 s), the self-test at 134 checks, and the gate of this round in the main
+checkout: one run with 250 kills and the 48 rounds had 0 violations and 0
+errors before a kill, and ``tools\check.ps1 -System -Drive T`` printed CHECK
+PASSED twice in a row after the last change of this round (these two runs
+came after this text was written, so their numbers are not here).
 
 ISSUE-17 (unit tests) runs alongside all milestones. It is placed in M1 because
 the crash fixes change the order of steps in the core logic, and that change

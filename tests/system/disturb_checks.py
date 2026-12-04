@@ -40,19 +40,33 @@ In a run of all suites, tools\test.ps1 starts a reader (disturb.py on the reposi
 settings of DS1: --mode both --hold-ms 20 --threads 4 --skip .git,.venv,target, and
 --watch-new-only: a change event opens only a name that no walk has listed) before the first
 suite and ends it by its PID after the last one. <reader-run.json> is the record of test.ps1:
-the PID, whether the reader's statistics file showed that PID before the first mount suite,
-whether the process still ran after the last suite, the time of that look (stopped_at), and the
+the PID, the time when test.ps1 started the reader (started_at), the time when the first mount
+suite started (first_mount_suite_at) and whether the reader ran then, whether the process still
+ran after the last suite, the time of that look (stopped_at), the probe file (see below), and the
 files of the reader (statistics, new names). The verdict writes DS1 (copied from --ds1), DS2 and
 DS3 into one raw file.
 
-DS2 passes only when the reader started before the first mount suite, still ran after the last
-one, finished at least one full walk of the repository (a walk counts only when the repository
-folder could be listed), opened folders and files (and failed to open at most a tenth of that,
-or 20), saw at least one change event, had no ended thread, wrote its statistics at most 15 s
-before stopped_at, and finished its last walk at most max(90 s, 3 mean walk times) before it, and
-every other check of the run passed: DS1, DS3, and no unexpected failure in the result file of
-every other suite of this run (written after the run started). A reader that died, never
-started, or stopped reading is a FAIL.
+DS2 passes only when all of this holds. The start: the reader ran when the first mount suite
+started, and its own statistics say it started before that; the statistics name the PID of the
+record and a start time not more than 5 s before started_at (so they are of this reader). The
+settings: the reader read the repository folder itself (not a sub-folder) with the settings of
+DS1 (skip list .git, .venv, target; mode both; 20 ms; 4 threads; --watch-new-only; links not
+followed). The end: the process still ran after the last suite, the record has stopped_at, the
+reader wrote its statistics at most 15 s before stopped_at, finished its last walk at most
+max(90 s, 3 mean walk times) before it, and opened a folder and a file of its walk at most 30 s
+before it; it queued no new name of a change event more than 30 s after its holders took the
+last one. The probe: after the last suite tools\test.ps1 made a new file below the repository
+(.work\results\reader-probe-*.txt); the reader's events file must name it, its last batch of
+change events must come after it, and a holder must have taken a new name after it (the path
+"open each new name at once" of an editor). The walk: at least one full walk (a walk counts only
+when the repository folder could be listed); the holders opened or failed each name that the
+last full walk listed (at most a tenth, or 20, failed); that walk listed at least 90 % of the
+names that the same walk lists in the tree after the run; in all, opened folders and files and
+failed at most a tenth of that (or 20); at least one change event; no ended thread. And every
+other check of the run passed: DS1, DS3, and no unexpected failure in the result file of every
+other suite of this run (written after the run started); the record must list the suites of the
+run (the first mount suite and disturb among them). A reader that died, never started,
+started late, read a wrong folder, or stopped reading, listing, opening or watching is a FAIL.
 
 DS3 passes when nothing of a test union is below the repository (outside .git and outside
 .work\mount, the state folder of tools\mount.ps1 for a union mounted by hand). Two sources: every
@@ -99,6 +113,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CREATE_NO_WINDOW = 0x08000000
 FILES = {"a.txt": "A", "b.txt": "B", "sub\\c.txt": "C", "sub\\deep\\d.txt": "D"}
 WORK_MARKER = ".ds1-work"
+OPEN_LIMIT = 30   # DS2: seconds without an open of the walk, or without a taken change event
 ARGS = None   # DS1 arguments (set in ds1_main)
 VARGS = None  # verdict arguments (set in verdict_main)
 
@@ -447,8 +462,14 @@ def ds3_nothing_of_a_test_union_in_the_repository():
     st = _reader_stats(rec)
     lost = st.get("overflows", 0)
     note = f"{looked}; lost event batches (overflows): {lost}"
-    assert not found, (f"{len(found)} names of a test union below the repository: "
-                       + "; ".join(f"{rel} ({why}, seen by the {src})" for rel, why, src in found[:8]) + f"; {note}")
+    if found:
+        counts = {}
+        for _rel, why, src in found:
+            counts[(why, src)] = counts.get((why, src), 0) + 1
+        per_reason = ", ".join(f"{why} (seen by the {src}): {n}" for (why, src), n in sorted(counts.items()))
+        raise AssertionError(f"{len(found)} names of a test union below the repository; per reason: {per_reason}; first "
+                             "names: " + "; ".join(f"{rel} ({why}, seen by the {src})" for rel, why, src in found[:8])
+                             + f"; {note}")
     # The change events are the only source that sees a folder mount point (it is gone after the
     # run). A missing events file, or fewer lines than the reader counted new names, means that
     # source was lost: then DS3 cannot say that nothing came and went.
@@ -468,11 +489,126 @@ def _event_lines(path):
         return None
 
 
+# The settings of the reader of a run (tools\common.ps1 Start-Reader): the settings of DS1.
+READER_SETTINGS = {"skip": [".git", ".venv", "target"], "mode": "both", "hold_ms": 20.0, "threads": 4,
+                   "watch_new_only": True, "follow_mounts": False}
+WALK_SHARE = 0.9   # DS2: the last full walk listed at least this share of the names of the tree
+PROBE_LIMIT = 30   # DS2: seconds between the probe file and the last batch of change events
+
+
+def _start_problems(rec, st):
+    """The reader of this run started before the first mount suite, and its statistics are its own."""
+    out = []
+    first_at, began = rec.get("first_mount_suite_at") or 0, st.get("started_at") or 0
+    if not rec.get("seen_before_first_mount_suite") or not first_at:
+        out.append("the reader was not seen running when the first mount suite "
+                   f"({rec.get('first_mount_suite')}) started")
+    elif not began or began >= first_at:
+        out.append(f"the reader started {began - first_at:.0f} s after the first mount suite "
+                   f"({rec.get('first_mount_suite')}) started (its statistics give the start time)")
+    if st.get("pid") != rec.get("pid"):
+        out.append(f"the statistics name the PID {st.get('pid')}, but the reader of this run has the PID {rec.get('pid')}")
+    asked = rec.get("started_at") or 0
+    if not asked:
+        out.append("the record has no time of the start of the reader (started_at)")
+    elif not began or began < asked - 5:
+        out.append(f"the statistics say that the reader started {asked - began:.0f} s before this run started it: they "
+                   "are not of this reader")
+    return out
+
+
+def _settings_problems(settings, repo):
+    """The reader read the repository folder with the settings of DS1 (not a sub-folder, no
+    longer skip list)."""
+    out = []
+    roots = [os.path.normcase(os.path.abspath(r)) for r in settings.get("roots") or []]
+    if roots != [os.path.normcase(repo)]:
+        out.append(f"the reader read {settings.get('roots')}, not the repository folder {repo}")
+    for key, want in READER_SETTINGS.items():
+        got = settings.get(key)
+        if key == "skip":
+            got = sorted(x.lower() for x in got or [])
+        if got != want:
+            out.append(f"the reader ran with {key} = {got!r}, not {want!r}")
+    return out
+
+
+def count_walk(repo, skip):
+    """The names that a full walk of the reader lists in `repo` now: every entry of every folder it
+    enters (no link, no folder of the skip list)."""
+    n, todo = 0, [repo]
+    while todo:
+        d = todo.pop()
+        try:
+            it = list(os.scandir(d))
+        except OSError:
+            continue
+        for e in it:
+            n += 1
+            try:
+                st = e.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat_is_dir(st) and not st.st_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT and e.name.lower() not in skip:
+                todo.append(e.path)
+    return n
+
+
+def stat_is_dir(st):
+    return bool(st.st_file_attributes & FILE_ATTRIBUTE_DIRECTORY)
+
+
+def _walk_problems(st, repo):
+    """The last full walk listed the whole tree and its holders opened each name it listed."""
+    out = []
+    listed, opened, failed = st.get("last_walk_listed", 0), st.get("last_walk_opened", 0), st.get("last_walk_failed", 0)
+    if st.get("walks", 0) >= 1:
+        if opened + failed < listed:
+            out.append(f"the reader's last full walk listed {listed} names, but its holders opened only {opened} and "
+                       f"failed {failed}: it does not open what it lists")
+        elif failed > max(20, listed // 10):
+            out.append(f"the reader's last full walk failed to open {failed} of {listed} names")
+        tree = count_walk(repo, set(READER_SETTINGS["skip"]))
+        if listed < WALK_SHARE * tree:
+            out.append(f"the reader's last full walk listed {listed} names, but the tree has {tree} (below "
+                       f"{WALK_SHARE:.0%}): it did not read the whole tree")
+    return out
+
+
+def _probe_problems(rec, st):
+    """After the last suite, tools\\test.ps1 made a new file below the repository (the probe): the
+    reader's change notification reported it and a holder took a new name after it."""
+    out = []
+    path, at = rec.get("probe_path") or "", rec.get("probe_at") or 0
+    if not path or not at:
+        return ["the run made no probe file after the last suite (probe_path, probe_at), so the change notification "
+                "of the reader was not checked at the end of the run"]
+    try:
+        with open(rec.get("events") or "", encoding="utf-8", errors="replace") as f:
+            seen = any(ln.rstrip("\n").partition("\t")[2].lower() == path.lower() for ln in f)
+    except OSError:
+        seen = False
+    if not seen:
+        out.append(f"the reader's change events do not have the probe file {path} that was made after the last suite: "
+                   "its change notification did not work at the end of the run")
+    last = st.get("last_event_at") or 0
+    if last < at or last - at > PROBE_LIMIT:
+        out.append(f"the reader's last batch of change events is not from the probe after the last suite "
+                   f"(last batch {last - at:+.0f} s from the probe)")
+    if (st.get("watch_taken_at") or 0) < at:
+        out.append("no holder of the reader took a new name of a change event after the probe file was made: it "
+                   "stopped opening new names during the run")
+    return out
+
+
 def ds2_the_reader_ran_through_the_whole_run(ds1_status, ds3_status):
     """DS2: the whole run of all suites passed while a reader (disturb.py, the settings of DS1)
-    read the repository tree: the reader started before the first mount suite, still ran after
-    the last one, finished at least one full walk, opened names, saw changes, still wrote its
-    statistics and still walked near the end of the run, and every other check of the run passed.
+    read the repository tree: the reader started before the first mount suite (its own
+    statistics say so), read the repository folder with the settings of DS1, still ran after the
+    last one, finished at least one full walk and opened each name it listed, listed nearly the
+    whole tree, opened names, saw changes, still wrote its statistics, still walked and still
+    opened names near the end of the run, reported and opened the probe file made after the last
+    suite, and every other check of the run passed.
 
     @relation(ISSUE-29, scope=function)
     """
@@ -483,9 +619,9 @@ def ds2_the_reader_ran_through_the_whole_run(ds1_status, ds3_status):
     problems = []
     if not rec.get("started"):
         problems.append(f"the reader did not start ({rec.get('start_error') or 'no reason given'})")
-    elif not rec.get("seen_before_first_mount_suite"):
-        problems.append("the reader's statistics did not show its PID before the first mount suite "
-                        f"({rec.get('first_mount_suite')})")
+    else:
+        problems += _start_problems(rec, st)
+        problems += _settings_problems(st.get("settings") or {}, os.path.abspath(VARGS.repo))
     if rec.get("started") and not rec.get("alive_after_last_suite"):
         problems.append(f"the reader (PID {rec.get('pid')}) did not run any more after the last suite "
                         f"({rec.get('last_suite')}): it died or was ended during the run ({rec.get('ended') or ''})")
@@ -505,6 +641,12 @@ def ds2_the_reader_ran_through_the_whole_run(ds1_status, ds3_status):
     if st.get("dead_threads"):
         problems.append(f"threads of the reader had ended: {', '.join(st['dead_threads'])}")
     stopped = rec.get("stopped_at") or 0
+    if rec.get("started") and not stopped:
+        problems.append("the record has no time of the look at the reader after the last suite (stopped_at): the time "
+                        "rules cannot be checked")
+    if rec.get("started"):
+        problems += _walk_problems(st, os.path.abspath(VARGS.repo))
+        problems += _probe_problems(rec, st)
     if rec.get("started") and stopped:
         upd = st.get("updated_at") or 0
         if stopped - upd > 15:
@@ -516,8 +658,25 @@ def ds2_the_reader_ran_through_the_whole_run(ds1_status, ds3_status):
             if stopped - last > limit:
                 problems.append(f"the reader's last full walk ended {stopped - last:.0f} s before the end of the last "
                                 f"suite (limit {limit:.0f} s): its walk stopped during the run")
+        # The holders open what the walk lists, all the time: a reader whose holders stopped
+        # while its walk and its statistics go on still looks busy above.
+        for key, what in (("walk_folder_at", "folder"), ("walk_file_at", "file")):
+            at = st.get(key) or 0
+            if not at:
+                problems.append(f"the reader's walk opened no {what} (no time of its last {what} open)")
+            elif stopped - at > OPEN_LIMIT:
+                problems.append(f"the reader's walk opened its last {what} {stopped - at:.0f} s before the end of the last "
+                                f"suite (limit {OPEN_LIMIT} s): it stopped opening during the run")
+        queued, taken = st.get("watch_queued_at") or 0, st.get("watch_taken_at") or 0
+        if queued - taken > OPEN_LIMIT:
+            problems.append(f"the reader queued a new name of a change event {queued - taken:.0f} s after its holders took "
+                            f"the last one (limit {OPEN_LIMIT} s): it stopped opening new names during the run")
     others = []
-    for suite in rec.get("suites", []):
+    suites = rec.get("suites") or []
+    if rec.get("started") and (len(suites) < 2 or rec.get("first_mount_suite") not in suites or "disturb" not in suites):
+        problems.append(f"the record lists the suites {suites}: a run of all suites has the first mount suite "
+                        f"({rec.get('first_mount_suite')}), the other suites and disturb")
+    for suite in suites:
         if suite == "disturb":
             continue
         path = os.path.join(VARGS.results, f"{suite}.json")
@@ -541,9 +700,12 @@ def ds2_the_reader_ran_through_the_whole_run(ds1_status, ds3_status):
                  f"{st.get('folders', 0)} folders and {st.get('files', 0)} files opened, {st.get('failed_opens', 0)} failed opens, "
                  f"{st.get('change_events', 0)} change events, {st.get('new_names', 0)} new names, "
                  f"{st.get('overflows', 0)} overflows")
+    stat_text += (f"; last full walk: {st.get('last_walk_listed', 0)} names listed, {st.get('last_walk_opened', 0)} opened, "
+                  f"{st.get('last_walk_failed', 0)} failed")
     assert not problems, "; ".join(problems) + f"; {stat_text}"
     return (f"the reader ran from before the first mount suite ({rec.get('first_mount_suite')}) to after the last one "
-            f"({rec.get('last_suite')}); {len(others)} other suites, DS1 and DS3 passed; {stat_text}")
+            f"({rec.get('last_suite')}) on the repository with the settings of DS1, and saw and opened the probe file "
+            f"after the last suite; {len(others)} other suites, DS1 and DS3 passed; {stat_text}")
 
 
 def run_check(cid, title, fn, *a):
