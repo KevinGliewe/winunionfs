@@ -2,6 +2,9 @@
 * text=auto eol=lf
 *.bat text eol=crlf
 *.cmd text eol=crlf
+# Made by tools\licenses.ps1 with LF line ends; "licenses.ps1 -Check" compares it byte for
+# byte. No line end conversion at all, on any checkout.
+THIRD-PARTY-LICENSES.txt -text
 
 # Binary files
 *.exe binary
