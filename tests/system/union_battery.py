@@ -674,7 +674,14 @@ def t_w8(ctx):
     @relation(REQ-COW-03, scope=function)
     """
     r1, r2 = rb(ctx.A("ren_dir/r1.txt")), rb(ctx.A("ren_dir/inner/r2.txt"))
-    os.rename(ctx.U("ren_dir"), ctx.U("bt_ren_dir"))
+    try:
+        os.rename(ctx.U("ren_dir"), ctx.U("bt_ren_dir"))
+    except PermissionError as e:
+        if getattr(e, "winerror", None) != 5:
+            raise
+        # OPEN-29: name the likely cause (an addition of WinUnionFs to the lab battery)
+        raise Fail(f"{e} -- likely cause: another program (an editor, an indexer, a virus scanner) had a file "
+                   "or folder open below this folder in the upper branch (see OPEN-29 and OPEN-30)")
     check_union_absent(ctx, "ren_dir")
     check_union_bytes(ctx, "bt_ren_dir/r1.txt", r1)
     check_union_bytes(ctx, "bt_ren_dir/inner/r2.txt", r2)

@@ -47,6 +47,7 @@ import time
 from ctypes import wintypes
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from hints import OPERATION_REFUSED  # noqa: E402
 from mountctl import Mount  # noqa: E402
 
 ap = argparse.ArgumentParser()
@@ -140,6 +141,8 @@ def run_window(cid, point, setup, pre, op, expect_after, probes=()):
             op_result = "returned"
         except OSError as e:
             op_result = f"raised {type(e).__name__} {e.winerror}"
+            if e.winerror == 5:
+                op_result += f"; {OPERATION_REFUSED}"
         code = m.wait_exit(10)
     finally:
         if m.running():

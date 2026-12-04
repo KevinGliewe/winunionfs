@@ -12,8 +12,8 @@ The first three forms write <dir>\<NAME>.json and <dir>\<NAME>.junit.xml and pri
 line. Exit code: 0 when every failed check is on the expected-failures list, 1 otherwise.
 
 The "pytest" form reads the <suite>.json files of the suites that ran and writes one StrictDoc
-test report per test module: battery, extra, rust, crash, crashwin, kill and watchfault
-.pytest.junit.xml (see REPORT_GROUPS). Exit code 1 when a report could not be written.
+test report per test module: battery, extra, rust, crash, crashwin, kill, watchfault, disturb
+and crosscheck .pytest.junit.xml (see REPORT_GROUPS). Exit code 1 when a report could not be written.
 
 Common JSON format:
     {"suite", "source", "created", "expected_failures_file",
@@ -181,6 +181,7 @@ REPORT_GROUPS = {
     "crashwin": ("tests.system.crash_windows", ("crashwin",)),
     "kill": ("tests.system.random_kill", ("kill",)),
     "watchfault": ("tests.system.watch_faults", ("watchfault",)),
+    "disturb": ("tests.system.disturb_checks", ("disturb",)),
     "crosscheck": ("tests.system.format_crosscheck", ("crosscheck",)),
 }
 REPO_ROOT = os.path.dirname(os.path.dirname(HERE))

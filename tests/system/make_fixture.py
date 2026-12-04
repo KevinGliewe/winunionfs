@@ -5,7 +5,8 @@ r"""Create the standard union test fixture in one work directory.
 
 Creates <work-dir>\branches\lowerA, <work-dir>\branches\lowerB, <work-dir>\branches\upper and
 <work-dir>\branches\MANIFEST.json (sha256 + size of every fixture file). The test scripts call
-the work directory "lab"; tools\test.ps1 uses a folder below <repo>\.work.
+the work directory "lab"; tools\test.ps1 uses a folder in its test place, outside the repository
+(default <temp folder>\winunionfs-tests, see -TestRoot there).
 
 Priority convention of the tests:
     upper (read-write)  >  lowerA (read-only)  >  lowerB (read-only)

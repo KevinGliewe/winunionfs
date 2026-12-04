@@ -84,7 +84,7 @@ visible only in the same Windows logon session.
 Before a commit, run one command:
 
 ```powershell
-pwsh -NoProfile -File tools\check.ps1           # format, lint, unit tests, docs export, progress check
+pwsh -NoProfile -File tools\check.ps1           # format, lint, self-test of the test scripts, unit tests, docs export, progress check
 pwsh -NoProfile -File tools\check.ps1 -System   # also release build and all system tests (drive T:)
 ```
 
@@ -99,9 +99,32 @@ pwsh -NoProfile -File tools\test.ps1 -Suite battery-folder -Drive R
 Suites: `unit` (cargo test), `battery` (48 checks on a drive), `battery-folder` (the same on a
 folder mount), `extra` (X1-X9), `rust` (R1-R6), `crash` (CD1), `crashwin` (crash windows
 CW1-CW14), `kill` (random kills RK1; `-Kills N`, default 20; the M1 acceptance run uses 200 or
-more), `watchfault` (watcher faults WF1-WF6), and, not in `all`, `crosscheck` (FX1-FX3 with the earlier C++ program; `-CppExe PATH`).
-Each mount suite makes a fresh test fixture in `.work\runs\`, mounts it, runs the checks and
-unmounts.
+more), `watchfault` (watcher faults WF1-WF6), `disturb` (DS1: 40 merged-folder renames while a
+helper reads the repository tree like an editor's file watcher, about 5 s), and, not in `all`,
+`crosscheck` (FX1-FX3 with the earlier C++ program; `-CppExe PATH`).
+
+Each mount suite removes its old run folder, makes a fresh test fixture in a new one, mounts it,
+runs the checks and unmounts. The run folders (branches, folder mount points, logs of the mounts)
+are in the test place, outside the repository: by default `winunionfs-tests` in the temp folder of
+the user. `-TestRoot PATH` (also for `check.ps1`) or the environment variable
+`WINUNIONFS_TEST_ROOT` (for example in `tools\local-env.ps1`) choose another folder; spaces in
+the path are fine. `test.ps1` prints the place once per run. It refuses a place inside the
+repository, because an editor, an indexer or the docs server reads the repository tree and opens
+the new files there, which makes folder renames in the tests fail (OPEN-29). When an old run
+folder cannot be removed because another program holds a file in it, the suite stops with a
+message that says so. The results stay in the repository (see below).
+
+`test.ps1` removes and makes again the run folder of each suite in the test place
+(`<place>\battery`, `<place>\rust`, ...). So that a wrong place cannot delete your own folders,
+it uses only a new or empty folder or one that it made itself (marker file
+`.winunionfs-test-place`), and it removes only run folders with their marker file
+(`.winunionfs-test-run`). It also refuses a drive root, a folder of the system or of the user
+(temp, profile, documents, ...), a folder above the repository, and a path longer than 160
+characters (deeper test paths would pass the Windows limit of 260 characters). Only one test run
+at a time can use a test place; a second run at the same time stops at once, so give it its own
+`-TestRoot` (both runs still write `.work\results`). After a full run the test place holds about
+9500 files and 640 MB; it stays until the next run.
+`tools\selftest.ps1` (a step of `check.ps1`) checks these rules in about 5 s.
 
 Crash consistency (what holds when the process is killed, and how it is tested) is described in
 the section "Crash consistency" of `docs\02_requirements.sdoc`. Each suite writes
@@ -154,9 +177,12 @@ pwsh -NoProfile -File tools\docs.ps1 -Serve                       # web server o
 - A folder cannot be renamed while another program has a file or folder open below it in the
   upper branch (an editor, an indexer, a virus scanner). The rename fails with "access denied",
   the view stays as it was, and a new try works once the other program lets go. Plain NTFS
-  folders behave the same way. The system tests keep their branches in `.work\runs` inside the
-  repository, so a program that reads the repository tree can make a folder rename check fail
-  (OPEN-29, OPEN-30).
+  folders behave the same way (OPEN-30). The system tests keep their branches outside the
+  repository (in the temp folder by default), so a program that reads the repository tree does
+  not see their files (OPEN-29); such a program was the likely cause of one failed check run. A
+  program that reads the test place itself,
+  for example a virus scanner, still can; a refused folder rename in a check says so in its
+  failure text.
 - Running unmodified on other machines: the scripts are tested on one Windows 10 machine only.
 
 ## License

@@ -10,9 +10,12 @@ Prints one line per check and exits 1 if any check failed. --json writes
 Changes against the lab copy: the paths come from the command line (the lab version took the
 folder mount from <lab>\mnt), the --json output (with the name of the check function, for the
 StrictDoc test report) and the docstrings with @relation markers. The checks themselves are
-unchanged."""
+unchanged, except that a refused folder rename in X7 names its likely cause (hints.py)."""
 import argparse, ctypes, json, mmap, os, subprocess, sys, time
 from ctypes import wintypes
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from hints import rename_folder  # noqa: E402
 
 _ap = argparse.ArgumentParser()
 _ap.add_argument("union")
@@ -167,7 +170,7 @@ def rename_lower_dir_nested():
 
     @relation(REQ-COW-03, scope=function)
     """
-    os.rename(u("sub"), u("bt_sub2"))
+    rename_folder(u("sub"), u("bt_sub2"))
     assert not os.path.exists(u("sub"))
     got = sorted(os.listdir(u("bt_sub2")))
     assert got == ["deep", "x.txt", "y.txt"], got

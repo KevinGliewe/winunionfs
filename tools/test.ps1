@@ -5,7 +5,8 @@
 #   pwsh -NoProfile -File tools\test.ps1 -Suite unit            only 'cargo test'
 #   pwsh -NoProfile -File tools\test.ps1 -Suite battery -FolderMount -Drive R
 #
-#   -Suite        unit, battery, battery-folder, extra, rust, crash, crashwin, kill, watchfault or all
+#   -Suite        unit, battery, battery-folder, extra, rust, crash, crashwin, kill, watchfault, disturb,
+#                 crosscheck or all
 #                 (default all); several with commas
 #   -Drive        drive letter for the mounted union (default T); it must be free
 #   -FolderMount  "battery" means "battery-folder" (kept for older command lines)
@@ -17,12 +18,30 @@
 #   -Seed         random seed of the suite "kill" (default: a new one each run; it is in the result)
 #   -CppExe       the exe of the earlier C++ program (WinUnionFsNative), for the suite "crosscheck";
 #                 default: the environment variable WINUNIONFS_CPP_EXE (set it in tools\local-env.ps1)
+#   -TestRoot     the test place: the folder for the run folders of the mount suites (branches,
+#                 folder mount points, mount logs). Default: the environment variable
+#                 WINUNIONFS_TEST_ROOT (set it in tools\local-env.ps1), else
+#                 <temp folder>\winunionfs-tests. It may contain spaces. It must be outside the
+#                 repository: the script refuses a place inside it, because programs that read the
+#                 repository tree (an editor, an indexer, the docs server) open the new files there
+#                 and make folder renames fail (OPEN-29). The script removes and makes again the
+#                 run folder of each suite there (<place>\battery, <place>\rust, ...), so it also
+#                 refuses a drive or share root, a folder of the system or of the user (temp,
+#                 profile, documents, ...), a folder above the repository, a path longer than 160
+#                 characters, and a folder that is not empty and was not made by this script
+#                 (marker file .winunionfs-test-place). It removes only run folders with the marker
+#                 file .winunionfs-test-run. One test run at a time per place: a second run on the
+#                 same place stops at once (lock file); give it its own place with -TestRoot. The
+#                 results in .work\results are shared by all runs of the checkout.
+#   -AllowTestRootInRepo
+#                 test only: accept a test place inside the repository. Used once to show that the
+#                 suite "disturb" fails there (it has teeth); never for a normal run.
 #
 # Suites:
 #   unit            cargo test (no mount)
 #   battery         the shared 48-check battery (IDs I0, M1-M10, W1-W10, D1-D5, L1-L6, C1-C11,
 #                   P1-P4, I1) on the drive
-#   battery-folder  the same battery on a folder mount (.work\runs\battery-folder\mnt)
+#   battery-folder  the same battery on a folder mount (<test place>\battery-folder\mnt)
 #   extra           extra checks X1-X9 (drive, plus a folder mount for X8)
 #   rust            Rust port checks R1-R6
 #   crash           crash in the middle of a delete (CD1)
@@ -33,24 +52,29 @@
 #   watchfault      watcher faults WF1-WF6: a watch request fails, a watch cannot start, a watcher
 #                   thread panics, a branch folder is deleted and created again; the watcher must
 #                   start again and direct branch changes must show (watch_faults.py, own branches)
+#   disturb         DS1: a helper (disturb.py) reads the repository tree like an editor's file
+#                   watcher, while 40 merged folders are renamed through a union whose branches are
+#                   in the test place; no rename may be refused (disturb_checks.py, own branches;
+#                   OPEN-29)
 #   all             all of the above
 #   crosscheck      format cross-check FX1-FX3 with the C++ program (format_crosscheck.py). Not in
 #                   "all": the C++ program is not part of this repository (see -CppExe).
 #
-# For each mount suite the script builds if needed, makes a fresh fixture in .work\runs\<suite>,
-# mounts, runs the checks, and unmounts (also after an error). Results go to .work\results:
+# For each mount suite the script builds if needed, makes a fresh fixture in <test place>\<suite>
+# (the old run folder of that suite is removed first), mounts, runs the checks, and unmounts (also
+# after an error). The test place is printed once. Results go to .work\results:
 # <suite>.json (id, title, status, detail per check) and <suite>.junit.xml. The expected
 # failures are listed in tests\system\expected-failures.txt. The exit code is 1 when a check
 # fails that is not on that list, or when a suite could not run.
 #
 # The unit suite writes docs\test-reports\unit.nextest.junit.xml (see results.py nextest).
 # After the mount suites, the script also writes StrictDoc test reports into docs\test-reports:
-# battery, extra, rust, crash, crashwin, kill and watchfault .pytest.junit.xml (one per test module; the battery report
+# battery, extra, rust, crash, crashwin, kill, watchfault and disturb .pytest.junit.xml (one per test module; the battery report
 # joins the drive and the folder run of this call). StrictDoc links each result to the
 # requirements through the @relation markers of the test functions. A report of a module that
 # did not run in this call is left as it is.
 #
-# @relation(REQ-PRJ-02, scope=file)
+# @relation(REQ-PRJ-02, OPEN-29, scope=file)
 param(
     [string[]]$Suite = @('all'),
     [string]$Drive = 'T',
@@ -59,7 +83,9 @@ param(
     [ValidateRange(1, 1440)][int]$TimeoutMinutes = 30,
     [ValidateRange(1, 100000)][int]$Kills = 20,
     [int]$Seed = -1,
-    [string]$CppExe = $env:WINUNIONFS_CPP_EXE
+    [string]$CppExe = $env:WINUNIONFS_CPP_EXE,
+    [string]$TestRoot = '',
+    [switch]$AllowTestRootInRepo
 )
 
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -67,11 +93,11 @@ param(
 # With 'pwsh -File', "-Suite battery,extra" arrives as one string: split it at the commas.
 $Suite = @($Suite | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
 foreach ($s in $Suite) {
-    if ($s -notin 'unit', 'battery', 'battery-folder', 'extra', 'rust', 'crash', 'crashwin', 'kill', 'watchfault', 'crosscheck', 'all') {
-        throw "unknown suite '$s' (use unit, battery, battery-folder, extra, rust, crash, crashwin, kill, watchfault, crosscheck or all)"
+    if ($s -notin 'unit', 'battery', 'battery-folder', 'extra', 'rust', 'crash', 'crashwin', 'kill', 'watchfault', 'disturb', 'crosscheck', 'all') {
+        throw "unknown suite '$s' (use unit, battery, battery-folder, extra, rust, crash, crashwin, kill, watchfault, disturb, crosscheck or all)"
     }
 }
-if ($Suite -contains 'all') { $Suite = @('unit', 'battery', 'battery-folder', 'extra', 'rust', 'crash', 'crashwin', 'kill', 'watchfault') }
+if ($Suite -contains 'all') { $Suite = @('unit', 'battery', 'battery-folder', 'extra', 'rust', 'crash', 'crashwin', 'kill', 'watchfault', 'disturb') }
 if ($FolderMount) { $Suite = @($Suite | ForEach-Object { if ($_ -eq 'battery') { 'battery-folder' } else { $_ } } | Select-Object -Unique) }
 $Drive = $Drive.TrimEnd(':', '\').ToUpperInvariant() + ':'
 if ($Drive -notmatch '^[A-Z]:$') { throw "not a drive letter: $Drive" }
@@ -83,11 +109,21 @@ $pyOk = & $Python -c 'import sys; print(int(sys.version_info >= (3, 10)))'
 if ($pyOk -ne '1') { throw "Python 3.10 or newer is needed ('$Python')." }
 
 $Work = Join-Path $RepoRoot '.work'
-$Runs = Join-Path $Work 'runs'
 $Results = Join-Path $Work 'results'
 $SysTests = Join-Path $RepoRoot 'tests\system'
 $CheckTimeout = $TimeoutMinutes * 60
-New-Item -ItemType Directory -Force $Runs, $Results | Out-Null
+New-Item -ItemType Directory -Force $Results | Out-Null
+
+# The test place (see -TestRoot): outside the repository, so that programs that read the
+# repository tree do not open the files of the test unions (OPEN-29).
+# The checks of the place (tools\common.ps1, Assert-TestPlace) run before anything else, also
+# for the suite "unit": a wrong -TestRoot or WINUNIONFS_TEST_ROOT stops the run at once.
+$Runs = Get-TestRoot $TestRoot
+Assert-TestPlace $Runs -AllowInRepo:$AllowTestRootInRepo
+if ($AllowTestRootInRepo -and (Test-InRepo $Runs)) {
+    Write-Host "WARNING: the test place $Runs is inside the repository (-AllowTestRootInRepo, for a test of the tests only)." -ForegroundColor Yellow
+}
+$PlaceLock = $null
 
 # Runs a native command, sends its output to the console and to $Log, returns the exit code.
 function Invoke-Logged([string]$Log, [scriptblock]$Block) {
@@ -140,15 +176,15 @@ function Test-BuildNeeded {
     return [bool]($inputs | Where-Object { $_ -and $_.LastWriteTimeUtc -gt $exeTime } | Select-Object -First 1)
 }
 
-# A fresh run folder with a fresh fixture: .work\runs\<name>\branches\{upper,lowerA,lowerB}
+# A fresh run folder with a fresh fixture: <test place>\<name>\branches\{upper,lowerA,lowerB}
 function New-Run([string]$Name) {
-    $dir = Join-Path $Runs $Name
-    if (Test-Path -LiteralPath $dir) {
-        $state = Join-Path $dir 'state'
+    # Test-RunDir stops when the folder exists without its marker (not ours: nothing is unmounted
+    # or removed there).
+    if (Test-RunDir $Runs $Name) {
+        $state = Join-Path (Get-RunDir $Runs $Name) 'state'
         if (Test-Path -LiteralPath $state) { & (Join-Path $PSScriptRoot 'unmount.ps1') -StateDir $state | Out-Host }
-        Remove-Item -LiteralPath $dir -Recurse -Force
     }
-    New-Item -ItemType Directory -Force $dir | Out-Null
+    $dir = New-RunDir $Runs $Name
     $rc = Invoke-Python (Join-Path $dir 'fixture.log') @((Join-Path $SysTests 'make_fixture.py'), $dir, '--force')
     if ($rc -ne 0) { throw "make_fixture.py failed (exit code $rc)" }
     return $dir
@@ -277,10 +313,7 @@ function Invoke-Crash {
 
 # A run folder without the shared fixture: the script makes its own branches there.
 function New-EmptyRun([string]$Name) {
-    $dir = Join-Path $Runs $Name
-    if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
-    New-Item -ItemType Directory -Force $dir | Out-Null
-    return $dir
+    return (New-RunDir $Runs $Name)
 }
 
 function Invoke-CrashWindows {
@@ -312,6 +345,15 @@ function Invoke-WatchFault {
     return Write-Result 'checks' $raw 'watchfault'
 }
 
+function Invoke-Disturb {
+    $dir = New-EmptyRun 'disturb'
+    $raw = Join-Path $dir 'disturb-raw.json'
+    $null = Invoke-Python (Join-Path $dir 'disturb.log') @((Join-Path $SysTests 'disturb_checks.py'), '--exe', $ExePath, '--drive', $Drive,
+        '--work', (Join-Path $dir 'w'), '--repo', $RepoRoot, '--json', $raw) $CheckTimeout
+    if (-not (Test-Path -LiteralPath $raw)) { throw 'disturb_checks.py wrote no result' }
+    return Write-Result 'checks' $raw 'disturb'
+}
+
 function Invoke-Crosscheck {
     if (-not $CppExe -or -not (Test-Path -LiteralPath $CppExe)) { throw 'the C++ program was not found: give -CppExe or set WINUNIONFS_CPP_EXE' }
     $dir = New-EmptyRun 'crosscheck'
@@ -331,6 +373,17 @@ if ($needsMount) {
     }
     if (-not (Test-Path -LiteralPath $ExePath)) { throw "$ExePath is missing; run tools\build.ps1" }
     $null = Find-WinFsp
+    $Runs = Initialize-TestPlace $Runs -AllowInRepo:$AllowTestRootInRepo
+    $PlaceLock = Lock-TestPlace $Runs
+    Write-Host "test place (branches, folder mount points, mount logs): $Runs"
+    # Earlier versions kept the run folders in .work\runs inside the repository; remove that tree.
+    # The path is fixed (the repository folder found by common.ps1 plus .work\runs), never an override.
+    $oldRuns = Join-Path $Work 'runs'
+    if ($RepoRoot -and (Test-Path -LiteralPath (Join-Path $RepoRoot 'Cargo.toml')) -and (Test-Path -LiteralPath $oldRuns) -and
+        -not "$Runs\".StartsWith("$oldRuns\", [StringComparison]::OrdinalIgnoreCase)) {
+        try { Remove-Item -LiteralPath $oldRuns -Recurse -Force -ErrorAction Stop; Write-Host "removed the old run folder $oldRuns" }
+        catch { Write-Host "note: the old run folder $oldRuns could not be removed ($($_.Exception.Message))" }
+    }
 }
 
 $bad = 0
@@ -350,6 +403,7 @@ foreach ($s in $Suite) {
             'crashwin' { Invoke-CrashWindows }
             'kill' { Invoke-Kill }
             'watchfault' { Invoke-WatchFault }
+            'disturb' { Invoke-Disturb }
             'crosscheck' { Invoke-Crosscheck }
         }
         $bad += [int](@($rc)[-1])
@@ -383,6 +437,7 @@ if ($systemNames.Count -gt 0) {
         '--results', $Results, '--suites', ($systemNames -join ','), '--out', $reports)
     if ($rc -ne 0) { Write-Host 'some StrictDoc test reports could not be written (see above)'; $bad++ }
 }
+if ($PlaceLock) { $PlaceLock.Dispose() }
 if ($bad) { Write-Host "RESULT: FAILED ($bad suite(s) with unexpected failures or errors)"; exit 1 }
 Write-Host 'RESULT: OK (no unexpected failures)'
 exit 0

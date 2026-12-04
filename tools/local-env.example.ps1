@@ -15,3 +15,9 @@
 
 # A Python 3.10 or newer that is not the 'python' on PATH (used by tools\test.ps1):
 # $env:WINUNIONFS_PYTHON = 'D:\tools\python\python.exe'
+
+# The test place: where tools\test.ps1 puts the branches, folder mount points and mount logs of the
+# system tests (default: <temp folder>\winunionfs-tests). It must be outside the repository
+# (OPEN-29); the script refuses a place inside it. Upper and lower branches stay on its disk.
+# Use a new or empty folder (test.ps1 marks it as its own), at most 160 characters long.
+# $env:WINUNIONFS_TEST_ROOT = 'D:\winunionfs tests'

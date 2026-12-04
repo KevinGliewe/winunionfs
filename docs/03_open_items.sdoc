@@ -554,19 +554,39 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: OPEN-29
-STATUS: Backlog
+STATUS: Implemented
 MILESTONE: M1
 TITLE: The full check passes while other programs read the repository
 STATEMENT: >>>
-The system tests shall keep the branch folders of their test unions in a place
-that an editor, the docs server and other programs that read the repository
-tree do not open, so that ``tools\check.ps1 -System`` passes while such
-programs run.
+The system tests shall keep the branch folders, the folder mount points and the
+mount logs of their test unions outside the repository tree (in a test place
+in the temp folder, or in one that the machine owner chooses), and refuse a
+test place inside the repository, so that ``tools\check.ps1 -System`` passes
+while a program that reads the repository tree (an editor, the docs server, an
+indexer) runs.
 <<<
 VERIFICATION: >>>
-Test: ``tools\check.ps1 -System`` passes 10 times in a row while a helper
-program walks the repository tree in a loop and holds each folder open for a
-short time.
+Test: DS1 (suite ``disturb``, part of ``-Suite all`` and so of
+``tools\check.ps1 -System``): ``disturb.py`` walks the repository tree and
+opens each new or changed name in it for 20 ms, while 40 merged folders are
+renamed through a union whose branches are in the test place; no rename may be
+refused. ``tools\selftest.ps1`` (step ``selftest`` of ``tools\check.ps1``):
+a test place inside the repository (also through the ``\\?\`` form or the
+admin share of this computer) is refused, and a path through a junction counts
+as below the target of the junction. By hand, once: a test place below a
+junction to the repository is refused; a listing of
+the repository before and after test runs (no folder of a test union in it),
+and ``tools\check.ps1 -System`` 10 times in a row while ``disturb.py`` runs on
+the repository root (numbers in the COMMENT).
+
+Why Implemented and not Verified: DS1 shows only that its own 40 renames are
+not disturbed when the branches are outside the repository. With the branches
+outside, the disturber on the repository sees none of the new files (0 change
+events), so DS1 passes by construction there; it fails when the branches are
+inside (``-AllowTestRootInRepo``). No automated test checks where the other
+suites put their branches, folder mount points and mount logs, or that the
+whole ``tools\check.ps1 -System`` passes while a reader runs; that was shown
+only by hand.
 <<<
 COMMENT: >>>
 Seen on 2026-12-03: one of four full check runs failed. X7 and CW5, both
@@ -574,8 +594,49 @@ renames of a merged folder, got "access denied" (error 5). An editor and the
 StrictDoc server had been started on the repository a few minutes before; no
 run before that showed this failure. Which program held the handle was not
 found. The mechanism is measured (see OPEN-30): any handle below the folder in
-the upper branch makes the rename fail. The test branches are in
-``.work\runs``, inside the repository.
+the upper branch makes the rename fail. The test branches were in
+``.work\runs``, inside the repository. The likely cause is a program that read
+the repository tree and opened the new files of the tests; this is not proven.
+
+Measured on 2026-12-03, before the change (``.work\runs``, 3 rounds each of
+the suites extra, crashwin, battery and battery-folder): without a disturber
+0 failures; with ``disturb.py --mode watch`` on the repository root (each new
+name opened for 20 ms, newest first) failures in 3 of 3 rounds: X7 once, CW6
+once, battery W6-W8 in every round (on the battery's own state file and on the
+renamed folder). A walk alone over ``.work\runs`` (with and without entering
+the folder mount point) gave 0 failures in 6 rounds. A second stand-in of the
+review (15 rounds of extra and crashwin per mode, old layout): walk only 0 of
+15 rounds failed, reacting to changes oldest first 0 of 15, newest first 14 of
+15 (error 5 in CW2 in 14 rounds, CW6 in 2, CW5 in 1, X7 in 0). So only a
+program that reacts to new files at once makes the checks fail. Whether the
+editor or the docs server of the failed run reacts that fast is not known.
+
+After the change (branches in the test place): DS1 passed 5 of 5 runs
+(40 of 40 renames each); with the test-only switch ``-AllowTestRootInRepo``
+and the branches in ``.work`` it failed 3 of 3 runs (10, 12 and 11 of 40
+renames refused). The 10-run series (2026-12-04, release build): 10 of 10
+runs of ``tools\check.ps1 -System -Drive T`` printed CHECK PASSED while
+``disturb.py --mode both --hold-ms 20`` ran on the repository root (in 1019 s it
+opened 21824 folders and 111966 files, finished 4 walks and saw 3563 change
+events); 99 to 108 s per run. One more run without the disturber passed in
+100 s. Before the change a run took about 95 to 105 s.
+
+Review of the change (2026-12-04): a wrong ``-TestRoot`` deleted folders of
+the user that had a suite's name (for example ``<place>\rust``). Since then the
+test place and each run folder carry a marker file, a run folder is removed only
+with its marker, and a place is refused when it is a drive or share root, a
+folder of the system or of the user, above or inside the repository (final
+paths: junctions, subst drives, the ``\\?\`` form and the admin share of this
+computer are resolved), longer than 160 characters, only blanks, or a
+non-empty folder without the marker. One test run at a time per place (lock
+file). DS1 puts its helper and its union in a job object that ends them with
+the script. All suites passed with a test place of 160 characters; a place of
+247 characters broke battery and battery-folder.
+
+Not covered: a program that reads the test place itself (a virus scanner on
+the temp folder) can still refuse a folder rename; that is OPEN-30. A subst
+drive is resolved by the code, but no test checks it (the test would change
+the drive mappings of the machine).
 <<<
 RELATIONS:
 - TYPE: Parent

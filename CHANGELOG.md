@@ -166,6 +166,55 @@ planned: delete-on-close writes no intent.
   suite `watchfault` (WF1-WF6, `tests/system/watch_faults.py`), which is part of `-Suite all`
   and so of `tools/check.ps1 -System`.
 
+### Milestone M1: the full check passes while other programs read the repository (OPEN-29)
+
+#### Changed
+
+- The system tests keep the run folders of their test unions (branches, folder mount points,
+  logs of the mounts) outside the repository, in the test place: by default
+  `<temp folder>\winunionfs-tests`, or the folder that `-TestRoot` (`tools/test.ps1`,
+  `tools/check.ps1`) or the environment variable `WINUNIONFS_TEST_ROOT` names. Before, they were in
+  `.work\runs`, where an editor's file watcher, an indexer or the docs server could open the new
+  files of the tests; a handle below a folder makes its rename fail with "access denied". One full
+  check run failed with that error (X7, CW5), probably that way; which program held the handle is
+  not known. `test.ps1` prints the place once per run, removes the old `.work\runs` tree, refuses
+  a place inside the repository, and says clearly when an old run folder cannot be removed
+  because a program holds a file in it. Results stay in `.work\results` and `docs\test-reports`.
+- The test place is protected against a wrong `-TestRoot` or `WINUNIONFS_TEST_ROOT`: the place
+  and each run folder get a marker file (`.winunionfs-test-place`, `.winunionfs-test-run`), and
+  `test.ps1` removes a run folder only when it has its marker. It refuses a place that is only
+  blanks, a drive or share root, a folder of the system or of the user (temp, profile,
+  documents, ...), a folder above or inside the repository (also through a junction, a subst
+  drive, the `\\?\` form or the admin share of this computer), a path longer than 160 characters,
+  or a non-empty folder without the marker. Before, such a place could delete folders of the user
+  that had a suite's name (`<place>\rust`, `<place>\kill`, ...).
+- One test run at a time per test place: a second run on the same place stops at once (lock
+  file). A second run needs its own `-TestRoot`; `.work\results` is still shared.
+- A folder rename that gets "access denied" in X7, W8 or DS1 now names the likely cause in its
+  failure text (another program has a file open below the folder); an "access denied" in a CW
+  check names it as a possible cause for any operation.
+- DS1 ends its helper (`disturb.py`) and its union when it ends, also when its mount fails or the
+  script is killed (a job object; the helper is stopped first).
+
+#### Added
+
+- `tests/system/disturb.py`: a stand-in for an editor's file watcher and an indexer. It walks
+  folder trees and reacts to change notifications, and holds each folder and file open for a
+  short time (sharing read, write and delete). With the run folders still in `.work\runs` and the
+  disturber on the repository, 3 of 3 rounds of the suites extra, crashwin, battery and
+  battery-folder had failures (X7 once, CW6 once, battery W6-W8 in every round); without it, 0 of
+  3. The walk alone over `.work\runs` (no reaction to changes, with and without entering the
+  folder mount point) caused no failure in 6 rounds of extra, crashwin and battery-folder.
+- The suite `disturb` (DS1, `tests/system/disturb_checks.py`, part of `-Suite all`, about 5 s):
+  40 merged-folder renames through a union in the test place while the disturber reads the
+  repository; none may be refused. With the branches inside the repository (test-only switch
+  `-AllowTestRootInRepo`) 10, 12 and 11 of 40 renames were refused in 3 runs.
+- `tools/selftest.ps1`, a new step `selftest` of `tools/check.ps1` (about 5 s, no build, no
+  mount): 31 checks of the test scripts (the refusals of the test place, the markers, the lock,
+  the repository through other path forms, DS1 leaves no helper process).
+- OPEN-29 is Implemented, not Verified: the full check with a reader on the repository passed
+  10 of 10 times only by hand.
+
 ### Added
 
 - `@relation` markers that link the Rust code and the system tests to the requirements in

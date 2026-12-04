@@ -69,6 +69,11 @@ and OPEN-24 (a stronger random-kill test) stay in M1. OPEN-29 (the full check
 must pass while other programs read the repository) was found on the same day
 and is in M1 too. M1 is not finished while they are open.
 
+State on 2026-12-04: OPEN-29 is Implemented. The system tests keep their test
+unions outside the repository (suite ``disturb``, check DS1, and
+``tools\selftest.ps1``). It is not Verified: the full check with a reader on
+the repository passed 10 of 10 times, but only by hand.
+
 OPEN-17 (unit tests) runs alongside all milestones. It is placed in M1 because
 the crash fixes change the order of steps in the core logic, and that change
 needs unit tests first.

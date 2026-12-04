@@ -1,13 +1,17 @@
 # check.ps1 - one command to run before a commit.
 #
 # Usage:
-#   pwsh -NoProfile -File tools\check.ps1             format, lint, unit tests, docs, progress
+#   pwsh -NoProfile -File tools\check.ps1             format, lint, selftest, unit tests, docs, progress
 #   pwsh -NoProfile -File tools\check.ps1 -System     the same plus release build and all system tests
 #   pwsh -NoProfile -File tools\check.ps1 -System -Drive R
 #   pwsh -NoProfile -File tools\check.ps1 -System -Kills 250   (the random-kill suite with more kills)
+#   pwsh -NoProfile -File tools\check.ps1 -System -TestRoot D:\tests   (another test place)
 #
 # Steps without -System:
 #   lint      tools\build.ps1 -Check: cargo fmt --check, then clippy on all targets (warnings are errors)
+#   selftest  tools\selftest.ps1: checks of the test scripts (the test place refuses folders it must
+#             not remove, run folders are removed only with their marker, one run per place,
+#             DS1 leaves no helper process); no build, no mount, about 5 s
 #   unit      tools\test.ps1 -Suite unit (cargo test)
 #   docs      tools\docs.ps1: StrictDoc export to .work\docs without warnings
 #   progress  tools\progress.py --check --strict: basic rules, plus a linked test for each
@@ -17,8 +21,9 @@
 # With -System, the unit step is replaced by two steps, and the progress check is stricter:
 #   build     tools\build.ps1 (release build); the step fails when the output has a warning
 #   system    tools\test.ps1 -Suite all -NoBuild (unit tests, battery on the drive and on a folder
-#             mount, extra, rust, crash, crashwin, kill, watchfault); it also writes the StrictDoc test reports
-#             in docs\test-reports. The drive letter (-Drive, default T) must be free. -Kills sets
+#             mount, extra, rust, crash, crashwin, kill, watchfault, disturb); it also writes the StrictDoc test reports
+#             in docs\test-reports. The branches of the test unions go to the test place outside the
+#             repository (-TestRoot, see tools\test.ps1). The drive letter (-Drive, default T) must be free. -Kills sets
 #             the number of kills of the random-kill suite (default 20, about 15 s). The 20 kills
 #             are a smoke test: they missed a build without the SetDelete journal write that
 #             250 kills found (OPEN-24). Before a release run -Kills 250.
@@ -34,7 +39,8 @@
 param(
     [switch]$System,
     [string]$Drive = 'T',
-    [ValidateRange(1, 100000)][int]$Kills = 20
+    [ValidateRange(1, 100000)][int]$Kills = 20,
+    [string]$TestRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,12 +80,15 @@ function Skip-Step([string]$Name, [string]$Why) {
 }
 
 $null = Invoke-Step 'lint' 'build.ps1' @('-Check')
+$null = Invoke-Step 'selftest' 'selftest.ps1' @('-Drive', $Drive)
 if (-not $System) {
     $null = Invoke-Step 'unit' 'test.ps1' @('-Suite', 'unit')
 } else {
     # test.ps1 -Suite all runs the unit tests too.
     if (Invoke-Step 'build' 'build.ps1' -FailOnWarning) {
-        $null = Invoke-Step 'system' 'test.ps1' @('-Suite', 'all', '-Drive', $Drive, '-NoBuild', '-Kills', "$Kills")
+        $testArgs = @('-Suite', 'all', '-Drive', $Drive, '-NoBuild', '-Kills', "$Kills")
+        if ($TestRoot) { $testArgs += @('-TestRoot', $TestRoot) }
+        $null = Invoke-Step 'system' 'test.ps1' $testArgs
     } else {
         Skip-Step 'system' 'the release build failed'
     }
