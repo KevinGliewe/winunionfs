@@ -16,7 +16,7 @@ WinUnionFs is a union file system for Windows, written in Rust on top of
 ## Read this first
 
 WinUnionFs is early software. There is no release yet, it was tested on one Windows 10 machine
-only, and its CI workflow has not run on GitHub yet. Do not use it for data that you cannot
+only (and on the Windows runner of its CI workflow). Do not use it for data that you cannot
 lose: keep a copy of everything that is in the branches.
 
 - When the WinUnionFs process is killed, the next mount repairs the upper branch. This is
@@ -60,7 +60,8 @@ test place itself (ISSUE-30), and the checks with the earlier C++ program (REQ-F
 REQ-FMT-06), which the gate cannot run. The status of every
 requirement is in `docs\`;
 `tools\progress.py` prints the current counts (see "Requirements and progress").
-The CI workflow has not run on GitHub yet.
+The CI workflow passed in its first run on GitHub (2026-12-04); its release job has not run
+yet, because no release was made.
 
 ## Install
 

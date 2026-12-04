@@ -1917,8 +1917,10 @@ and `tools\check.ps1 -System` runs it as the step `install`.
 It does not test the release job, the WinFsp setup with the Windows consent
 prompt, or a change of the real PATH (see the REQ items).
 
-Still missing: a hosted repository and a first release (no release was made
-yet); a test that a rebuild of the program gives the same SHA-256 (only the
+The repository is public on GitHub since 2026-12-04
+(github.com/KevinGliewe/winunionfs).
+
+Still missing: a first release (no release was made yet); a test that a rebuild of the program gives the same SHA-256 (only the
 zip around it is reproducible); a `--version` option of the program (the installer
 shows the version of the release instead); signed releases (for example
 GitHub artifact attestations or Authenticode): today `SHA256SUMS.txt` comes
@@ -1963,10 +1965,13 @@ clippy, the unit tests, the package and the installer tests on every push
 and pull request, and keeps the release files as a workflow artifact
 (REQ-REL-02).
 
-Still missing: the workflow has never run, because the project has no hosted
-repository yet; the inspection (one green and one red run) is not done. The
-system tests need WinFsp and a mount, so they may need a self-hosted Windows
-runner.
+The first run on GitHub (run 47400756549 of 2026-12-04, a push to main)
+passed every step in about 5 minutes: this is the green run of the
+inspection.
+
+Still missing: the red run of the inspection (a change that fails a step).
+The system tests are not run in CI; the runner has WinFsp after the setup
+step, so they could be tried there.
 <<<
 RELATIONS:
 - TYPE: Parent

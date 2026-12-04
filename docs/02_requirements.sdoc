@@ -2035,14 +2035,13 @@ How a release is made and how a user installs it. Terms:
 
 The local test of this section is ``tests\install\run.ps1``. It runs the
 installer in Windows PowerShell 5.1 and in PowerShell 7 against a web server
-on 127.0.0.1. It is not a step of ``tools\check.ps1`` yet, so no requirement
-of this section is Verified. The CI workflow runs it, but the workflow has
-never run on GitHub.
+on 127.0.0.1. ``tools\check.ps1 -System`` runs it as the step ``install``, and
+the CI workflow runs it too (first run on GitHub: 2026-12-04, passed).
 <<<
 
 [REQUIREMENT]
 UID: REQ-REL-01
-STATUS: Implemented
+STATUS: Verified
 MILESTONE: M5
 TITLE: Release package with checksums
 STATEMENT: >>>
@@ -2062,7 +2061,11 @@ Test: ``tests\install\run.ps1`` P1 (content, order, form of
 SHA256SUMS.txt), P2 (two runs give the same zip), P3 (missing program, wrong
 tag), P4 (output folder with the source install.ps1), P5 (another name of
 the program); the gate runs it (``tools\check.ps1 -System``, step ``install``).
-Missing: the CI suffix was never seen in a real run.
+Inspection for the CI suffix: the first run on GitHub (run 47400756549 of 2026-12-04 on commit d667c78)
+made ``winunionfs-0.1.0-dev.d667c78a-windows-x64.zip``; its SHA-256 was the one
+in ``SHA256SUMS.txt`` of the same artifact.
+
+Automated check: install
 <<<
 COMMENT: >>>
 P1 to P5 passed on 2026-12-04 in a scratch clone. Not reproducible: the
@@ -2087,11 +2090,16 @@ artifact. The workflow token shall only read the repository, except in the
 release job.
 <<<
 VERIFICATION: >>>
-Inspection: one green run and one red run on GitHub. Missing: the workflow
-has never run on GitHub (the project has no hosted repository yet).
+Inspection: one green run and one red run on GitHub. The green run exists:
+run 47400756549 of 2026-12-04 on commit d667c78 passed every step in
+about 5 minutes (134 unit tests, 110 installer checks, the requirements
+check; the artifact ``release-files`` had exactly the three files, and the
+test results were uploaded). Missing: a red run (a change that fails a step)
+was not made yet.
 <<<
 COMMENT: >>>
-The YAML and the PowerShell steps were checked locally for syntax only.
+Before the first run the YAML and the PowerShell steps were checked locally
+for syntax only (actionlint).
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -2110,7 +2118,7 @@ stop when the tag does not match the version in ``Cargo.toml``.
 VERIFICATION: >>>
 Inspection of one release on GitHub. Test: ``tests\install\run.ps1`` P3
 checks the tag rule of ``tools\package.ps1``. Missing: no release was made
-yet; the workflow has never run.
+yet, so the job ``release`` has never run (it was skipped in the first run).
 <<<
 RELATIONS:
 - TYPE: Parent

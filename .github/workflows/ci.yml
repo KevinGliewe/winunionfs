@@ -1,10 +1,10 @@
 # CI for WinUnionFs on a Windows runner: build, rustfmt, clippy, unit tests, the package, the
 # installer tests, and on a tag v* a GitHub release.
 #
-# NOTE: this workflow has never run on GitHub. It was written to match the local scripts. The
+# NOTE: the job build-and-test passed in its first run on GitHub on 2026-12-04. The job release
+# has never run (no tag was pushed yet); check the first release carefully. The
 # WinFsp download URL and its SHA-256 were checked against the WinFsp releases page on GitHub
-# (release v2.2, "WinFsp 2026") on 2026-12-03, but the runner image and the steps are not
-# tested. Check the first run carefully.
+# (release v2.2, "WinFsp 2026") on 2026-12-03.
 #
 # Versions of the actions (read on 2026-12-04 on their GitHub release pages): actions/checkout
 # v7, actions/setup-python v7, actions/upload-artifact v7, actions/download-artifact v8. Only

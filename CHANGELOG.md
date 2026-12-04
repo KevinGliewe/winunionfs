@@ -42,7 +42,8 @@ All notable changes to this project are listed here. The format follows
 - CI: every push and pull request also packages and runs the installer tests, and keeps the
   zip, `SHA256SUMS.txt` and `install.ps1` as the workflow artifact `release-files`. A tag
   `v<version>` makes a GitHub release with these files. The actions are on their current major
-  versions. The workflow has never run on GitHub.
+  versions. Its first run on GitHub (2026-12-04, after the repository became public) passed
+  every step; the release job has not run yet.
 - `tools\check.ps1 -System` has the new step `install`, which runs the installer tests with the
   release build of the same call. `tools\progress.py` knows it as the automated check
   `install`.
