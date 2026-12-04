@@ -176,10 +176,24 @@ struct SdCacheEntry {
     cgen: u32,
     sd: Vec<u8>,
 }
+/// What one branch has at a union path (see `file_on_path`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PathState {
+    Dir,
+    File,
+    Missing,
+}
+struct PathCacheEntry {
+    stamp: Instant,
+    cgen: u32,
+    state: PathState,
+}
 #[derive(Default)]
 struct Caches {
     dir: HashMap<W, DirCacheEntry>, // by upper-case dir union path
     sd: HashMap<W, SdCacheEntry>,   // by upper-case real path
+    /// The results of `file_on_path`, by branch number (first u16) + upper-case union path.
+    path: HashMap<W, PathCacheEntry>,
 }
 #[derive(Default)]
 struct Whiteouts {
@@ -316,6 +330,29 @@ impl Union {
             c.dir.clear();
         }
         c.dir.insert(udir, DirCacheEntry { stamp: Instant::now(), cgen, names });
+    }
+    /// The cache of `file_on_path` is bounded: it is emptied when it holds more than 8192 entries.
+    /// @relation(REQ-MEM-01, REQ-PERF-01)
+    fn path_store(&self, key: &[u16], state: PathState, cgen: u32) {
+        if !self.cache_on {
+            return;
+        }
+        let mut c = self.cache.write();
+        if c.path.len() > 8192 {
+            c.path.clear();
+        }
+        c.path.insert(key.to_vec(), PathCacheEntry { stamp: Instant::now(), cgen, state });
+    }
+    fn path_query(&self, key: &[u16]) -> Option<PathState> {
+        if !self.cache_on {
+            return None;
+        }
+        let c = self.cache.read();
+        let e = c.path.get(key)?;
+        if !self.fresh(e.stamp, e.cgen) {
+            return None;
+        }
+        Some(e.state)
     }
     /// Some(Some((branch, data))) = cached, Some(None) = known absent, None = unknown
     /// @relation(REQ-MRG-06, REQ-PERF-01)
@@ -459,7 +496,9 @@ impl Union {
         match self.remove_entry(g, key, hit.is_dir(), None) {
             Ok(()) => Repair::Finished,
             Err(e) => {
-                log!("repair: delete of {} failed: 0x{:08x}", wstr::s(key), e.to_ntstatus());
+                // Debug output, not to_ntstatus: that call loads the WinFsp DLL, and a unit test
+                // that reaches this path must not need it
+                log!("repair: delete of {} failed: {:?}", wstr::s(key), e);
                 Repair::Failed
             }
         }
@@ -545,7 +584,9 @@ impl Union {
 
     /// Adds one more identity to the open delete intent of a node (an `A` line of the journal),
     /// before a copy-up or a rename moves the node's entry to it (OPEN-23). The caller holds a
-    /// lock of the node, so the intent cannot be closed meanwhile. Nothing to do without an
+    /// lock of the node while the line is written. A copy-up holds it until the move is done;
+    /// a rename takes it only to write the line, so a SetDelete(false) during the rename can
+    /// close the intent meanwhile (the OPEN-11 case). Nothing to do without an
     /// intent. When the line cannot be written, a kill during the move can lose the delete, as
     /// for any journal write that fails (logged).
     fn intent_also(&self, s: &NodeState, ident: Ident, path: &[u16]) {
@@ -752,9 +793,107 @@ impl Union {
     }
 
     // ---------------------------------------------------------------- lookup
+    /// Branch `b` has a file (a non-folder) at an ancestor of `upath`, or, with `self_too`, at
+    /// `upath` itself. Such a file hides the branches below `b` for everything under it.
+    ///
+    /// Callers ask this only after a miss in `b` with "path not found": on NTFS a path through
+    /// a file and a path through a missing folder both give that error. First the deepest
+    /// prefix (the parent of `upath`, or `upath` itself with `self_too`) is asked: it exists,
+    /// or it is missing in an existing folder ("file not found": every prefix above it is a
+    /// folder). Only when that gives "path not found" too, the walk goes down from the first
+    /// name until a prefix is missing or a file. The answer is cached for each prefix asked
+    /// (like a listing), so further lookups in the same folder cost no system call while the
+    /// cache is fresh. A cached `File` means "a file at this prefix or above it", a cached
+    /// `Missing` "this prefix is missing, and no file is above it".
+    /// @relation(OPEN-31, REQ-MRG-02, REQ-PERF-01)
+    fn file_on_path(&self, b: usize, upath: &[u16], self_too: bool) -> bool {
+        if wstr::is_root(upath) {
+            return false;
+        }
+        let limit = if self_too { upath.len() } else { upath.iter().rposition(|&c| c == BS).unwrap_or(0) };
+        if limit == 0 {
+            return false; // a name in the root: no prefix to ask
+        }
+        let cgen = self.cache_gen();
+        // the cache key: the branch number, then the upper-case union path (a prefix of it is
+        // the key of the same prefix of the path)
+        let mut key = Vec::with_capacity(upath.len() + 1);
+        key.push(b as u16);
+        key.extend_from_slice(upath);
+        win::upper_in_place(&mut key[1..]);
+        let deep = &key[..limit + 1];
+        if let Some(s) = self.path_query(deep) {
+            return s == PathState::File;
+        }
+        let s = match win::get_attr_err(&self.real_of(b, &upath[..limit])) {
+            Ok(d) if d.is_dir() => PathState::Dir,
+            Ok(_) => PathState::File,
+            Err(ERROR_FILE_NOT_FOUND) => PathState::Missing,
+            Err(ERROR_PATH_NOT_FOUND) => match self.walk_down(b, upath, &key, limit, cgen) {
+                Some(s) => s,
+                None => return false,
+            },
+            Err(_) => return false,
+        };
+        self.path_store(deep, s, cgen);
+        s == PathState::File
+    }
+    /// The walk of `file_on_path` down the prefixes above `upath[..limit]`: `File` at the first
+    /// file, `Missing` at the first missing prefix. None when a call fails in another way, or
+    /// when every prefix is a folder (a folder went away during the walk): nothing hides then.
+    fn walk_down(&self, b: usize, upath: &[u16], key: &[u16], limit: usize, cgen: u32) -> Option<PathState> {
+        for end in (1..limit).filter(|&p| upath[p] == BS) {
+            let k = &key[..end + 1];
+            let s = match self.path_query(k) {
+                Some(s) => s,
+                None => {
+                    let s = match win::get_attr_err(&self.real_of(b, &upath[..end])) {
+                        Ok(d) if d.is_dir() => PathState::Dir,
+                        Ok(_) => PathState::File,
+                        Err(ERROR_FILE_NOT_FOUND) => PathState::Missing,
+                        Err(_) => return None,
+                    };
+                    self.path_store(k, s, cgen);
+                    s
+                }
+            };
+            if s != PathState::Dir {
+                return Some(s);
+            }
+        }
+        None
+    }
+    /// Notes a miss of `upath` in branch `i` with error `code`. A miss with "path not found" in
+    /// branch `i` is checked only when a later branch has the name (`file_above`); bit `i` of
+    /// `through` remembers it. Returns true when branch `i` is known to hide the later branches.
+    fn note_miss(&self, through: &mut u64, i: usize, code: u32, upath: &[u16]) -> bool {
+        if i + 1 >= self.br.len() || !matches!(code, ERROR_PATH_NOT_FOUND | ERROR_DIRECTORY) {
+            return false;
+        }
+        if i < 64 {
+            *through |= 1 << i;
+            return false;
+        }
+        self.file_on_path(i, upath, false)
+    }
+    /// Whether a branch that missed with "path not found" (the bits of `through`) has a file at
+    /// an ancestor of `upath`: then that file wins over the entry found in a later branch.
+    fn file_above(&self, through: u64, upath: &[u16]) -> bool {
+        let mut m = through;
+        while m != 0 {
+            if self.file_on_path(m.trailing_zeros() as usize, upath, false) {
+                return true;
+            }
+            m &= m - 1;
+        }
+        false
+    }
+
     /// The branch that wins for `upath`: the first branch in priority order that has the name,
-    /// unless a whiteout hides the lower branches. Names match without regard to case.
-    /// @relation(REQ-MRG-02, REQ-MRG-04, REQ-DEL-01)
+    /// unless a whiteout hides the lower branches, or a higher branch has a file at an ancestor
+    /// of `upath` (that file hides everything below its name). Names match without regard to
+    /// case.
+    /// @relation(REQ-MRG-02, REQ-MRG-04, REQ-DEL-01, OPEN-31)
     pub fn lookup(&self, upath: &[u16]) -> Option<Hit> {
         if wstr::is_root(upath) {
             let real = self.real_of(0, upath);
@@ -771,13 +910,24 @@ impl Union {
             None => {}
         }
         let mut lh: Option<bool> = None; // lazily computed lower_hidden
+        let mut through = 0u64;
         for i in 0..self.br.len() {
             if i > 0 && self.has_rw && *lh.get_or_insert_with(|| self.lower_hidden(&upper(r))) {
                 return None;
             }
             let real = self.real_of(i, upath);
-            if let Some(data) = win::get_attr(&real) {
-                return Some(Hit { branch: i, real, data });
+            match win::get_attr_err(&real) {
+                Ok(data) => {
+                    if self.file_above(through, upath) {
+                        return None;
+                    }
+                    return Some(Hit { branch: i, real, data });
+                }
+                Err(c) => {
+                    if self.note_miss(&mut through, i, c, upath) {
+                        return None;
+                    }
+                }
             }
         }
         None
@@ -785,7 +935,7 @@ impl Union {
 
     /// Like `lookup`, but probes with a READ_CONTROL handle and also reads the security
     /// descriptor into `sd` (one CreateFile on the winning branch instead of two calls).
-    /// @relation(REQ-MRG-02)
+    /// @relation(REQ-MRG-02, OPEN-31)
     pub fn lookup_with_sd(&self, upath: &[u16], sd: &mut [u8]) -> Option<(Hit, SdOut)> {
         let r = rel(upath);
         let root = wstr::is_root(upath);
@@ -805,6 +955,7 @@ impl Union {
             }
         }
         let mut lh: Option<bool> = None;
+        let mut through = 0u64;
         for i in 0..nb {
             if let Some(Some((b, _))) = cq {
                 if i != b {
@@ -827,15 +978,24 @@ impl Union {
                 Err(e) => {
                     let c = e.raw_os_error().unwrap_or(0) as u32;
                     if matches!(c, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_INVALID_NAME | ERROR_DIRECTORY) {
+                        if self.note_miss(&mut through, i, c, upath) {
+                            return None;
+                        }
                         continue;
                     }
                     // something else (sharing, access): fall back to the path based calls
                     let Some(data) = win::get_attr(&real) else { continue };
+                    if self.file_above(through, upath) {
+                        return None;
+                    }
                     let out = sd_by_path(&real, sd);
                     return Some((Hit { branch: i, real, data }, out));
                 }
             };
             let Ok(data) = win::info_by_handle(&f) else { continue };
+            if self.file_above(through, upath) {
+                return None;
+            }
             let out = match win::kernel_object_security(&f, sd) {
                 Ok(n) => {
                     self.sd_store(&real, &sd[..n], cgen);
@@ -857,8 +1017,10 @@ impl Union {
         nt(st::OBJECT_NAME_NOT_FOUND)
     }
 
-    /// Enumerate the merged directory; `cb(entry, branch)` returns false to stop.
-    /// @relation(REQ-MRG-01, REQ-MRG-03, REQ-MRG-04, REQ-FMT-01, REQ-DEL-01, REQ-FMT-03)
+    /// Enumerate the merged directory; `cb(entry, branch)` returns false to stop. A branch that
+    /// has a file at the folder's name or above it ends the listing: the branches below it do
+    /// not count for that folder, as in `lookup`.
+    /// @relation(REQ-MRG-01, REQ-MRG-03, REQ-MRG-04, REQ-FMT-01, REQ-DEL-01, REQ-FMT-03, OPEN-31)
     pub fn list_dir(&self, upath: &[u16], pattern: &[u16], mut cb: impl FnMut(&win::FindEntry, usize) -> bool) {
         let r = rel(upath);
         let urel = upper(r);
@@ -909,8 +1071,8 @@ impl Union {
                 true
             });
             if res.is_err() {
-                if win::get_attr(&dir_real).is_some_and(|d| !d.is_dir()) {
-                    break; // shadowed by a file
+                if self.file_on_path(i, upath, true) {
+                    break; // a file at this name or above it hides the branches below (OPEN-31)
                 }
                 continue;
             }
@@ -1369,6 +1531,16 @@ impl Union {
             }
         } else {
             if n.stream.is_empty() {
+                // A stream copy-up can have made the upper copy after this node looked its name
+                // up (an Open that raced with it: lookup, copy-up, then acquire_node). That copy
+                // holds the stream's data: use it, never copy the lower file over it.
+                if win::get_attr(&self.real_of(0, &s.key)).is_some_and(|d| !d.is_dir()) {
+                    self.follow_copy_up(&mut s);
+                    if s.branch != 0 {
+                        return Err(nt(st::ACCESS_DENIED));
+                    }
+                    return Ok(());
+                }
                 // (verifier fix) the upper copy takes the file name's case from the lower file on
                 // disk, not from the opener's request path (opening Q.TXT must not rename q.txt)
                 let dst = with_disk_case(&s.key, &s.real);
@@ -1929,6 +2101,10 @@ pub fn delete_tree(dir: &[u16]) {
 #[cfg(test)]
 mod crash_tests;
 #[cfg(test)]
+mod gap_tests;
+#[cfg(test)]
 mod logic_tests;
+#[cfg(test)]
+mod prop_tests;
 #[cfg(test)]
 mod tests;

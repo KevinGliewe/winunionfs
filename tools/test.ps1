@@ -47,10 +47,10 @@
 #   battery         the shared 48-check battery (IDs I0, M1-M10, W1-W10, D1-D5, L1-L6, C1-C11,
 #                   P1-P4, I1) on the drive
 #   battery-folder  the same battery on a folder mount (<test place>\battery-folder\mnt)
-#   extra           extra checks X1-X9 (drive, plus a folder mount for X8)
+#   extra           extra checks X1-X10 (drive, plus a folder mount for X8)
 #   rust            Rust port checks R1-R6
 #   crash           crash in the middle of a delete (CD1)
-#   crashwin        crash windows CW1-CW17: the process ends at a named crash point or is killed,
+#   crashwin        crash windows CW1-CW18: the process ends at a named crash point or is killed,
 #                   then a new mount must show the old or the new view (crash_windows.py, own branches)
 #   kill            random kills RK1 and crash-point rounds RK2: 4 threads make random changes, the
 #                   process is killed at random moments (RK1) or ends at named crash points (RK2),
@@ -190,7 +190,12 @@ function New-Run([string]$Name) {
     # or removed there).
     if (Test-RunDir $Runs $Name) {
         $state = Join-Path (Get-RunDir $Runs $Name) 'state'
-        if (Test-Path -LiteralPath $state) { & (Join-Path $PSScriptRoot 'unmount.ps1') -StateDir $state | Out-Host }
+        if (Test-Path -LiteralPath $state) {
+            & (Join-Path $PSScriptRoot 'unmount.ps1') -StateDir $state | Out-Host
+            # a union of the old run that is still running (or may be) keeps its record: the run
+            # folder is not removed under it
+            if ($LASTEXITCODE -ne 0) { throw "a union of the old run folder $Name is still running or cannot be told apart from another process (see above); the run folder is kept" }
+        }
     }
     $dir = New-RunDir $Runs $Name
     $rc = Invoke-Python (Join-Path $dir 'fixture.log') @((Join-Path $SysTests 'make_fixture.py'), $dir, '--force')

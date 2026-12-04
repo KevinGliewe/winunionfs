@@ -1,4 +1,5 @@
-r"""Extra checks X1-X9 beyond the shared battery (from the C++ lab version of WinUnionFs).
+r"""Extra checks X1-X9 beyond the shared battery (from the C++ lab version of WinUnionFs), and
+X10 (OPEN-31, new in this repository: the C++ program fails it).
 Run against a mounted union on a FRESH fixture:
 
     python -I extra_checks.py <union-root> <lab> [--mnt <folder mount>] [--json <out.json>]
@@ -207,6 +208,83 @@ def write_protected_lower_untouched():
     return "no bt_x names in the lower branches"
 
 
+def _fails_with(code, fn, *a):
+    """`code` is one Windows error or a tuple of the allowed ones."""
+    codes = code if isinstance(code, tuple) else (code,)
+    try:
+        fn(*a)
+    except OSError as e:
+        assert e.winerror in codes, f"{a[0] if a else ''}: Windows error {e.winerror}, expected {code}"
+        return
+    raise AssertionError(f"{a[0] if a else fn.__name__}: no error, expected Windows error {code}")
+
+
+def _create_file(p, write=False):
+    """CreateFileW (OPEN_EXISTING, or CREATE_NEW to write); raises OSError with the Windows error."""
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = wintypes.HANDLE
+    k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                              wintypes.DWORD, wintypes.HANDLE]
+    h = k.CreateFileW(p, 0x40000000 if write else 0x80000000, 7, None, 1 if write else 3, 0x80, None)
+    if h in (None, wintypes.HANDLE(-1).value):
+        e = ctypes.get_last_error()
+        raise OSError(0, ctypes.FormatError(e), p, e)
+    k.CloseHandle(wintypes.HANDLE(h))
+
+
+def file_hides_lower_folder():
+    """X10: a file in a higher branch hides a lower folder of that name, and all in it.
+
+    @relation(OPEN-31, REQ-MRG-02, scope=function)
+    """
+    # made directly in the branches; the watcher makes the lookup cache stale
+    os.makedirs(os.path.join(LA, "x10_f", "sub"))
+    for rel, text in (("x10_f\\below.txt", "lowerA"), ("x10_f\\sub\\deep.txt", "lowerA")):
+        with open(os.path.join(LA, rel), "w") as f:
+            f.write(text)
+    with open(os.path.join(UP, "x10_f"), "w") as f:
+        f.write("upper file")
+    os.makedirs(os.path.join(UP, "x10_d"))
+    with open(os.path.join(LA, "x10_d"), "w") as f:
+        f.write("lowerA file")
+    os.makedirs(os.path.join(LB, "x10_d"))
+    with open(os.path.join(LB, "x10_d", "in-b.txt"), "w") as f:
+        f.write("lowerB")
+    wait_for(lambda: os.path.isfile(u("x10_f")) and os.path.isdir(u("x10_d")))
+    # below the upper file x10_f: "path not found", as on NTFS for these calls
+    for p in (u("x10_f", "below.txt"), u("x10_f", "sub"), u("x10_f", "sub", "deep.txt")):
+        _fails_with(3, os.stat, p)
+    _fails_with(3, _create_file, u("x10_f", "below.txt"))
+    _fails_with(3, os.listdir, u("x10_f", "sub"))
+    # x10_d: upper folder, lowerA file, lowerB folder: lowerB does not count
+    assert os.listdir(u("x10_d")) == [], os.listdir(u("x10_d"))
+    _fails_with(2, os.stat, u("x10_d", "in-b.txt"))
+    _fails_with(2, _create_file, u("x10_d", "in-b.txt"))
+    # nothing can be changed or copied up through such a path
+    _fails_with(2, os.chmod, u("x10_d", "in-b.txt"), 0o444)
+    _fails_with(3, os.rename, u("x10_f", "below.txt"), u("bt_x10_moved.txt"))
+    _fails_with(3, _create_file, u("x10_f", "sub", "new.txt"), True)
+    # directly below the file: a create, a new folder or a rename fails. WinFsp answers these
+    # itself, after it asked the union about x10_f only: it gives error 267 (not a folder),
+    # where NTFS gives 3. Both mean that nothing is made.
+    _fails_with((3, 267), _create_file, u("x10_f", "new.txt"), True)
+    _fails_with((3, 267), os.mkdir, u("x10_f", "nd"))
+    with open(u("bt_x10_src.txt"), "w") as f:
+        f.write("src")
+    _fails_with((3, 267), os.rename, u("bt_x10_src.txt"), u("x10_f", "to.txt"))
+    assert open(u("bt_x10_src.txt")).read() == "src"
+    assert os.listdir(os.path.join(UP, "x10_d")) == [], os.listdir(os.path.join(UP, "x10_d"))
+    assert not os.path.exists(os.path.join(UP, "bt_x10_moved.txt"))
+    assert open(os.path.join(UP, "x10_f")).read() == "upper file"
+    # a new file of the hidden name is an upper file, and it is what the view shows
+    with open(u("x10_d", "in-b.txt"), "w") as f:
+        f.write("new")
+    assert open(u("x10_d", "in-b.txt")).read() == "new"
+    assert os.listdir(u("x10_d")) == ["in-b.txt"]
+    assert open(os.path.join(LB, "x10_d", "in-b.txt")).read() == "lowerB"
+    return "nothing found, listed or changed below a higher file; a new upper file wins"
+
+
 for name, fn in [
     ("X1 size after append via union (lookup cache)", size_after_write_through_union),
     ("X2 direct lowerB create/grow/delete visible", external_size_change_visible),
@@ -217,6 +295,7 @@ for name, fn in [
     ("X7 rename lower dir with nested tree", rename_lower_dir_nested),
     ("X8 directory mount shares the state", dir_mount_same_state),
     ("X9 lower branches clean", write_protected_lower_untouched),
+    ("X10 a higher file hides the lower folder below its name", file_hides_lower_folder),
 ]:
     check(name, fn)
 

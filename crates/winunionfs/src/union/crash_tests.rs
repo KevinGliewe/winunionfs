@@ -938,3 +938,402 @@ fn intermediate_marker_states_load_correctly() {
     let v = view(&lab.mount(), &[]);
     assert_eq!(v.keys().collect::<Vec<_>>(), ["\\m\\", "\\m\\u.txt", "\\m\\x.txt"]);
 }
+
+// ------------------------------------------------- OPEN-23 checks by the checker "open23-code"
+
+/// More moves of an entry with a pending delete than `a_pending_delete_survives_a_kill_while_its_entry_moves`
+/// covers: a kill in the temp-folder step of a lower folder, renames of an upper folder, of a merged
+/// (empty) folder, case-only renames of a lower folder, a merged folder and an upper file. Same
+/// checks: the delete is finished; taken back or replaced by hand, nothing is deleted.
+/// @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06)
+#[test]
+fn open23_more_moves_of_a_pending_delete() {
+    // a lower folder goes through the temp folder only while its delete is pending, so the
+    // temp step has no "taken back" run: Pending and Replaced only
+    let temp_step = [
+        Moved {
+            name: "copy-up of a lower folder, kill in the temp step",
+            setup: |l| l.mkdir("lo", "d"),
+            target: "\\d",
+            names: &["\\d"],
+            is_dir: true,
+            content: "<dir>",
+            op: copy_up,
+            points: &[("copyup.after-temp", 1)],
+        },
+        Moved {
+            name: "rename of an empty lower folder, kill in the temp step",
+            setup: |l| l.mkdir("lo", "a.txt"),
+            target: "\\a.txt",
+            names: &["\\a.txt", "\\b.txt"],
+            is_dir: true,
+            content: "<dir>",
+            op: rename_a_to_b,
+            points: &[("copyup.after-temp", 1)],
+        },
+        Moved {
+            name: "case-only rename of an empty lower folder, kill in the temp step",
+            setup: |l| l.mkdir("lo", "a.txt"),
+            target: "\\a.txt",
+            names: &["\\a.txt", "\\A.txt"],
+            is_dir: true,
+            content: "<dir>",
+            op: |u, _| ren(u, "\\a.txt", "\\A.txt", false),
+            points: &[("copyup.after-temp", 1)],
+        },
+    ];
+    let mut bad: Vec<String> = Vec::new();
+    for mv in &temp_step {
+        let p = Some(mv.points[0]);
+        let v = kill_with_pending_delete(mv, Then::Pending, p);
+        if v.keys().any(|k| k != KEEP) {
+            bad.push(format!("{}: Pending: {v:?}", mv.name));
+        }
+        let v = kill_with_pending_delete(mv, Then::Replaced, p);
+        let rest: Vec<&String> = v.keys().filter(|k| *k != KEEP).collect();
+        if rest.len() != 1 || !mv.names.iter().any(|n| *rest[0] == format!("{n}\\")) {
+            bad.push(format!("{}: Replaced: {v:?}", mv.name));
+        }
+    }
+    let cases = vec![
+        Moved {
+            name: "rename of an upper folder",
+            setup: |l| l.mkdir("up", "a.txt"),
+            target: "\\a.txt",
+            names: &["\\a.txt", "\\b.txt"],
+            is_dir: true,
+            content: "<dir>",
+            op: rename_a_to_b,
+            points: &[("rename.after-move", 1), ("rename.after-old-markers", 1), ("rename.before-rekey", 1)],
+        },
+        Moved {
+            name: "rename of an empty merged folder",
+            setup: |l| {
+                l.mkdir("lo", "a.txt");
+                l.mkdir("up", "a.txt");
+            },
+            target: "\\a.txt",
+            names: &["\\a.txt", "\\b.txt"],
+            is_dir: true,
+            content: "<dir>",
+            op: rename_a_to_b,
+            points: &[("rename.after-whiteout", 1), ("rename.after-move", 1), ("rename.after-old-markers", 1), ("rename.before-rekey", 1)],
+        },
+        Moved {
+            name: "case-only rename of an empty lower folder",
+            setup: |l| l.mkdir("lo", "a.txt"),
+            target: "\\a.txt",
+            names: &["\\a.txt", "\\A.txt"],
+            is_dir: true,
+            content: "<dir>",
+            op: |u, _| ren(u, "\\a.txt", "\\A.txt", false),
+            points: &[("rename.case.after-opaque", 1), ("rename.after-move", 1), ("rename.before-rekey", 1)],
+        },
+        Moved {
+            name: "case-only rename of an empty merged folder",
+            setup: |l| {
+                l.mkdir("lo", "a.txt");
+                l.mkdir("up", "a.txt");
+            },
+            target: "\\a.txt",
+            names: &["\\a.txt", "\\A.txt"],
+            is_dir: true,
+            content: "<dir>",
+            op: |u, _| ren(u, "\\a.txt", "\\A.txt", false),
+            points: &[("rename.case.after-opaque", 1), ("rename.after-move", 1), ("rename.before-rekey", 1)],
+        },
+        Moved {
+            name: "case-only rename of an upper file",
+            setup: |l| l.put("up", "a.txt", "A"),
+            target: "\\a.txt",
+            names: &["\\a.txt", "\\A.txt"],
+            is_dir: false,
+            content: "A",
+            op: |u, _| ren(u, "\\a.txt", "\\A.txt", false),
+            points: &[("rename.before-rekey", 1)],
+        },
+        Moved {
+            name: "case-only rename of an upper file, not ASCII",
+            setup: |l| l.put("up", "\u{e4}\u{3c9}\u{436}.txt", "A"),
+            target: "\\\u{e4}\u{3c9}\u{436}.txt",
+            names: &["\\\u{e4}\u{3c9}\u{436}.txt", "\\\u{c4}\u{3a9}\u{416}.txt"],
+            is_dir: false,
+            content: "A",
+            op: |u, _| ren(u, "\\\u{e4}\u{3c9}\u{436}.txt", "\\\u{c4}\u{3a9}\u{416}.txt", false),
+            points: &[("rename.before-rekey", 1)],
+        },
+    ];
+    let mut runs = 2 * temp_step.len();
+    for c in &cases {
+        runs += 3 * (c.points.len() + 1);
+        bad.extend(check_moved(c));
+    }
+    assert_eq!(runs, 6 + 3 * (4 + 5 + 4 + 4 + 2 + 2));
+    assert!(bad.is_empty(), "{} failures:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// A rename with a pending delete onto an existing lower-only target (replace): a kill at each
+/// point; the source never comes back, the target is either the old one or gone with the source.
+/// @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06)
+#[test]
+fn open23_pending_delete_renamed_over_a_lower_target() {
+    let points: &[Option<(&'static str, u32)>] = &[
+        Some(("copyup.after-temp", 1)),
+        Some(("rename.after-copyup", 1)),
+        Some(("rename.after-whiteout", 1)),
+        Some(("rename.after-move", 1)),
+        Some(("rename.after-old-markers", 1)),
+        Some(("rename.before-rekey", 1)),
+        None,
+    ];
+    for &point in points {
+        let lab = Lab::new();
+        lab.put("lo", "a.txt", "A");
+        lab.put("lo", "b.txt", "B");
+        {
+            let u = lab.mount();
+            let n = node(&u, "\\a.txt", true);
+            u.request_delete(&n, true);
+            if let Some((p, nth)) = point {
+                crash::stop_here_in_this_thread(p, nth);
+            }
+            let r = catch_unwind(AssertUnwindSafe(|| ren(&u, "\\a.txt", "\\b.txt", true)));
+            crash::clear_stop_in_this_thread();
+            match (r, point) {
+                (Ok(()), None) => {}
+                (Err(e), Some(_)) if e.is::<crash::Stopped>() => {}
+                (Ok(()), Some(p)) => panic!("{p:?} not reached"),
+                (Err(e), _) => resume_unwind(e),
+            }
+            drop(n);
+        }
+        let v = view(&lab.mount(), &["\\a.txt"]);
+        let ok = v.is_empty() || (v.len() == 1 && v.get("\\b.txt").map(String::as_str) == Some("B"));
+        assert!(ok, "kill at {point:?}: {v:?}");
+    }
+}
+
+/// A rename that fails after its A lines were written (the target is open without delete
+/// sharing): the A lines stay in the journal. After a kill the next mount deletes only the entry
+/// that the delete was asked for, never the other file at the new name.
+/// @relation(OPEN-23, REQ-CRASH-06)
+#[test]
+fn open23_failed_rename_leaves_no_wrong_delete() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for lower in [false, true] {
+        let lab = Lab::new();
+        lab.put(if lower { "lo" } else { "up" }, "a.txt", "A");
+        lab.put("up", "b.txt", "OTHER");
+        {
+            let u = lab.mount();
+            let n = node(&u, "\\a.txt", true);
+            u.request_delete(&n, true);
+            let blocker = std::fs::OpenOptions::new().read(true).share_mode(0).open(lab.path("up", "b.txt")).unwrap();
+            assert!(u.rename(&w("\\a.txt"), &w("\\b.txt"), true).is_err(), "the rename must fail");
+            drop(blocker);
+            let text = std::fs::read_to_string(lab.path("up", &format!(".unionfs\\.copyup_TMP~\\{}", journal::JOURNAL_FILE))).unwrap();
+            assert!(text.contains("u:\\b.txt"), "no A line for the new name: {text}");
+            drop(n);
+        }
+        let v = view(&lab.mount(), &[]);
+        assert_eq!(v.keys().collect::<Vec<_>>(), ["\\b.txt"], "lower={lower}: {v:?}");
+        assert_eq!(v["\\b.txt"], "OTHER");
+    }
+}
+
+/// Hand-made journals against prepared branches: the repair must not delete or hide an entry
+/// that the intent does not name with its exact identity (meta folder, stream syntax, a parent
+/// that is a file, a folder with children, trailing dot or space, `..`, two names of one file).
+/// @relation(OPEN-23, REQ-CRASH-06)
+#[test]
+fn open23_repair_with_hand_made_identities() {
+    let journal_of = |lab: &Lab, text: &str| lab.put("up", &format!(".unionfs\\.copyup_TMP~\\{}", journal::JOURNAL_FILE), text);
+    let id_at = |p: PathBuf| win::file_index(&crate::cli::full_branch_path(p.to_str().unwrap()).unwrap()).unwrap();
+    let lab = Lab::new();
+    lab.put("up", ".unionfs\\m.txt", "META");
+    lab.put("up", "f.txt", "F");
+    std::fs::write(lab.path("up", "f.txt:s"), "S").unwrap();
+    lab.put("up", "d\\child.txt", "C");
+    lab.put("lo", "t", "T");
+    lab.put("up", "s", "S");
+    lab.put("up", "h1.txt", "H");
+    std::fs::hard_link(lab.path("up", "h1.txt"), lab.path("up", "h2.txt")).unwrap();
+    lab.put("lo", "lc.txt", "LC");
+    std::fs::write(lab.root.join("victim.txt"), "V").unwrap();
+    let meta = id_at(lab.path("up", ".unionfs\\m.txt"));
+    let f = id_at(lab.path("up", "f.txt"));
+    let d = id_at(lab.path("up", "d"));
+    let s = id_at(lab.path("up", "s"));
+    let h = id_at(lab.path("up", "h1.txt"));
+    let victim = id_at(lab.root.join("victim.txt"));
+    let gone = 0x7777_0000_0000_0001u64;
+    journal_of(
+        &lab,
+        &format!(
+            "I 1 U {gone:x} u:\\gone1\nA 1 U {meta:x} u:\\.unionfs\\m.txt\nA 1 U {meta:x} u:\\.UNIONFS\\m.txt\n\
+             I 2 U {gone:x} u:\\gone2\nA 2 U {f:x} u:\\f.txt:s\nA 2 U {f:x} u:\\f.txt::$DATA\n\
+             I 3 U {gone:x} u:\\gone3\nA 3 U {f:x} u:\\f.txt\\x\n\
+             I 4 U {gone:x} u:\\gone4\nA 4 U {d:x} u:\\d\n\
+             I 5 L - u:\\t.\nA 5 U {s:x} u:\\s \n\
+             I 6 U {h:x} u:\\h1.txt\nA 6 U {h:x} u:\\h2.txt\n\
+             I 7 U {victim:x} u:\\..\\victim.txt\nA 7 L - u:\\..\\lo\\lc.txt\n\
+             I 8 L - u:\\LC.TXT.\nA 8 L - u:\\lc.txt \n"
+        ),
+    );
+    let v = view(&lab.mount(), &[]);
+    let keys: Vec<&str> = v.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["\\d\\", "\\d\\child.txt", "\\f.txt", "\\h1.txt", "\\h2.txt", "\\lc.txt", "\\s", "\\t"], "{v:?}");
+    assert!(lab.exists("up", ".unionfs\\m.txt"), "a file in the meta folder was deleted");
+    assert_eq!(std::fs::read_to_string(lab.path("up", "f.txt:s")).unwrap(), "S", "a stream was deleted");
+    assert!(lab.root.join("victim.txt").exists(), "a file outside the branches was deleted");
+    assert!(!lab.exists("up", ".unionfs\\lc.txt_HIDDEN~") && !lab.exists("up", ".unionfs\\t_HIDDEN~"));
+}
+
+/// The union never writes an `A` line with a lower-only identity. A hand-made one is acted on
+/// like an `I` line: it hides a lower entry that no union step named. (Remark, not a defect of
+/// the union's own steps: a hand-made `I` line does the same.)
+#[test]
+#[ignore = "documents the behaviour for a hand-made 'A .. L -' line, which the union never writes; fails"]
+fn open23_hand_made_lower_a_line_is_not_trusted() {
+    let lab = Lab::new();
+    lab.put("lo", "other.txt", "O");
+    lab.put("up", &format!(".unionfs\\.copyup_TMP~\\{}", journal::JOURNAL_FILE), "I 1 U 7777 u:\\gone.txt\nA 1 L - u:\\other.txt\n");
+    let v = view(&lab.mount(), &[]);
+    assert_eq!(v.get("\\other.txt").map(String::as_str), Some("O"), "{v:?}");
+}
+
+/// OPEN-27 (in the "not guaranteed" list): a new child in a lower-only folder whose delete is
+/// pending, removed again before the Close. The delete of the folder succeeds at run time, but a
+/// kill before the Cleanup loses it (the create copied the folder up in place, so the "lower
+/// only" identity no longer matches and no A line names it). Ignored: it shows that gap.
+/// @relation(OPEN-27)
+#[test]
+#[ignore = "a known gap (OPEN-27, not guaranteed): the delete of the emptied folder is lost after a kill"]
+fn open23_pending_folder_delete_after_a_child_came_and_went() {
+    // run time, no kill: the delete of the emptied folder succeeds
+    let lab = Lab::new();
+    lab.mkdir("lo", "p");
+    {
+        let u = lab.mount();
+        let n = node(&u, "\\p", false);
+        u.request_delete(&n, true);
+        create_empty(&u, "\\p\\x");
+        del(&u, "\\p\\x");
+        u.delete_node(&n).expect("the Cleanup deletes the emptied folder");
+        u.release_node(&n);
+    }
+    assert!(view(&lab.mount(), &[]).is_empty());
+    // the same with a kill before the Cleanup
+    let lab = Lab::new();
+    lab.mkdir("lo", "p");
+    {
+        let u = lab.mount();
+        let n = node(&u, "\\p", false);
+        u.request_delete(&n, true);
+        create_empty(&u, "\\p\\x");
+        del(&u, "\\p\\x");
+        drop(n); // the process dies here
+    }
+    let v = view(&lab.mount(), &[]);
+    assert!(v.is_empty(), "the pending delete of \\p was lost: {v:?}");
+}
+
+/// An Open of the main file that looked the name up before a stream copy-up made the upper copy,
+/// and registers its node after it, gets a node on the lower file (fs.rs `open`: `memo::lookup`,
+/// then `acquire_node`, without the structural lock). A write through that node must use the
+/// upper copy, not copy the lower file over it: else the stream data is lost. Failed on 32b8acc.
+/// @relation(REQ-COW-01, OPEN-23)
+#[test]
+fn open23_stream_write_survives_an_open_that_raced_with_the_copy_up() {
+    let lab = Lab::new();
+    lab.put("lo", "a.txt", "A");
+    std::fs::write(lab.path("lo", "a.txt:s"), "S").unwrap();
+    let u = lab.mount();
+    let stale = hit(&u, "\\a.txt"); // the Open of the main file did its lookup here
+    let sn = u.acquire_node(&w("\\a.txt:s"), &w(":s"), &stale, true, false).unwrap();
+    u.ensure_upper(&sn, true).unwrap();
+    u.ensure_writable(&sn).unwrap();
+    sn.st.read().file.as_ref().unwrap().seek_write(b"+W", 1).unwrap();
+    let main = u.acquire_node(&w("\\a.txt"), &[], &stale, true, true).unwrap(); // ... and registers now
+    u.ensure_upper(&main, true).unwrap();
+    u.ensure_writable(&main).unwrap();
+    main.st.read().file.as_ref().unwrap().seek_write(b"+M", 1).unwrap();
+    u.release_node(&sn);
+    u.release_node(&main);
+    drop((sn, main, u));
+    assert_eq!(std::fs::read_to_string(lab.path("up", "a.txt:s")).unwrap(), "S+W", "the stream write was lost");
+}
+
+/// C4: threads copy files up through named streams, open and close the main files with
+/// SetDelete on and off, write to them and rename them, all at once. Nothing may hang.
+/// @relation(OPEN-23)
+#[test]
+fn open23_lock_order_stress() {
+    const N: usize = 300;
+    let lab = Lab::new();
+    for i in 0..N {
+        lab.put("lo", &format!("f{i}.txt"), "F");
+        std::fs::write(lab.path("lo", &format!("f{i}.txt:s")), "S").unwrap();
+    }
+    let u = lab.mount();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let ops = std::sync::atomic::AtomicU64::new(0);
+        std::thread::scope(|sc| {
+            let u = &u;
+            let stop = &stop;
+            let ops = &ops;
+            let name = |i: usize, r: bool| if r { format!("\\g{i}.txt") } else { format!("\\f{i}.txt") };
+            for t in 0..6usize {
+                sc.spawn(move || {
+                    let mut k = t * 37;
+                    while !stop.load(Ordering::Relaxed) {
+                        k = (k + 7 + t) % N;
+                        let r = k % 2 == 0 && t % 2 == 1;
+                        let main = name(k, r);
+                        let Some(h) = u.lookup(&w(&main)) else { continue };
+                        match t % 3 {
+                            0 => {
+                                let sk = format!("{main}:s");
+                                if let Ok(sn) = u.acquire_node(&w(&sk), &w(":s"), &h, true, false) {
+                                    let _ = u.ensure_upper(&sn, true);
+                                    u.release_node(&sn);
+                                }
+                            }
+                            1 => {
+                                if let Ok(n) = u.acquire_node(&w(&main), &[], &h, true, false) {
+                                    u.request_delete(&n, true);
+                                    let _ = u.ensure_upper(&n, true);
+                                    u.request_delete(&n, false);
+                                    u.release_node(&n);
+                                }
+                            }
+                            _ => {
+                                let other = name(k, !main.starts_with("\\g"));
+                                if let Ok(n) = u.acquire_node(&w(&main), &[], &h, false, false) {
+                                    u.request_delete(&n, true);
+                                    let _ = u.rename(&w(&main), &w(&other), false);
+                                    u.request_delete(&n, false);
+                                    u.release_node(&n);
+                                }
+                            }
+                        }
+                        ops.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            stop.store(true, Ordering::Relaxed);
+        });
+        ops.load(Ordering::Relaxed)
+    });
+    std::thread::spawn(move || {
+        let _ = tx.send(worker.join());
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(120)) {
+        Ok(Ok(n)) => assert!(n > 1000, "too few operations: {n}"),
+        Ok(Err(e)) => resume_unwind(e),
+        Err(_) => panic!("the threads did not end within 120 s: a deadlock"),
+    }
+}

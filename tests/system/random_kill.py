@@ -35,7 +35,7 @@ attribute and time changes (lower-only files first). Sessions that keep handles 
             DeleteFile or a rename must be refused (error 32); or a delete-on-close handle first and
             an open without FILE_SHARE_DELETE is refused.
 Before some rounds, when the journal holds open delete intents, the script kills the process
-during the mount-time repair (it waits for the log line "loaded ... whiteouts", then 0 to 4 ms).
+during the mount-time repair (it waits for the log line "loaded ... whiteouts", then 0 to 1.5 ms).
 
 The model follows the lists "guaranteed" and "not guaranteed" of the section "Crash consistency"
 (docs\02_requirements.sdoc). The view is every name with its type, the bytes of each file, and for
@@ -72,7 +72,10 @@ seed reaches other states. Fresh branches every --epoch rounds (default 5): the 
 lower-only files within a few rounds.
 "A kill ended a request in flight": RK1 counts a kill when a thread was inside an operation (not
 in a pause with open handles) at the kill and that operation then failed, or its close returned
-only because the process had died; RK2 counts operations that failed after the process ended. Exit code 1 when a check failed.
+only because the process had died; RK2 counts operations that failed after the process ended.
+A part fails on a violation, and also on an error before the kill: a change that failed while the
+process was alive (for example a refused rename, or a delete that was not refused). After such an
+error the thread stops for the rest of the round. Exit code 1 when a check failed.
 --json writes {"checks": [...]} with RK1 (and RK2), like the other suites. Standard library only.
 """
 import argparse
@@ -122,7 +125,11 @@ POINTS = ["delete.after-whiteout", "cleanup.before-delete", "setdelete.after-int
           "copyup.after-move", "copyup.stream.after-move", "rename.before-rekey"]
 # RK2: for each crash point the operations (index in Worker.pick_op's table) that reach it
 FOCUS = {
-    "copyup.after-move": [1, 10, 11, 12, 13], "copyup.stream.after-move": [13],
+    # copyup.after-move: the pending-delete session on a lower-only file, which then always
+    # changes it through its handle (see op_pending), and no plain copy-ups (see pick_op): the
+    # crash point then ends the copy-up of an entry whose delete is pending (the A line before
+    # that copy-up, OPEN-23).
+    "copyup.after-move": [13], "copyup.stream.after-move": [13],
     "rename.before-rekey": [3, 8, 9, 13],
     "delete.after-whiteout": [2, 5], "cleanup.before-delete": [2, 5, 13, 14], "setdelete.after-intent": [2, 13],
     "close.doc-handle": [14, 15, 16], "create.after-entry": [0, 6, 7], "newentry.after-opaque": [6, 8],
@@ -455,9 +462,9 @@ class Worker(threading.Thread):
                 return self.rnd.choice(merged)
         return self.rnd.choice(dirs)
 
-    def prefer_lower_only(self, names):
+    def prefer_lower_only(self, names, always=False):
         lo = [n for n in names if self.lower_only(n)]
-        return self.rnd.choice(lo if lo and self.rnd.random() < 0.8 else names)
+        return self.rnd.choice(lo if lo and (always or self.rnd.random() < 0.8) else names)
 
     # ----- the choice
     def pick_op(self):
@@ -478,7 +485,7 @@ class Worker(threading.Thread):
             (4, lambda: wr and self.op_truncate(self.prefer_lower_only(wr))),
             (4, lambda: files and self.op_attr(self.prefer_lower_only(files))),
             (3, lambda: files and self.op_time(self.prefer_lower_only(files))),
-            (10, lambda: wr and self.op_pending(self.prefer_lower_only(wr))),
+            (10, lambda: wr and self.op_pending(self.prefer_lower_only(wr, always=self.focus == "copyup.after-move"))),
             (6, lambda: self.op_doc(wr, empty)),
             (4, lambda: wr and self.op_doc2(self.rnd.choice(wr))),
             (4, lambda: wr and self.op_noshare(self.rnd.choice(wr))),
@@ -486,6 +493,10 @@ class Worker(threading.Thread):
         if self.focus:
             # RK2: the operations that reach the armed crash point get 8 times their weight
             table = [(w * 8 if i in FOCUS[self.focus] else w, f) for i, (w, f) in enumerate(table)]
+            if self.focus == "copyup.after-move":
+                # no plain copy-ups in these rounds: the copy-up that reaches the point is then the
+                # one of a pending delete
+                table = [(0 if i in (1, 10, 11, 12) else w, f) for i, (w, f) in enumerate(table)]
         while True:
             r = self.rnd.uniform(0, sum(w for w, _ in table))
             for w, f in table:
@@ -656,6 +667,8 @@ class Worker(threading.Thread):
         lo = self.lower_only(name)
         has_stream = (not is_dir) and lo and name in [f"{self.z.prefix}l{i:02d}.txt" for i in STREAM_FILES]
         choices = ["none"] if is_dir else ["none", "write", "truncate", "attr", "time", "rename"] + (["stream"] * 3 if has_stream else [])
+        if self.focus == "copyup.after-move" and not is_dir and lo:
+            choices = ["write", "truncate", "attr", "time"]   # RK2: always a copy-up of this entry
         x = self.rnd.choice(choices)
         takeback = self.rnd.random() < 0.25
         hold = self.rnd.uniform(0, 0.04)
@@ -1157,6 +1170,7 @@ def main():
             if exited_at_point:
                 results["RK2"]["hit"] += 1
             inflight = []
+            pending_now = met_now = False
             for w in ws:
                 zn = w.z
                 stats["changes"] += len(w.done)
@@ -1172,11 +1186,11 @@ def main():
                     inflight.append(f"{zn.prefix} {w.inflight[0]}")
                     pend = w.inflight[2]
                     if pend:
-                        stats[f"{part} kills while a SetDelete was pending"] += 1
+                        pending_now = True
                         if pend["tag"]:
                             zn.open23 = set(pend["names"])
                             zn.deleted -= zn.open23
-                            stats[f"{part} kills while a pending SetDelete met a copy-up or rename"] += 1
+                            met_now = True
                         else:
                             zn.deleted |= set(pend["names"])
                 else:
@@ -1185,6 +1199,12 @@ def main():
                 zn.deleted -= set().union(*[a.keys() for a in zn.alts])
                 if w.spontaneous:
                     errors_before_kill.append(f"kill {k}: {w.spontaneous}")
+                    results[part]["errors"] = results[part].get("errors", 0) + 1
+            # counted once per kill (several threads can have a pending SetDelete at one kill)
+            if pending_now:
+                stats[f"{part} kills while a SetDelete was pending"] += 1
+            if met_now:
+                stats[f"{part} kills while a pending SetDelete met a copy-up or rename"] += 1
             in_flight = sum(1 for w in ws if w.ended_by_kill)
             stats[f"{part} kills"] += 1
             stats[f"{part} thread requests busy at the kill"] += sum(1 for w in ws if w.busy_at_kill)
@@ -1234,23 +1254,28 @@ def main():
     open23_kills = [v["kill"] for v in violations if "open23" in v["kinds"]]
     checks = []
     r1 = results["RK1"]
-    st1 = "FAIL" if is_fail(r1["viol"]) else "PASS"
+    # A change that failed before the kill (a refused rename, a delete that was not refused, ...)
+    # is a defect too: it fails the part, not only a line in the output.
+    st1 = "FAIL" if is_fail(r1["viol"]) or r1.get("errors") else "PASS"
     checks.append({"id": "RK1", "title": "random kills: the view after each new mount is an allowed one",
                    "status": st1 if ARGS.kills else "SKIP", "seconds": round(secs, 3), "function": "random_kill_rounds",
                    "detail": f"seed {seed}: {r1['rounds']} random kills, {len(r1['viol'])} rounds with a violation "
-                             f"{count(r1['viol'])}; {part_text('RK1')}; {common}"})
+                             f"{count(r1['viol'])}, {r1.get('errors', 0)} errors before a kill; {part_text('RK1')}; {common}"})
     if ARGS.point_rounds:
         r2 = results["RK2"]
+        if not r2["skip"] and r2["rounds"] == 0:
+            r2["skip"] = "no RK2 round ran (the run stopped before RK2)"
         if r2["skip"]:
             checks.append({"id": "RK2", "title": "crash points: the view after each new mount is an allowed one",
                            "status": "SKIP", "detail": r2["skip"], "function": "crash_point_rounds"})
         else:
-            st2 = "FAIL" if is_fail(r2["viol"]) else "PASS"
+            st2 = "FAIL" if is_fail(r2["viol"]) or r2.get("errors") else "PASS"
             checks.append({"id": "RK2", "title": "crash points: the view after each new mount is an allowed one",
                            "status": st2, "function": "crash_point_rounds",
                            "detail": f"point seed {ARGS.point_seed}: {r2['rounds']} rounds, {r2['hit']} ended at their crash "
                                      f"point ({stats['RK2 crash points hit in the mount-time repair']} more in the "
-                                     f"mount-time repair), {len(r2['viol'])} rounds with a violation {count(r2['viol'])}; "
+                                     f"mount-time repair), {len(r2['viol'])} rounds with a violation {count(r2['viol'])}, "
+                                     f"{r2.get('errors', 0)} errors before a kill; "
                                      f"{part_text('RK2')}"})
     for c in checks:
         print("RESULT", c["id"], c["status"], c["detail"], flush=True)

@@ -13,10 +13,13 @@
 #        html\          llvm-cov show as HTML, line by line (only with -Html)
 #   3. Prints the line coverage per file of the core module (src\union.rs, src\journal.rs).
 #
-# The test files (tests.rs, *_tests.rs) and the code of other crates are not counted.
+# The test files (tests.rs, *_tests.rs, such as src\journal\tests.rs) and the code of other crates
+# are not counted. In functions.txt a closure is listed under the name of the function that holds
+# it, marked "(closure)".
 # It needs the LLVM tools of the pinned compiler (rust-toolchain.toml): the rustup component
 # llvm-tools. Without them it stops with a message that says how to add them. It is not a step
-# of tools\check.ps1 (it builds everything once more, about 1 to 3 minutes).
+# of tools\check.ps1 (it builds everything once more: about 30 s when the build is up to date,
+# a few minutes the first time).
 # -Keep keeps the raw profiles (.work\coverage\profraw); by default they are removed at the end.
 #
 # @relation(OPEN-17, scope=file)
@@ -133,7 +136,7 @@ if ($Html) {
 # The functions of the core module with their execution counts (demangled names).
 $funcTxt = Join-Path $OutDir 'functions.txt'
 $fn = [System.Collections.Generic.List[string]]::new()
-$fn.Add('Lines covered / lines of each function of the core module; the least covered first.')
+$fn.Add('Lines covered / lines of each function of the core module; the least covered first. A closure is listed under the name of the function that holds it, marked (closure).')
 foreach ($f in $CoreFiles) {
     $path = Join-Path $CrateDir $f
     $lines = & $llvmCov report -show-functions "-instr-profile=$merged" @objArgs -- $path 2>&1
@@ -145,7 +148,9 @@ foreach ($f in $CoreFiles) {
         $c = -split "$l"
         if ($c.Count -eq 10 -and $c[0] -match '^_R') {
             $total = [int]$c[4]; $miss = [int]$c[5]
-            [pscustomobject]@{ Name = (Get-ShortName $c[0]); Covered = $total - $miss; Total = $total; Pct = if ($total) { ($total - $miss) / $total } else { 1 } }
+            # v0 mangling: a path that starts with NC (after an optional I for generics) is a closure
+            $nm = (Get-ShortName $c[0]) + $(if ($c[0] -match '^_RI?NC') { ' (closure)' } else { '' })
+            [pscustomobject]@{ Name = $nm; Covered = $total - $miss; Total = $total; Pct = if ($total) { ($total - $miss) / $total } else { 1 } }
         }
     }
     foreach ($it in ($items | Sort-Object Pct, Name)) { $fn.Add(('  {0,4}/{1,-4} {2}' -f $it.Covered, $it.Total, $it.Name)) }

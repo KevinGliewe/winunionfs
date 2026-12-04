@@ -6,10 +6,12 @@
 #   pwsh -NoProfile -File tools\unmount.ps1 -ProcessId 1234      only that process (it must be recorded)
 #
 # It stops only processes that mount.ps1 recorded, and only when the process still runs the
-# recorded exe and has the recorded start time (so a reused PID is left alone, also when the new
-# process runs the same exe; a record without a start time is left alone too). First it asks the process to stop
-# (winunionfs --stop PID: the process unmounts and exits). If that does not work within 10 s, it
-# ends the process. Running it twice is harmless.
+# recorded exe (compared as final paths: 8.3 names and links are resolved) and has the recorded
+# start time. A reused PID (another start time) is left alone and its record is removed. A
+# process that may be ours but cannot be proven ours (a record without a start time) is left
+# alone too; its record stays, the script prints how to stop it, and the exit code is 1. First
+# it asks the process to stop (winunionfs --stop PID: the process unmounts and exits). If that
+# does not work within 10 s, it ends the process. Running it twice is harmless.
 param(
     [string]$StateDir = '',
     [int]$ProcessId = 0
@@ -37,20 +39,28 @@ foreach ($f in $files) {
     }
     $path = ''
     try { $path = $p.Path } catch { }
-    if (-not $path -or ((Resolve-Path -LiteralPath $path).Path -ine $rec.Exe) -or ((Split-Path -Leaf $path) -notlike 'winunionfs*.exe')) {
-        Write-Host "pid $procId runs '$path', not $($rec.Exe): left alone"
-        Remove-Item -LiteralPath $f.FullName -Force
-        continue
-    }
+    # The exe paths are compared as final paths (long names, junctions resolved): mount.ps1 can
+    # have started the exe through an 8.3 name or a link, and Windows then reports that spelling.
+    $final = if ($path) { Resolve-FinalPath $path } else { '' }
+    $sameExe = $final -and ($final -ieq (Resolve-FinalPath $rec.Exe)) -and ((Split-Path -Leaf $final) -like 'winunionfs*.exe')
     # The same PID and the same exe are not enough: after a reboot or a killed run another union
     # of the same exe can have this PID. Only the process with the recorded start time is ours.
     $ticks = [long]0
     try { $ticks = $p.StartTime.ToUniversalTime().Ticks } catch { }
     $recTicks = [long]0
     if ($rec.PSObject.Properties['StartTicks']) { $recTicks = [long]$rec.StartTicks }
-    if (-not $recTicks -or $ticks -ne $recTicks) {
-        Write-Host "pid $procId started at another time than the recorded process (or the record has no start time): left alone"
-        Remove-Item -LiteralPath $f.FullName -Force
+    if (-not ($sameExe -and $recTicks -and $ticks -eq $recTicks)) {
+        if ($recTicks -and $ticks -and $ticks -ne $recTicks) {
+            # the recorded process has ended; another process has its PID now
+            Write-Host "pid $procId is another process now (it started at another time than the recorded one): left alone, record removed"
+            Remove-Item -LiteralPath $f.FullName -Force
+            continue
+        }
+        # Not sure that it is ours (an older record without a start time, or another exe at the
+        # same start time): the record stays, and the run fails, so that nothing is forgotten.
+        $why = if (-not $recTicks) { 'the record has no start time' } else { "it runs '$path', not $($rec.Exe)" }
+        Write-Host "pid $procId is left alone: $why. If it is a union that you started, stop it with: `"$path`" --stop $procId, then delete $($f.FullName)"
+        $failed++
         continue
     }
     # Run the exe of the running process (checked above to be the recorded one), so that only a

@@ -18,11 +18,17 @@ WinUnionFs is a union file system for Windows, written in Rust on top of
 Version 0.1.0 is the baseline. It is the Rust port from an earlier lab, imported without a change
 in behaviour. On this baseline, the shared test battery gives 47 of 48 checks passed. The one
 failure (C8, hard links) is a known limit of WinFsp. The extra checks (9 of 9), the Rust port
-checks (6 of 6) and the crash-delete check pass. Milestone M1 (crash consistency) has started:
-a kill of the process no longer makes hidden lower content visible, shows an entry under two
-names, or loses a delete through DeleteFile, RemoveDirectory or a delete disposition that
-returned success. A delete through FILE_FLAG_DELETE_ON_CLOSE is done when its Cleanup has run;
-a kill before that leaves the file in place (see "Known limits" and the change log). The status of every
+checks (6 of 6) and the crash-delete check pass. Milestone M1 (crash consistency) is nearly
+done: 14 of its 17 items are Verified. A kill of the process no longer makes hidden lower
+content visible, shows an entry under two names, or loses a delete through DeleteFile,
+RemoveDirectory or a delete disposition that returned success. A pending delete (SetDelete
+while a handle stays open) survives a kill also when its entry was copied up or renamed
+meanwhile (OPEN-23). A delete through FILE_FLAG_DELETE_ON_CLOSE is done when its Cleanup has
+run; a kill before that leaves the file in place (see "Known limits" and the change log). The
+gate runs the random-kill suite (RK1, and RK2 at named crash points) and 125 unit tests. Still
+Implemented in M1: OPEN-24 (the gate defaults of the random-kill suite miss two M1 fixes taken
+out one at a time; 250 kills find them), OPEN-29 (the full check with a reader on the repository
+passed only by hand) and REQ-FMT-05 (its check FX3 needs the earlier C++ program). The status of every
 requirement is in `docs\`;
 `tools\progress.py` prints the current counts (see "Requirements and progress").
 The CI workflow has not run on GitHub yet.
@@ -65,7 +71,7 @@ pwsh -NoProfile -File tools\mount.ps1 -Drive T -Upper D:\union\upper -Lower D:\u
 # a read-only union on a folder (the folder must not exist yet; WinFsp creates it)
 pwsh -NoProfile -File tools\mount.ps1 -Folder D:\views\merged -Lower D:\union\a,D:\union\b
 
-pwsh -NoProfile -File tools\unmount.ps1         # stops everything that mount.ps1 started
+pwsh -NoProfile -File tools\unmount.ps1         # stops what mount.ps1 started (exit 1 if it must leave one alone)
 ```
 
 Or call the program directly. The first branch has the highest priority; `--rw` must come first:
@@ -97,8 +103,8 @@ pwsh -NoProfile -File tools\test.ps1 -Suite battery-folder -Drive R
 ```
 
 Suites: `unit` (cargo test), `battery` (48 checks on a drive), `battery-folder` (the same on a
-folder mount), `extra` (X1-X9), `rust` (R1-R6), `crash` (CD1), `crashwin` (crash windows
-CW1-CW17), `kill` (random kills RK1 by 4 threads, `-Kills N`, default 20, the M1 acceptance run
+folder mount), `extra` (X1-X10), `rust` (R1-R6), `crash` (CD1), `crashwin` (crash windows
+CW1-CW18), `kill` (random kills RK1 by 4 threads, `-Kills N`, default 20, the M1 acceptance run
 uses 200 or more; and RK2, 32 rounds that end at named crash points, `-KillPoints N`; about 30 s;
 `-Open23 expected` reports OPEN-23 cases without a failure), `watchfault` (watcher faults
 WF1-WF6), `disturb` (DS1: 40 merged-folder renames while a helper reads the repository tree like
@@ -130,9 +136,12 @@ processes it started (a job object), so they cannot go on using the place. It re
 folder that is a link, and it stops only a union whose PID, exe and start time match the record
 of `tools\mount.ps1`. After a full run the test place holds about 9500 files and 640 MB; it
 stays until the next run.
-`tools\selftest.ps1` (a step of `check.ps1`) checks these rules in about 10 to 15 s; one of its
+`tools\selftest.ps1` (a step of `check.ps1`) checks these rules in about 30 s; one of its
 checks mounts a union of scratch folders on the drive of `check.ps1` (skipped when the drive is
-in use or the release exe is missing).
+in use or the release exe is missing), and one mounts such a union on a folder in its scratch
+folder (skipped when the release exe is missing). `tools\unmount.ps1` keeps the record of a
+process that it cannot prove to be ours (an older record without a start time), prints how to
+stop it, and exits with 1.
 
 `pwsh -NoProfile -File tools\coverage.ps1 [-Html]` measures the line and function coverage of the
 unit tests (about 30 s, no mount). It builds in its own folder `target\coverage`, writes
@@ -187,7 +196,8 @@ pwsh -NoProfile -File tools\docs.ps1 -Serve                       # web server o
   (SetDelete while a handle stays open) is finished at the next mount also when its entry was
   copied up or renamed meanwhile, or at the moment of the kill (OPEN-23). Not covered (see
   OPEN-21 and OPEN-27 in `docs/03_open_items.sdoc`): the delete of a named stream; a pending
-  delete of a lower-only folder in which a new entry is created; a journal file that cannot be
+  delete of a lower-only folder in which a new entry is created and removed again before the
+  close (if the entry stays, the delete fails anyway: the folder is not empty); a journal file that cannot be
   made or written, or an upper entry without a readable file ID; and a next mount by the earlier
   C++ program, which removes the journal. A power loss is not covered
   (OPEN-20).
@@ -200,10 +210,6 @@ pwsh -NoProfile -File tools\docs.ps1 -Serve                       # web server o
   program that reads the test place itself,
   for example a virus scanner, still can; a refused folder rename in a check says so in its
   failure text.
-- A name below an entry that a higher branch has as a file can still be found by its full path
-  when a lower branch has it (for example `x\below.txt` when the upper branch has a file `x` and
-  a lower branch a folder `x`), although the listing does not show it (OPEN-31; seen in a unit
-  test, not tried through a mount).
 - Running unmodified on other machines: the scripts are tested on one Windows 10 machine only.
 
 ## License

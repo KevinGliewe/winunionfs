@@ -234,6 +234,8 @@ mod tests {
         assert_eq!((o.file_info_timeout, o.dir_info_timeout, o.security_timeout), (250, 7, 9));
     }
 
+    /// The flags; `--test-crash-in-delete` means `--test-crash-at delete.after-whiteout`.
+    /// @relation(REQ-CRASH-05)
     #[test]
     fn flags() {
         let o = mount(&[

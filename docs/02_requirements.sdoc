@@ -36,12 +36,13 @@ Test IDs:
 
 - M, W, D, L, C, P and I numbers (for example M1 or D3) are the 48 checks of
   the shared union test battery.
-- X1 to X9 are the extra checks taken over from the C++ lab.
+- X1 to X9 are the extra checks taken over from the C++ lab; X10 is new in
+  this repository.
 - R1 to R6 are the checks written for the Rust version.
 - CD1 is the crash test for an interrupted delete (``crash_delete.py``).
-- CW1 to CW11 are the crash-window tests (``crash_windows.py``): the process
+- CW1 to CW17 are the crash-window tests (``crash_windows.py``): the process
   ends itself at a named crash point, then a new mount must show the view from
-  before or after the operation.
+  before or after the operation. CW18 checks the option ``NAME#N`` itself.
 - RK1 and RK2 are the random-kill tests (``random_kill.py``): several threads
   make random changes, the process is killed at random moments (RK1) or ends
   at named crash points chosen from a fixed seed (RK2), each new mount is
@@ -619,7 +620,10 @@ What is not guaranteed:
   CloseHandle returns success, but the file is back after the next mount (the
   old view).
 - A pending SetDelete on a lower-only folder in which a new entry is created
-  (the delete fails anyway, the folder is not empty; OPEN-27).
+  (OPEN-27). The new entry copies the folder up in place, without a journal
+  record. If the entry stays, the delete fails anyway (the folder is not
+  empty). If the entry goes again before the close, the delete works at run
+  time, but a kill before the Cleanup loses it.
 - A delete when the journal file cannot be made or written (logged: "cannot
   create the delete-intent journal", "journal write failed"), or when the
   upper entry has no readable file ID (logged: "delete intent not recorded,
@@ -963,7 +967,8 @@ delete.after-whiteout``.
 VERIFICATION: >>>
 Test: the unit tests ``cli::tests::crash_points`` and ``cli::tests::flags``;
 CW1 to CW9, CW11, CW13 and CW15 to CW17 check the exit code 99 at the named
-point; CD1 uses the option.
+point; CW18 checks ``NAME#2`` and ``NAME#3``: the earlier hits pass, the N-th
+hit ends the process with exit code 99; CD1 uses the option.
 <<<
 COMMENT: >>>
 New in M1. The crash points are listed in ``crash.rs`` (``POINTS``). Without

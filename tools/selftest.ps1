@@ -1,4 +1,4 @@
-# selftest.ps1 - checks of the test scripts themselves (no build; about 20 s).
+# selftest.ps1 - checks of the test scripts themselves (no build; about 30 s).
 #
 # Usage:
 #   pwsh -NoProfile -File tools\selftest.ps1 [-Drive T]
@@ -28,9 +28,24 @@
 #   P9  disturb_checks.py killed right after its drive answers leaves no union and no disturber
 #       (mounts scratch branches on -Drive; skipped when the exe is missing or the drive is in use)
 #   P10 unmount.ps1 leaves alone a recorded PID whose process has another start time (also with
-#       the same exe name) or is not a winunionfs exe (dummy ping processes)
+#       the same exe name) or is not a winunionfs exe (dummy ping processes); a record without a
+#       start time is left alone too, but its record stays, the exit code is 1 and the output
+#       says how to stop the process
+#   P11 unmount.ps1 stops its own process that was started through an 8.3 path of the exe
+#   P12 the other rules of the old .work\runs tree: a file, a link with a suite's name, and a tree
+#       that is itself a link keep the tree and the targets of the links
+#   P13 test.ps1 takes the lock before its build check: with the place locked and the exe older
+#       than the sources, it stops without a build
+#   P14 mount.ps1 and unmount.ps1 as a pair (a folder mount of scratch branches, the exe started
+#       through an 8.3 path): the record holds the real start time of the process; when the
+#       record names another winunionfs exe, unmount.ps1 leaves the process alone, keeps the
+#       record and exits with 1; with the right record it stops the process and removes the
+#       record (skipped when the exe is missing)
 #
-# The scratch folder is <temp folder>\winunionfs-selftest-<pid>; it is removed at the end.
+# The scratch folder is <temp folder>\winunionfs-selftest-<pid>; it is removed at the end. A
+# scratch folder of an earlier self-test that was killed (its PID does not run pwsh any more) is
+# removed at the start; links in it are removed as links, never followed. The self-test runs in a
+# job object that ends its child processes when it is killed.
 # -Drive is passed to disturb_checks.py and test.ps1; only P9 mounts on it.
 #
 # @relation(OPEN-29, scope=file)
@@ -60,6 +75,32 @@ function Get-Refusal([scriptblock]$Block) {
 
 $tempRoot = [IO.Path]::GetTempPath()
 if (-not $tempRoot -or -not $tempRoot.Trim()) { throw 'the temp folder was not found' }
+# A kill of the self-test must not leave its child processes (test.ps1, python, dummies) running.
+$jobError = Join-KillOnCloseJob
+if ($jobError) { Write-Host "note: $jobError; a killed self-test can leave child processes" }
+
+# Removes a scratch tree of the self-test: links (junctions) first, as links only, then the rest.
+function Remove-ScratchTree([string]$Tree) {
+    if (-not $Tree -or -not $Tree.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -or
+        (Split-Path -Leaf $Tree) -notmatch '^winunionfs-selftest-\d+$') { return }
+    $stack = [System.Collections.Generic.Stack[string]]::new()
+    $stack.Push($Tree)
+    while ($stack.Count) {
+        foreach ($d in [IO.Directory]::GetDirectories($stack.Pop())) {
+            if ([IO.File]::GetAttributes($d) -band [IO.FileAttributes]::ReparsePoint) { [IO.Directory]::Delete($d, $false) }
+            else { $stack.Push($d) }
+        }
+    }
+    Remove-Item -LiteralPath $Tree -Recurse -Force -ErrorAction SilentlyContinue
+}
+# Scratch folders of earlier self-tests that were killed: their PID no longer runs pwsh.
+foreach ($old in @(Get-ChildItem -LiteralPath $tempRoot -Directory -Filter 'winunionfs-selftest-*' -ErrorAction SilentlyContinue)) {
+    if ($old.Name -notmatch '^winunionfs-selftest-(\d+)$' -or [int]$Matches[1] -eq $PID) { continue }
+    $owner = Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue
+    if ($owner -and $owner.ProcessName -match '^(pwsh|powershell)$') { continue }
+    try { Remove-ScratchTree $old.FullName; Write-Host "removed the scratch folder of a killed self-test: $($old.FullName)" } catch { }
+}
+
 $Scratch = Join-Path $tempRoot "winunionfs-selftest-$PID"
 $junction = Join-Path $Scratch 'junction'
 $runJunction = Join-Path $Scratch 'place with spaces\crash'
@@ -358,18 +399,150 @@ try {
             $null = $dummy.WaitForExit(5000)
         }
     }
+    # A record without a start time (an older mount.ps1): left alone, but not forgotten: the record
+    # stays, the exit code is 1, and the output says how to stop the process.
+    $dummy = Start-Process -FilePath $lookAlike -ArgumentList @('-n', '60', '127.0.0.1') -PassThru -WindowStyle Hidden
+    try {
+        $recFile = Join-Path $stateDir "pid-$($dummy.Id).json"
+        [ordered]@{ Pid = $dummy.Id; Exe = (Resolve-Path -LiteralPath $lookAlike).Path; Drive = 'Q:' } |
+            ConvertTo-Json | Set-Content -LiteralPath $recFile -Encoding utf8
+        $out = & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'unmount.ps1') -StateDir $stateDir 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        $dummy.Refresh()
+        Check 'P10' 'unmount.ps1 leaves alone: a record without a start time' (-not $dummy.HasExited)
+        Check 'P10' 'that record stays, the exit code is 1 and the output says how to stop it' (
+            (Test-Path -LiteralPath $recFile) -and $code -eq 1 -and $out -match '--stop') "exit code $code"
+        Remove-Item -LiteralPath $recFile -Force -ErrorAction SilentlyContinue
+    } finally {
+        Stop-Process -Id $dummy.Id -Force -ErrorAction SilentlyContinue
+        $null = $dummy.WaitForExit(5000)
+    }
+    # P11: a process that mount.ps1 started through an 8.3 path of the exe (mount.ps1
+    # -Exe with a short name) is still ours: unmount.ps1 must stop it. The record then holds the
+    # 8.3 path, and the running process reports its image under the same 8.3 path.
+    $own = Join-Path $Scratch 'winunionfs-selftest-own.exe'
+    Copy-Item -LiteralPath $pingExe -Destination $own
+    $short = (New-Object -ComObject Scripting.FileSystemObject).GetFile($own).ShortPath
+    if ($short -ne $own) {
+        $dummy = Start-Process -FilePath $short -ArgumentList @('-n', '60', '127.0.0.1') -PassThru -WindowStyle Hidden
+        try {
+            [ordered]@{ Pid = $dummy.Id; StartTicks = $dummy.StartTime.ToUniversalTime().Ticks; Exe = (Resolve-Path -LiteralPath $short).Path; Drive = 'Q:' } |
+                ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stateDir "pid-$($dummy.Id).json") -Encoding utf8
+            $out = & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'unmount.ps1') -StateDir $stateDir 2>&1 | Out-String
+            $null = $dummy.WaitForExit(15000)
+            Check 'P11' 'unmount.ps1 stops its own process started through an 8.3 path' $dummy.HasExited ($out.Trim() -replace '\s+', ' ')
+        } finally {
+            Stop-Process -Id $dummy.Id -Force -ErrorAction SilentlyContinue
+            $null = $dummy.WaitForExit(5000)
+        }
+    } else {
+        Write-Host 'SKIP P11 no 8.3 names on this volume'
+    }
+
+    # ---- P12: the other rules of the old .work\runs tree (F6): a file, a link that has a
+    # suite's name, and a tree that is itself a link keep the tree (and the targets of links).
+    $old2 = Join-Path $Scratch 'old-runs2'
+    New-Item -ItemType Directory -Force (Join-Path $old2 'kill') | Out-Null
+    Set-Content -LiteralPath (Join-Path $old2 'notes.txt') 'user data'
+    $null = Remove-OldRunsTree $old2
+    Check 'P12' 'the old run tree with a file is kept' (Test-Path -LiteralPath (Join-Path $old2 'notes.txt'))
+    $linkTarget = Join-Path $Scratch 'old-link-target'
+    New-Item -ItemType Directory -Force $linkTarget | Out-Null
+    Set-Content -LiteralPath (Join-Path $linkTarget 'mine.txt') 'user data'
+    $old3 = Join-Path $Scratch 'old-runs3'
+    New-Item -ItemType Directory -Force (Join-Path $old3 'kill') | Out-Null
+    $old3Link = Join-Path $old3 'rust'
+    New-Item -ItemType Junction -Path $old3Link -Target $linkTarget | Out-Null
+    $null = Remove-OldRunsTree $old3
+    $kept3 = Test-Path -LiteralPath $old3Link
+    if ($kept3) { [IO.Directory]::Delete($old3Link, $false) }
+    Check 'P12' 'the old run tree with a junction of a suite name is kept' $kept3
+    $old4 = Join-Path $Scratch 'old-runs4'
+    New-Item -ItemType Directory -Force (Join-Path $linkTarget 'kill') | Out-Null
+    New-Item -ItemType Junction -Path $old4 -Target $linkTarget | Out-Null
+    Remove-Item -LiteralPath (Join-Path $linkTarget 'mine.txt')   # the target holds only a suite folder now
+    $null = Remove-OldRunsTree $old4
+    $kept4 = Test-Path -LiteralPath $old4
+    if ($kept4) { [IO.Directory]::Delete($old4, $false) }
+    Check 'P12' 'an old run tree that is a junction is kept' ($kept4 -and (Test-Path -LiteralPath (Join-Path $linkTarget 'kill')))
+
+    # ---- P13: test.ps1 takes the lock before the build check (F7). The exe is made older
+    # than the sources for this check, so that test.ps1 would build; with the place locked it must
+    # stop before that.
+    if (Test-Path -LiteralPath $ExePath) {
+        $exeTime = (Get-Item -LiteralPath $ExePath).LastWriteTimeUtc
+        $env:WINUNIONFS_PYTHON = $fakePy
+        $lock = Lock-TestPlace $place
+        try {
+            (Get-Item -LiteralPath $ExePath).LastWriteTimeUtc = [datetime]::new(2000, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+            $out = & pwsh -NoProfile -ExecutionPolicy Bypass -File $testPs1 -Suite kill -Kills 1 -KillPoints 0 -Drive $Drive -TestRoot $place 2>&1 | Out-String
+        } finally {
+            $lock.Dispose()
+            (Get-Item -LiteralPath $ExePath).LastWriteTimeUtc = $exeTime
+            $env:WINUNIONFS_PYTHON = $oldPy
+        }
+        Check 'P13' 'test.ps1 stops at a held lock before it builds' (($out -match 'another test run uses the test place') -and ($out -notmatch '(?m)^built |Compiling|Finished')) $(if ($out -match '(?m)^built ') { 'it built first' } else { '' })
+    } else {
+        Write-Host "SKIP P13 $ExePath is missing"
+    }
+
+    # ---- P14: mount.ps1 and unmount.ps1 as a pair: a folder mount of scratch branches, with the
+    # exe started through an 8.3 path. The record must hold the real start time of the process,
+    # and unmount.ps1 must stop it and remove the record.
+    if (Test-Path -LiteralPath $ExePath) {
+        $pairExe = Join-Path $Scratch 'winunionfs-selftest-pair.exe'
+        Copy-Item -LiteralPath $ExePath -Destination $pairExe
+        $pairShort = (New-Object -ComObject Scripting.FileSystemObject).GetFile($pairExe).ShortPath
+        $pair = Join-Path $Scratch 'pair'
+        foreach ($b in 'up', 'lo') { New-Item -ItemType Directory -Force (Join-Path $pair $b) | Out-Null }
+        Set-Content -LiteralPath (Join-Path $pair 'lo\x.txt') 'lower'
+        $pairState = Join-Path $pair 'state'
+        $pairMnt = Join-Path $pair 'mnt'
+        $out = & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'mount.ps1') -Folder $pairMnt -Upper (Join-Path $pair 'up') -Lower (Join-Path $pair 'lo') -Exe $pairShort -StateDir $pairState 2>&1 | Out-String
+        $recs = @(Get-ChildItem -LiteralPath $pairState -Filter 'pid-*.json' -File -ErrorAction SilentlyContinue)
+        $pairPid = 0
+        try {
+            Check 'P14' 'mount.ps1 mounted the scratch union and wrote one record' ($recs.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $pairMnt 'x.txt'))) ($out.Trim() -replace '\s+', ' ')
+            if ($recs.Count -eq 1) {
+                $rec = Get-Content -LiteralPath $recs[0].FullName -Raw | ConvertFrom-Json
+                $pairPid = [int]$rec.Pid
+                $pp = Get-Process -Id $pairPid -ErrorAction SilentlyContinue
+                $real = if ($pp) { $pp.StartTime.ToUniversalTime().Ticks } else { -1 }
+                Check 'P14' 'the record holds the real start time of the process' ($rec.PSObject.Properties['StartTicks'] -and [long]$rec.StartTicks -eq $real) "record $($rec.StartTicks), process $real"
+                # The same record, but it names another winunionfs exe: the PID and the start
+                # time match, the exe does not, so unmount.ps1 must leave the process alone,
+                # keep the record and exit with 1.
+                $recText = Get-Content -LiteralPath $recs[0].FullName -Raw
+                $otherExe = Join-Path $Scratch 'winunionfs-selftest-other.exe'
+                Copy-Item -LiteralPath $ExePath -Destination $otherExe
+                $rec.Exe = $otherExe
+                Set-Content -LiteralPath $recs[0].FullName -Value ($rec | ConvertTo-Json)
+                $out = & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'unmount.ps1') -StateDir $pairState 2>&1 | Out-String
+                $code = $LASTEXITCODE
+                $alive = $pp -and -not $pp.WaitForExit(2000)
+                Check 'P14' 'unmount.ps1 leaves alone the process when the record names another exe' (
+                    $alive -and $code -eq 1 -and (Test-Path -LiteralPath $recs[0].FullName)) (($out.Trim() -replace '\s+', ' ') + " exit code $code")
+                Set-Content -LiteralPath $recs[0].FullName -Value $recText -NoNewline
+                $out = & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'unmount.ps1') -StateDir $pairState 2>&1 | Out-String
+                $code = $LASTEXITCODE
+                $gone = $true
+                if ($pp) { $gone = $pp.WaitForExit(15000) }
+                Check 'P14' 'unmount.ps1 stops the union of an 8.3 exe path and removes its record' (
+                    $gone -and $code -eq 0 -and -not (Test-Path -LiteralPath $recs[0].FullName)) (($out.Trim() -replace '\s+', ' ') + " exit code $code")
+            }
+        } finally {
+            # only when a check failed: stop the union this test started, by its PID and exe
+            if ($pairPid -and (Get-Process -Id $pairPid -ErrorAction SilentlyContinue)) { & $pairExe --stop $pairPid | Out-Null; Start-Sleep -Seconds 2 }
+            if ($pairPid) { Stop-Process -Id $pairPid -Force -ErrorAction SilentlyContinue }
+        }
+    } else {
+        Write-Host "SKIP P14 $ExePath is missing"
+    }
 }
 catch { Check 'ERR' "the self-test stopped: $($_.Exception.Message)" $false }
 finally {
-    foreach ($j in @($junction, $runJunction)) {
-        if (Test-Path -LiteralPath $j) { [IO.Directory]::Delete($j, $false) }
-    }
-    # The scratch folder: only when the junctions are gone (Remove-Item must not go through a junction).
-    if ($Scratch -and $Scratch.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and
-        (Split-Path -Leaf $Scratch) -like 'winunionfs-selftest-*' -and -not (Test-Path -LiteralPath $junction) -and
-        -not (Test-Path -LiteralPath $runJunction)) {
-        Remove-Item -LiteralPath $Scratch -Recurse -Force -ErrorAction SilentlyContinue
-    }
+    # The scratch folder: its links go first, as links only (never through them).
+    Remove-ScratchTree $Scratch
 }
 
 if ($failures.Count) {

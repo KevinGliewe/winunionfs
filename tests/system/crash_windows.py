@@ -1,6 +1,6 @@
 r"""Crash-window checks CW1-CW13 and CW15-CW17: the process is killed in the middle of a change,
 then the union is mounted again and the merged view must be sound. CW14 checks the journal
-without a kill.
+without a kill. CW18 checks the test option NAME#N itself.
 
     python -I crash_windows.py --exe <winunionfs.exe> --drive T: --work <dir> [--json <out.json>] [--only CW3,CW7]
 
@@ -40,6 +40,8 @@ The checks and the windows (see the crash-state table in docs\02_requirements.sd
         it, and deletes nothing when it was taken back or the entry was replaced (OPEN-23)
   CW16  the same while a write to a named stream copies the lower file up (OPEN-23)
   CW17  the same while the entry is renamed through its handle (OPEN-23)
+  CW18  --test-crash-at NAME#N (N = 2 and 3): the first N-1 hits of the point pass, the N-th
+        ends the process with exit code 99 (REQ-CRASH-05)
 
 Exit code 1 when a check failed. --json writes {"checks": [{"id", "title", "status", "detail",
 "seconds", "function"}]} like the other suites.
@@ -207,7 +209,7 @@ def delete_d(lab):
 def cw1_folder_created_again():
     """CW1: kill while a deleted folder is created again; its old lower content never shows.
 
-    @relation(OPEN-01, REQ-CRASH-02, scope=function)
+    @relation(OPEN-01, REQ-CRASH-02, REQ-CRASH-05, scope=function)
     """
     return windows("CW1", ["create.after-entry", "newentry.after-opaque", "newentry.after-unhide"],
                    lower_dir_with_old_file, delete_d, lambda lab: os.mkdir(lab.u("d")),
@@ -217,7 +219,7 @@ def cw1_folder_created_again():
 def cw2_folder_renamed_onto_deleted_name():
     """CW2: kill while a folder is renamed onto the name of a deleted lower folder.
 
-    @relation(OPEN-01, REQ-CRASH-01, REQ-CRASH-02, scope=function)
+    @relation(OPEN-01, REQ-CRASH-01, REQ-CRASH-02, REQ-CRASH-05, scope=function)
     """
     def setup(lab):
         lower_dir_with_old_file(lab)
@@ -230,7 +232,7 @@ def cw2_folder_renamed_onto_deleted_name():
 def cw3_lower_file_renamed():
     """CW3: kill while a lower-only file is renamed; it is never visible under both names.
 
-    @relation(OPEN-02, REQ-CRASH-01, REQ-CRASH-03, scope=function)
+    @relation(OPEN-02, REQ-CRASH-01, REQ-CRASH-03, REQ-CRASH-05, scope=function)
     """
     return windows("CW3", ["copyup.after-temp", "rename.after-copyup", "rename.after-whiteout", "rename.after-move"],
                    lambda lab: lab.put("lo", "a.txt", "A"), None, lambda lab: os.rename(lab.u("a.txt"), lab.u("b.txt")),
@@ -241,7 +243,7 @@ def cw4_file_in_both_branches_renamed():
     """CW4: kill while a file that is in upper and lower is renamed; the old lower text never
     shows under the old name.
 
-    @relation(OPEN-02, REQ-CRASH-01, scope=function)
+    @relation(OPEN-02, REQ-CRASH-01, REQ-CRASH-05, scope=function)
     """
     def setup(lab):
         lab.put("lo", "a.txt", "LOWER")
@@ -261,7 +263,7 @@ def cw5_merged_folder_renamed():
     """CW5: kill while a merged folder is renamed; deleted children never come back and the
     folder is never visible under both names.
 
-    @relation(OPEN-03, REQ-CRASH-01, scope=function)
+    @relation(OPEN-03, REQ-CRASH-01, REQ-CRASH-05, scope=function)
     """
     return windows("CW5", ["rename.after-whiteout", "rename.after-move", "rename.after-old-markers"], merged_dir,
                    lambda lab: os.remove(lab.u("m\\gone.txt")), lambda lab: os.rename(lab.u("m"), lab.u("n")),
@@ -273,7 +275,7 @@ def cw6_merged_folder_case_rename():
     come back. (The folder is "md" -> "Md": WinFsp keeps the open name in upper case and does
     not pass a rename to the all-upper-case name to the file system at all.)
 
-    @relation(OPEN-03, REQ-CRASH-02, scope=function)
+    @relation(OPEN-03, REQ-CRASH-02, REQ-CRASH-05, scope=function)
     """
     def setup(lab):
         lab.put("lo", "md\\x.txt", "X")
@@ -293,7 +295,7 @@ def cw7_reported_delete_survives_a_kill():
     as done. After the next mount the name is gone: upper-only, lower-only and both-sides files,
     and a lower-only folder.
 
-    @relation(OPEN-04, REQ-CRASH-04, REQ-CRASH-06, scope=function)
+    @relation(OPEN-04, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
     """
     def setup(lab):
         lab.put("up", "u.txt", "U")
@@ -340,7 +342,7 @@ def cw8_delete_on_close_kill_before_the_delete():
       folder only in lower (the whiteout is the whole delete). No intent makes the next mount
       finish anything.
 
-    @relation(OPEN-21, REQ-CRASH-04, REQ-CRASH-06, scope=function)
+    @relation(OPEN-21, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
     """
     def setup(lab):
         lab.put("up", "u.tmp", "U")
@@ -373,7 +375,7 @@ def cw9_kill_inside_set_delete():
     was not reported as done, so the view may be the old or the new one; the recorded intent
     makes it the new one.
 
-    @relation(OPEN-04, REQ-CRASH-04, scope=function)
+    @relation(OPEN-04, REQ-CRASH-04, REQ-CRASH-05, scope=function)
     """
     def setup(lab):
         lab.put("lo", "b.txt", "LOWER")
@@ -425,7 +427,7 @@ def cw11_copy_up():
     """CW11: kill during a copy-up (the copy is complete in the temp folder, not moved yet); the
     file shows its old content and the temp folder is empty after the new mount.
 
-    @relation(REQ-COW-01, REQ-CRASH-06, scope=function)
+    @relation(REQ-COW-01, REQ-CRASH-06, REQ-CRASH-05, scope=function)
     """
     def append(lab):
         with open(lab.u("a.txt"), "ab") as f:
@@ -597,7 +599,7 @@ def cw13_refused_delete_on_close_open():
     in the Close that WinFsp sends for the refused open. After the next mount the file must still
     be there with its content (upper-only and lower-only file): a refused open requested nothing.
 
-    @relation(OPEN-21, REQ-CRASH-04, REQ-CRASH-06, scope=function)
+    @relation(OPEN-21, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
     """
     out = []
     for name, branch in (("u.txt", "up"), ("l.txt", "lo")):
@@ -876,7 +878,7 @@ def cw15_pending_delete_and_copy_up():
     next mount the entry is gone. Negative cases: the delete taken back before the copy-up
     (SetDelete(false)): the entry stays; the upper copy replaced by hand after the kill: it stays.
 
-    @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06, scope=function)
+    @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
     """
     def file_setup(lab):
         lab.put("lo", "a.txt", "L")
@@ -903,7 +905,7 @@ def cw16_pending_delete_and_stream_copy_up():
     next mount the file is gone. Negative cases: the delete taken back before the write; the upper
     copy replaced by hand after the kill.
 
-    @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06, scope=function)
+    @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
     """
     def setup(lab):
         lab.put("lo", "a.txt", "L")
@@ -930,7 +932,7 @@ def cw17_pending_delete_and_rename():
     next mount the entry is gone under both names. Negative cases at rename.after-move: the delete
     taken back before the rename; the moved upper entry replaced by hand after the kill.
 
-    @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06, scope=function)
+    @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
     """
     def setup_lower(lab):
         lab.put("lo", "a.txt", "A")
@@ -957,6 +959,52 @@ def cw17_pending_delete_and_rename():
     return pending_cases("CW17", cases)
 
 
+def cw18_crash_point_at_the_nth_hit():
+    """CW18: --test-crash-at NAME#N ends the process at the N-th hit of the point, not before.
+    The union creates files one at a time (crash point create.after-entry). With #N the first N-1
+    creates return, the process still runs after each of them, and the N-th create ends it with
+    exit code 99. After the next mount the first N-1 files are there with their content.
+
+    @relation(REQ-CRASH-05, scope=function)
+    """
+    details = []
+    for nth in (2, 3):
+        lab = Lab("CW18")
+        m = lab.mount
+        m.start(extra=["--test-crash-at", f"create.after-entry#{nth}"])
+        try:
+            for i in range(1, nth):
+                try:
+                    with open(lab.u(f"f{i}.txt"), "w", encoding="utf-8") as f:
+                        f.write(f"F{i}")
+                except OSError as e:
+                    raise AssertionError(f"#{nth}: create {i} failed ({e}); exit code {m.wait_exit(1)}") from e
+                time.sleep(0.3)
+                assert m.running(), f"#{nth}: the process ended at hit {i} (exit code {m.wait_exit(1)})"
+            try:
+                with open(lab.u(f"f{nth}.txt"), "w", encoding="utf-8") as f:
+                    f.write("LAST")
+                op_result = "returned"
+            except OSError as e:
+                op_result = f"raised {type(e).__name__} {e.winerror}"
+            code = m.wait_exit(10)
+        finally:
+            if m.running():
+                m.stop()
+            else:
+                m.kill()
+        assert code == 99, f"#{nth}: the process did not end at hit {nth} (exit code {code}; op {op_result})"
+        m.start(extra=[])
+        try:
+            got = {f"f{i}.txt": tree(lab.u()).get(f"f{i}.txt") for i in range(1, nth)}
+        finally:
+            m.stop()
+        want = {f"f{i}.txt": f"F{i}" for i in range(1, nth)}
+        assert got == want, f"#{nth}: after the new mount the files are {got}, expected {want}"
+        details.append(f"#{nth}: {nth - 1} creates returned, exit 99 at create {nth} (op {op_result})")
+    return "; ".join(details)
+
+
 CHECKS = [
     ("CW1", "a deleted folder created again: no old lower content at any kill", cw1_folder_created_again),
     ("CW2", "a folder renamed onto a deleted folder name: no old lower content at any kill", cw2_folder_renamed_onto_deleted_name),
@@ -975,6 +1023,7 @@ CHECKS = [
     ("CW15", "a pending delete survives a kill during a copy-up of its entry (OPEN-23)", cw15_pending_delete_and_copy_up),
     ("CW16", "a pending delete survives a kill during a copy-up through a named stream (OPEN-23)", cw16_pending_delete_and_stream_copy_up),
     ("CW17", "a pending delete survives a kill during a rename of its entry (OPEN-23)", cw17_pending_delete_and_rename),
+    ("CW18", "a crash point armed with NAME#N ends the process at the N-th hit, not before", cw18_crash_point_at_the_nth_hit),
 ]
 
 

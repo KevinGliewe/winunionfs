@@ -6,6 +6,128 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Findings of the second M1 check round
+
+#### Added
+
+- CW18 in `crash_windows.py`: `--test-crash-at NAME#N` with N = 2 and 3. The first N-1 hits of
+  the point pass while the process runs; the N-th hit ends it with exit code 99. Two builds with
+  a wrong count (the first hit ends the process; one hit too late) fail it. Before, no linked
+  test of REQ-CRASH-05 used `NAME#N`.
+- X10 also checks the calls directly below a hiding file: a create, a new folder and a rename
+  to it fail, and nothing is made.
+- Self-test P14 also checks a record that names another winunionfs exe (the PID and the start
+  time match): `unmount.ps1` leaves the process alone, keeps the record and exits with 1. The
+  20 mutations of the first check round, run again against the self-test: 17 caught before this
+  check, 18 after it. The two that pass (M14, M19) look equivalent; that is not proven.
+
+#### Changed
+
+- OPEN-31 and this change log said "path not found, as on NTFS" for every path below a hiding
+  file. Directly below the file, 6 of 22 probed calls give another error than NTFS (267 or 123
+  where NTFS gives 3 or 267). WinFsp makes these codes itself: the calls never reach the Open
+  or Create callback of the union. The texts now say so.
+- A comment in `tools/coverage.ps1` had a TAB character in a path.
+
+### Findings of the first M1 check round
+
+Independent checkers examined commit 32b8acc. What was fixed:
+
+#### Fixed
+
+- A write through an Open of the main file that raced with a copy-up through a named stream
+  lost the stream data: the Open looked the name up before the copy-up and registered its node
+  after it, so the node still named the lower file, and its first write copied the lower file
+  over the upper copy. Now a copy-up of a main file uses the upper file when one is there
+  already (unit test `open23_stream_write_survives_an_open_that_raced_with_the_copy_up`; it
+  failed on 32b8acc).
+- A failed delete in the mount-time repair logged its error through a call that loads the
+  WinFsp DLL; a unit test that reached it stopped the whole test program with 0xC06D007E. It now
+  logs the error without that call (unit test `a_repair_whose_delete_fails_keeps_the_file`).
+- OPEN-31 also covered a deeper case: a file of a higher branch two levels above the path
+  (upper folder `y\z`, first lower file `y`, second lower `y\z\k.txt`). The fix walks down from
+  the top, so it covers any depth; the statement of OPEN-31 now names this case.
+- `tools/unmount.ps1` refused a union that `mount.ps1` had started through an 8.3 path of the
+  exe, deleted its record and exited with 0, so the union stayed mounted and nothing said so.
+  It now compares the final paths of the exe (long names, links resolved). A record without a
+  start time (an older `mount.ps1`) keeps its record; the script prints how to stop the process
+  and exits with 1, and `test.ps1` then keeps the old run folder. A PID with another start time
+  is a reused PID: left alone, its record removed.
+- `tools/selftest.ps1` missed 9 of 20 single protections taken out one at a time. New checks:
+  P10 (a record without a start time), P11 (an 8.3 exe path), P12 (the rules of the old run
+  tree), P13 (the lock comes before the build), P14 (`mount.ps1` and `unmount.ps1` as a pair on
+  a folder mount). A killed self-test left its child processes and its scratch folder: it now
+  runs in a kill-on-close job and removes the scratch folders of killed self-tests.
+- `random_kill.py`: an error before a kill (for example a refused rename) was only printed; it
+  now fails RK1 or RK2. The RK2 rounds at `copyup.after-move` now always end in the copy-up of
+  an entry with a pending delete, so RK2 finds a missing `A` line before that copy-up (before it
+  missed it in 3 of 3 gate runs). "Kills while a SetDelete was pending" counts kills, not
+  threads. RK2 reports SKIP, not PASS, when no RK2 round ran. The header said the repair kill
+  waits 0 to 4 ms; the code waits 0 to 1.5 ms.
+- Unit tests that could not fail: the journal cut-back to 0 bytes never ran in a test (the test
+  kept an intent open), and an `A` line for a closed number was not checked on disk. The tests
+  now check both on disk.
+
+#### Added
+
+- Unit tests from the checkers: `union::gap_tests` (8: copy-up keeps attributes and times, also
+  of a folder; a late handle on a lower file is read-only; a folder renamed over a lower file
+  hides a deeper lower folder; the deeper OPEN-31 case; the journal cut to 0 bytes; the repair
+  ignores a stream path and keeps a file whose delete fails), `union::prop_tests` (2000 random
+  layouts against a model of the merged view), 6 more OPEN-23 tests in `union::crash_tests`
+  (more moves of a pending delete, a rename over a lower target, a failed rename, hand-made
+  identities, the stream race above, a stress test of the lock order) and one in the journal
+  tests (the byte count through many cut-backs). 125 unit tests pass; 2 more are ignored on purpose: one shows the gap of OPEN-27 (a
+  pending folder delete is lost when a new child came and went before a kill), one a hand-made
+  journal line that the union never writes.
+- The journal tests moved to `src/journal/tests.rs`, so the coverage of `src/journal.rs` counts
+  only the code. `tools/coverage.ps1` marks closures in `functions.txt`. Coverage of the unit
+  tests now: `src/union.rs` lines 93.3 % (1399 of 1500; a few lines more or less between runs),
+  `src/journal.rs` 96.1 % (149 of 155).
+
+#### Changed
+
+- OPEN-24 is Implemented again, not Verified: with the gate defaults (20 kills, 32 RK2 rounds)
+  the suite misses two M1 fixes taken out one at a time (the `A` line before the copy-up under
+  the old name in a rename, and the file ID check of the repair); 250 kills find both.
+- OPEN-31 is Verified: 8 paired speed rounds against the exe of 32b8acc gave median ratios of
+  0.991 to 1.027 (goal 1.03) while other test runs used the machine. The same benchmark on a
+  quiet machine gave 1.059 for the first stat of lower-only files in folders that the upper
+  branch does not have, and 1.004 to 1.011 for repeated stat, missing names, open and read, and
+  listing. The fix stays (it stops reads and changes of hidden lower files); the cost of the
+  first stat is filed as OPEN-32.
+- Links: `@relation` markers that named requirements a test cannot prove (speed, memory, the
+  command line, step order) were removed from unit tests. REQ-CRASH-05 is now also linked from
+  `cli::tests::flags` and the CW checks that assert the exit code 99.
+- Documents: the reason given for OPEN-27 in the "not guaranteed" list was wrong (the delete
+  does not always fail; see OPEN-27). Further stale sentences were corrected (CW1 to CW17, the
+  self-test claims, the coverage number of 71.7 %, the cost of the stream copy-up, the RK2
+  rounds).
+
+### A file in a higher branch hides the folder below its name (OPEN-31)
+
+#### Fixed
+
+- OPEN-31: a path below a name that a higher branch has as a file found the lower entry. With
+  an upper file `x` and a lower `x\below.txt`, a program could stat, open and read
+  `x\below.txt` through the mount, and copy it to a visible name. With an upper folder `y`, a
+  file `y` in the first lower branch and `y\in-lo2.txt` in the second, the listing of `y` was
+  empty, but an attribute change or a write of `y\in-lo2.txt` copied it into the upper branch,
+  where it became visible. The lower branches were never changed. The earlier C++ program
+  behaves the same way. Now the lookup and the listing follow one rule: a file in a branch
+  hides that name in the branches below, and everything under it ("path not found", as on
+  NTFS, two or more levels below the file; directly below it some calls give the WinFsp error
+  267 or 123 where NTFS gives 3 or 267, see OPEN-31). The new check runs only after a miss with "path not found" when a later branch has
+  the name; its answers are cached like the listings.
+
+#### Added
+
+- Unit tests of OPEN-31 in `src/union/logic_tests.rs` (5 tests and a property test: 50 random
+  layouts of three branches from a fixed seed, `lookup`, `lookup_with_sd` and `list_dir`
+  against a simple model); 109 unit tests in all.
+- X10 in `extra_checks.py`: the same through a mount, and nothing is written to the upper
+  branch. The build of commit 32b8acc fails it.
+
 ### Milestone M1: integration of OPEN-17, OPEN-23, OPEN-24 and the re-check of OPEN-29
 
 #### Fixed (test scripts)
@@ -32,12 +154,13 @@ All notable changes to this project are listed here. The format follows
   old run tree, `test.ps1` against a held lock, a hard kill of `test.ps1` (P8), DS1 killed after
   its drive answers (P9, mounts scratch branches), and `unmount.ps1` against dummy processes
   (P10). With each of these fixes or rules taken out one at a time the self-test failed (12 of
-  12); before, it missed 7 of 16.
+  12); before, it missed 7 of 16. A later check took out 20 single protections and found that
+  this self-test still missed 9 of them (see "Findings of the first M1 check round" above).
 
 #### Changed
 
 - RK2 also ends rounds at the three crash points of OPEN-23 (16 points); `tools/test.ps1` runs 32
-  rounds by default (each point twice). The first 13 rounds are the same as before. Against the
+  rounds by default (each point twice). Against the
   exe with these points but without the OPEN-23 fix, RK2 found 4 lost pending deletes in 32
   rounds. RK1 and RK2 are also linked to OPEN-23.
 - OPEN-24 is Verified: with the OPEN-23 fix, 6 runs of 250 kills (seeds 1001, 2002, 3003, 4111,
@@ -49,10 +172,12 @@ All notable changes to this project are listed here. The format follows
 - OPEN-17: 37 new unit tests of the union logic (`src/union/logic_tests.rs`: lookup, branch
   priority, whiteouts, opaque markers, copy-up, rename planning) on real branch folders, without
   WinFsp; 103 unit tests in all. `tools/coverage.ps1` measures the coverage of the unit tests
-  (needs the rustup component `llvm-tools`): lines of `src/union.rs` 71.7 % before these tests,
-  92.2 % (1281 of 1390) now; `src/journal.rs` 96.5 %.
+  (needs the rustup component `llvm-tools`): lines of `src/union.rs` 92.2 % (1281 of 1390) with
+  these tests; `src/journal.rs` 96.5 % (this number counted its own test code then). Before these
+  tests it was 71.7 %, measured on the code before OPEN-23 (1245 lines).
 - OPEN-31 (filed): a lookup finds a lower entry below a name that a higher branch has as a file,
-  although the listing does not show it. Found by a unit test of OPEN-17; not fixed.
+  although the listing does not show it. Found by a unit test of OPEN-17; fixed later (see the
+  OPEN-31 section above).
 
 ### Milestone M1: a pending delete survives a kill while its entry moves (OPEN-23)
 
@@ -103,7 +228,9 @@ close 2000 lower files of 100 bytes 0.979 (0.919 to 1.022); create 1000 files 1.
 1.061); rename 500 upper files 0.998 (0.753 to 1.045); first rename of 500 lower-only files
 1.008 (0.874 to 1.320); first write to 500 lower-only files 1.003 (0.978 to 1.032). No change
 outside the noise: without a pending delete the new code reads one field of the node, and a
-rename looks up the node table once more.
+rename looks up the node table once more. The copy-up of a named stream always looks up the node
+table and takes the write lock of the main file's node, with or without a pending delete
+(not measured on its own).
 
 ### Milestone M1, first part: crash consistency (OPEN-01 to OPEN-04)
 

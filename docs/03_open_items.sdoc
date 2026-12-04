@@ -336,6 +336,37 @@ change the crash order of OPEN-01 to OPEN-04 safely. This item runs alongside
 the other milestones; it is placed in M1 because the crash fixes need it first.
 <<<
 COMMENT: >>>
+State on 2026-12-04, after the first check round of M1: 125 unit tests pass,
+2 more are ignored on purpose (one shows the gap of OPEN-27, one a hand-made
+journal line that the union never writes). Coverage (``tools\coverage.ps1``,
+unit tests only): ``src\union.rs`` lines 93.3 % (1399 of 1500), functions
+97.2 % (140 of 144); ``src\journal.rs`` lines 96.1 % (149 of 155), functions
+100 % (23 of 23). The number of ``src\union.rs`` changes a little between
+runs (seen: 1392 to 1399 lines), probably because some tests depend on the
+timing of threads; the cause was not looked for. The journal tests moved to ``src\journal\tests.rs``: the
+earlier number of ``src\journal.rs`` (96.5 %, 279 of 289) counted its own
+test code (a checker: 93.2 % of the code alone). ``functions.txt`` now marks
+closures; before, a closure that never runs looked like a function that never
+runs (for example ``Union::journal 0/7``).
+
+A checker made 106 small changes of ``union.rs`` and ``journal.rs`` on
+32b8acc; the 103 tests then caught 87. Its gaps, now closed by tests from the
+checker (``union::gap_tests``): copy-up of the attributes and times of a file
+(creation time, write time, the hidden attribute) and of a folder (the text
+below said "attributes, times", but only the read-only attribute and the
+write time of a copy with data were checked); the cut of the journal to 0
+bytes on disk (no test ran that path) and an ``A`` line for a closed number;
+a late handle on a lower file that could write; a folder renamed over a lower
+file without the opaque marker; the repair guard against a stream path. The
+failure path of the repair called ``to_ntstatus``, which loads the WinFsp
+DLL: a test that reached it stopped the whole test program. It now logs
+without that call, and a test reaches the path. A property test
+(``union::prop_tests``, 2000 random layouts) found the deeper case of OPEN-31.
+Some ``@relation`` markers named requirements that a unit test cannot prove
+(REQ-PERF-01, REQ-MEM-01, REQ-CLI-01) or proves only in part (REQ-CRASH-02
+and REQ-CRASH-03 by the end state only, REQ-FMT-02, REQ-COW-07); they were
+removed from those tests.
+
 State on 2026-12-04, after the integration with OPEN-23: 103 unit tests
 (``cargo test``: the 98 below plus the 5 of OPEN-23), all passing. Coverage
 measured again with ``tools\coverage.ps1`` on the integrated code (unit tests
@@ -419,7 +450,8 @@ lookup finds a lower entry below a name that a higher branch has as a file
 it), and below a lower file that hides a folder of a later branch, although
 the listing shows no such child (see the hand-over of 2026-12-04). Filed as
 OPEN-31; it does not change the status of this item, which asks for the tests,
-not for the defects they find.
+not for the defects they find. OPEN-31 was fixed later on the same day, with
+its own unit tests.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -546,8 +578,12 @@ fixing this item; unit test
 ``a_stream_write_survives_a_later_write_to_the_main_file``).
 
 Not covered: a pending delete on a lower-only folder in which a new entry is
-created (the parent copy-up makes the upper folder without a record); the
-delete then fails anyway because the folder is not empty (OPEN-27). A
+created (the parent copy-up makes the upper folder in place, without a
+record; OPEN-27). If the entry stays, the delete fails anyway because the
+folder is not empty. If the entry goes again before the close, a kill before
+the Cleanup loses the delete (unit test
+``open23_pending_folder_delete_after_a_child_came_and_went``, ignored: it
+shows this gap). A
 SetDelete(false) and a new SetDelete(true) on the same entry during its
 rename (several changes at the same time on the same names, OPEN-11). A
 journal line that cannot be written (logged, as for every intent). The
@@ -559,7 +595,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: OPEN-24
-STATUS: Verified
+STATUS: Implemented
 MILESTONE: M1
 TITLE: The random-kill test reaches more kinds of change
 STATEMENT: >>>
@@ -580,6 +616,15 @@ Verified on 2026-12-04, after the integration with the OPEN-23 fix: RK1 and RK2
 pass with the default ``--open23 violation`` (6 runs of 250 kills and the gate
 runs, numbers in the COMMENT). The teeth check was run by hand (numbers in the
 COMMENT); no automated test reruns it.
+
+Back to Implemented on 2026-12-04 (first check round of M1): fault builds
+showed that the gate defaults miss two M1 fixes that are taken out one at a
+time: F3 (no ``A`` line before the copy-up under the old name in a rename;
+found at kill 115 of 250) and F7 (the repair skips the file ID check; found
+at kill 88 of 250). F1 and errors before a kill are covered now (see the
+COMMENT). Missing for Verified: RK2 rounds that end the rename copy-up of a
+pending delete (F3), and a way for the gate to find F7, or a decision that
+the 250-kill run, not the gate, is the check of this item.
 <<<
 COMMENT: >>>
 From the M1 checks (2026-12-03). On the main build RK1 found 2 violations in
@@ -658,9 +703,13 @@ upper file systems, more than 4 threads, and a power loss.
 Integration with the OPEN-23 fix (2026-12-04, main checkout): RK2 knows the
 three crash points of OPEN-23 (``copyup.after-move``,
 ``copyup.stream.after-move``, ``rename.before-rekey``), so it has 16 points;
-the gate runs 32 rounds (each point twice, point seed 1). The first 13 rounds
-are the same as before (same points, same choices), so the rounds in which the
-teeth check above found V1, V2, V4 and V5 are unchanged. V3 was built again
+the gate runs 32 rounds (each point twice, point seed 1). The text here said
+that the first 13 rounds are the same as before, so that the rounds that found
+V1, V2, V4 and V5 are unchanged. A checker showed that this is not true: the
+choices of the workers depend on the model, and the model depends on timing
+(in 2 runs only 10 of 32 rounds had the same operations in flight). In its
+rebuilds V1 and V5 were found in RK2 round 1, V2 in round 8 (3 of 3 runs), and
+its V4 in round 15 or 25, not 8. V3 was built again
 and checked: RK2 found it in round 7, 23 and 23 (3 runs). The exe with only
 the OPEN-23 crash points and without the fix: RK1 (40 kills, seed 101) found
 1 open23 round, RK2 4 of 32 rounds (all at the new points
@@ -674,6 +723,30 @@ repair (10 to 24 of them before its last intent was finished), 211 to 221 of
 250 kills ended a request in flight, 0 errors before a kill; 163 to 168 s per
 run. RK2 passed each time, 32 of 32 rounds ended at their crash point. The
 suite ``kill`` with the gate defaults (20 kills, 32 rounds) took 30 s.
+
+First check round of M1 (2026-12-04, a checker with 22 fault builds of
+32b8acc, 3 gate runs each and one run of 250 kills): the suite found V1, V2,
+V4 and V5, but not every M1 fix that is taken out. (F1) Without the ``A``
+line before the copy-up of a node (part of OPEN-23) it passed 3 gate runs and
+250 kills: in the RK2 rounds at ``copyup.after-move`` the copy-up that
+reached the point was mostly a plain one, and the pending session in flight
+did no copy-up. CW15 catches F1. (F18) A build that refused every rename of a
+lower-only file passed too: an error before a kill was only printed, never a
+failure. F3, F7 and F9 were found only with 250 kills, not with the gate
+defaults. The counter "kills while a SetDelete was pending" counted threads,
+not kills (for example 185 against 157 rounds); the numbers above (150 to
+169) were counted that way. Fixed: an error before a kill now fails the part;
+in the RK2 rounds at ``copyup.after-move`` the pending sessions always change a
+lower-only file through their handle and no plain copy-ups run, so the point
+ends the copy-up of a pending delete; the counter counts kills; RK2 reports
+SKIP when no RK2 round ran. Teeth of the changed suite (gate defaults, drive
+T:, fault builds of this code): F1 failed 3 of 3 runs, each time in RK2
+rounds 13 and 29 (once also in RK1); the earlier version of the change, which
+still allowed plain copy-ups in those rounds, found F1 in 2 of 3 runs. F18
+failed 1 of 1 run (RK1 28 and RK2 26 errors before a kill). This code passed 3
+of 3 runs. Not rerun with the changed suite: V1 to V5 (the change touches only
+the rounds at ``copyup.after-move``), and F3, F7, F9. ``tools\test.ps1 -Kills
+250`` stays the acceptance run of M1 (README: 200 or more).
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -749,6 +822,15 @@ COMMENT: >>>
 From the M1 code review (2026-12-03), reproduced there (experiment E4): the
 create succeeds and the Cleanup then logs "delete skipped, directory not
 empty". Older than M1. After a kill the repair correctly keeps the folder.
+
+Found on 2026-12-04 by a checker of M1 (unit test
+``open23_pending_folder_delete_after_a_child_came_and_went``, ignored because
+it fails): when the new entry goes again before the close, the Cleanup
+deletes the folder at run time, but a kill before the Cleanup loses the
+delete. The create copied the lower-only folder up in place, so its "lower
+only" identity in the journal no longer matches, and no ``A`` line names the
+upper folder. With this item done (the create fails), that state cannot come
+up.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -866,6 +948,40 @@ when a person runs them by hand with a wrong ``--work`` (F8; through
 ``test.ps1`` they always get a fresh run folder), and a new place inside a run
 folder of another place is accepted (F9; only test data is at risk).
 
+First check round of M1 (2026-12-04, a checker in a clone of 32b8acc): 20
+single protections taken out one at a time; the self-test missed 9 of them
+(three rules of F6, the lock order of F7, a record without a start time, the
+start time that ``mount.ps1`` records, the exe path compare, and two others).
+It also found: ``unmount.ps1`` refused a union that ``mount.ps1`` had started
+through an 8.3 path of the exe (the leaf name ``WINUNI~1.EXE`` is not
+``winunionfs*.exe``), deleted the record and exited with 0, so the union
+stayed mounted and nothing said so; the same for every other "left alone"
+case, also an older record without a start time. And a killed self-test left
+its child processes and its scratch folder. Fixed: ``unmount.ps1`` compares
+the final paths of the exe (long names, links resolved); a PID with another
+start time is a reused PID (left alone, record removed); a process that may be
+ours but cannot be proven ours (no start time in the record) keeps its record,
+the script prints how to stop it and exits with 1, and ``test.ps1`` then keeps
+the old run folder. The self-test runs in a kill-on-close job, removes the
+scratch folders of killed self-tests (links as links only), and has the new
+checks P10 (a record without a start time stays, exit code 1), P11 (8.3 path),
+P12 (the F6 rules), P13 (the lock before the build) and P14 (``mount.ps1`` and
+``unmount.ps1`` as a pair on a folder mount: the real start time is recorded,
+the union of an 8.3 exe path is stopped).
+
+Second check round of M1 (2026-12-04, in a clone of the working tree): the 20
+mutations of the checker again, one at a time (the texts of M13 and M15 were
+adapted to the new ``unmount.ps1``). The self-test caught 17 of 20: P12 caught
+the three F6 rules (M04 to M06), P13 the lock order (M11, and M07), P10 the
+record without a start time (M13), P14 the start time that ``mount.ps1``
+records (M16). It missed the exe path compare (M15); P14 now also checks a
+record that names another winunionfs exe with the right PID and start time
+(left alone, record kept, exit code 1), and then caught M15. Not caught: M14
+(``--stop`` through the exe of the record instead of the running one; after
+the path compare both are the same file) and M19 (the ``\\?\`` prefix kept;
+both sides of each compare then keep it). Both look equivalent; this is not
+proven. The self-test has 58 checks.
+
 Not covered: a program that reads the test place itself (a virus scanner on
 the temp folder) can still refuse a folder rename; that is OPEN-30. A subst
 drive is resolved by the code, but no test checks it (the test would change
@@ -907,39 +1023,147 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: OPEN-31
-STATUS: Backlog
+STATUS: Verified
 MILESTONE: M4
 TITLE: Lookup finds a lower entry below a name that a higher branch has as a file
 STATEMENT: >>>
 A lookup of a path shall find no entry below a name that the winning branch of
-that name has as a file, and lookup and folder listing shall agree on which
-children a merged folder has.
+that name has as a file. A branch that has a file at any name above a path (the
+parent or a folder further up) shall not count for that path, in lookup and in
+folder listing, when a higher branch decides that name. Lookup and folder
+listing shall agree on which children a merged folder has.
 <<<
 VERIFICATION: >>>
-Test: a unit test in ``src\union\logic_tests.rs`` (upper file ``x`` and lower
-``x\below.txt``: no entry; upper folder ``y``, first lower file ``y``, second
-lower ``y\in-lo2.txt``: no entry, and the listing of ``y`` is empty), and a
-check through a mount that an open of ``x\below.txt`` fails with "path not
-found".
+Test: unit tests in ``src\union\logic_tests.rs``: the two layouts of the
+statement (upper file ``x`` and lower ``x\below.txt``: no entry; upper folder
+``y``, first lower file ``y``, second lower ``y\in-lo2.txt``: no entry, and
+the listing of ``y`` is empty); a file in any branch and at any depth, names
+in another case, ``lookup_with_sd`` and the listing; a whiteout of the hiding
+file and an opaque folder above it; no create, copy-up or rename through such
+a path; the cache of the new check; and a property test (50 random layouts of
+three branches from a fixed seed, every path of up to four names: ``lookup``,
+``lookup_with_sd`` and ``list_dir`` agree with a simple model). From a
+checker of M1: ``union::gap_tests::a_higher_file_hides_the_lower_tree_below_its_name_at_every_depth``
+(upper folder ``y\z``, first lower file ``y``, second lower ``y\z\k.txt``:
+no entry, and the listing of ``y\z`` is empty) and
+``union::prop_tests::random_layouts_match_the_model_of_the_merged_view``
+(2000 random layouts with whiteouts, opaque markers and names in other
+case). X10 through a
+mount: below an upper file, stat, open, listing, rename and create fail with
+"path not found"; directly below it, a create, a new folder and a rename to it
+fail (error 3 or 267, see the comment); a lower folder below a file of a higher lower branch is not
+listed, and a stat, an open or an attribute change of a name in it fails with
+"file not found"; nothing is written to the upper branch.
 <<<
 COMMENT: >>>
-Found on 2026-12-04 by a probe test of OPEN-17 (unit level, not through a
-mount): with upper file ``x`` and lower ``x\below.txt``,
-``lookup("\x\below.txt")`` returns branch 1; on NTFS a path through a file
-fails with OBJECT_PATH_NOT_FOUND. With upper folder ``y``, first lower file
-``y`` and second lower ``y\in-lo2.txt``, ``lookup`` returns branch 2, while
-``list_dir("\y")`` shows no child. Reproduced on the integrated code of the
-same day with that unit test (both lookups found an entry, the listing was
-empty), which was then taken out again. ``Union::lookup`` and ``lookup_with_sd``
-have the same loop. ``fs.rs`` opens through this lookup, so a program can
-probably open ``x\below.txt`` through the mount; that was not tried. Not
-checked: whether the C++ program behaves the same way. The unit test of
-VERIFICATION fails on the code of 2026-12-04 and is therefore not in the tests
-yet.
+Found on 2026-12-04 by a probe test of OPEN-17. Through a mount, the build
+of commit 32b8acc read the hidden lower files (``x\below.txt``,
+``x\sub\deep.txt``, ``y\in-lo2.txt``), listed ``x\sub``, and copied hidden
+files into the upper branch: an attribute change or a write of
+``y\in-lo2.txt`` made it a visible upper file, and a copy of
+``x\b2.txt`` made a visible copy with the hidden content. A delete wrote a
+whiteout below the upper file. The lower branches stayed unchanged. The
+earlier C++ program does the same, and it also renamed ``x\below.txt`` to a
+visible name.
+
+Fix: on NTFS a path through a file and a path through a missing folder both
+fail with "path not found". After such a miss in a branch, and only when a
+later branch has the name, the lookup asks whether that branch has a file at
+a parent name: first the parent itself, and only when that fails with "path
+not found" too, the names from the top down to the first missing one. The
+answers are kept in a cache like the listing cache (same lifetime, emptied
+by every change and by the watcher, at most 8192 entries). The listing uses
+the same check, so lookup and listing agree. A lookup that finds nothing
+adds no call itself.
+
+Checked places with the same assumption: ``lookup``, ``lookup_with_sd`` and
+``list_dir`` were wrong (fixed). ``not_found``, ``node_info``,
+``ensure_upper_dir``, the copy-up of a folder for a pending delete,
+``ensure_upper_path_locked``, ``copy_up_tree``, ``rename`` and the open,
+create and listing callbacks in ``fs.rs`` work through these three, so they
+are right now. ``lower_exists`` and ``lower_has_dir`` (delete, rename, a new
+entry on a deleted name) still see a lower entry below a hiding file: they
+can write a whiteout or an opaque marker that is not needed. Such a marker
+hides only what is hidden already. The watcher reports changes of hidden
+lower entries; that only makes the caches stale.
+
+Error codes (probe of 2026-12-04, second check round, upper file ``x``): 6 of
+22 calls give another Windows error than NTFS, with the exe of 32b8acc and
+with this code. Directly below the file, a create with CREATE_NEW, a new
+folder, a move and a copy to ``x\name`` give 267 (not a folder) where NTFS
+gives 3; FindFirstFile of ``x\*`` and ``x\below.txt`` gives 123 where NTFS
+gives 267. One level deeper (``x\sub\...``) all 11 calls give 3, as on NTFS.
+The union does not make these codes: with ``--stats``, 50 such calls reach
+only GetSecurityByName (51 calls; the name was not logged) and never the Open
+or Create callback. So WinFsp gives the code itself, most likely after a check
+of the parent ``x``, which is a file. All of these calls fail and write nothing, so the union shows
+no hidden entry; only the error number differs. Not fixed: the union cannot
+change it without a false answer about ``x``.
+
+A checker of M1 found a deeper case that the first text of this item did not
+name: a file of a higher branch two levels up (the example of the gap test
+above). On 32b8acc its property test found 1078 lookups of the first kind,
+102 of the second, 50 lookups and 13 listings of the deeper case in 2000
+layouts. The fix walks down from the top, so it covers any depth: the gap test
+and the property test pass (0 differences in 2000 layouts). The statement now
+names the deeper case.
+
+Speed (2026-12-04, after the fix): 8 paired, interleaved rounds on two folder
+mounts at the same time, the exe of 32b8acc against this code, while other
+agents used the machine. Median of the paired ratios (new / old), smallest and
+largest: first stat of 1000 deep lower-only files 1.027 (0.865 to 1.111),
+repeated stat 1.006 (0.910 to 1.084), stat of 1000 missing names 1.005 (0.938
+to 1.040), open and read 2000 files 0.999 (0.937 to 1.030), listing of 1000
+entries 0.991 (0.882 to 1.080). All medians are at most 1.03.
+
+The same measurement again on the same day, with no other work on the
+machine (8 paired rounds, the same benchmark, the exe of 32b8acc against the
+final code): first stat of 1000 deep lower-only files 1.059 (0.838 to 1.138;
+172 ms against 184 ms), repeated stat 1.006 (0.922 to 1.088), stat of missing
+names 1.011 (0.931 to 1.051), open and read 1.004 (0.938 to 1.039), listing
+of 1000 entries 1.007 (0.860 to 1.071). So the first stat in a folder that
+the upper branch does not have is about 6 percent slower (two more calls for
+each such folder, until the cache has the answer); the goal of 1.03 was
+missed for this one case. The lead kept the fix, because it stops reads and
+changes of hidden lower files, and filed the cost as OPEN-32. The benchmark of
+REQ-PERF-01 works on files of the upper branch and does not reach this path.
+
+Verified on 2026-12-04: the linked unit tests and X10 passed in the two full
+checks of that day.
 <<<
 RELATIONS:
 - TYPE: Parent
   VALUE: REQ-MRG-02
+
+[REQUIREMENT]
+UID: OPEN-32
+STATUS: Backlog
+MILESTONE: M3
+TITLE: First lookup in a folder that the upper branch does not have
+STATEMENT: >>>
+The check for a file above a path (OPEN-31) shall add at most 3 percent to the
+first stat of lower-only files in folders that a higher branch does not have,
+in paired benchmark runs against a build without the check.
+<<<
+VERIFICATION: >>>
+Measurement: paired, interleaved rounds on a quiet machine, first stat of
+1000 lower-only files in 100 folders four levels deep, median of the paired
+ratios.
+<<<
+COMMENT: >>>
+Measured on 2026-12-04 on a quiet machine: 1.059 (see OPEN-31). Cause: after a
+miss with "path not found" in a higher branch, the lookup asks that branch
+for the parent folder, and when that is missing too, for the names from the
+top down; the answers are cached. Ideas, not tried: ask the cache for the
+names above the parent first, so that a new folder below a name that is
+known to be missing costs no call; or keep, for each folder, the list of
+branches that have it, so that a lookup skips the other branches (this could
+make repeated lookups faster than before the check). Needs the benchmark of
+OPEN-18 first.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-PERF-01
 
 [[/SECTION]]
 

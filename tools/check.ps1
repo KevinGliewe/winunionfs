@@ -12,7 +12,8 @@
 #   lint      tools\build.ps1 -Check: cargo fmt --check, then clippy on all targets (warnings are errors)
 #   selftest  tools\selftest.ps1: checks of the test scripts (the test place refuses folders it must
 #             not remove, run folders are removed only with their marker, one run per place,
-#             DS1 leaves no helper process); no build, no mount, about 5 s
+#             DS1 leaves no helper process, unmount.ps1 stops only its own unions); no build;
+#             two checks mount scratch unions (on -Drive and on a folder); about 30 s
 #   unit      tools\test.ps1 -Suite unit (cargo test)
 #   docs      tools\docs.ps1: StrictDoc export to .work\docs without warnings
 #   progress  tools\progress.py --check --strict: basic rules, plus a linked test for each
@@ -27,8 +28,8 @@
 #             repository (-TestRoot, see tools\test.ps1). The drive letter (-Drive, default T) must be free. -Kills sets
 #             the number of random kills of the random-kill suite (RK1, default 20); the suite also
 #             runs 32 rounds that end at named crash points from a fixed seed (RK2); together about
-#             30 s. Each M1 fix taken out was found by RK1 or RK2 at these defaults (OPEN-24).
-#             Before a release run -Kills 250. -Open23 expected: a lost pending delete after a
+#             30 s. These defaults miss some M1 fixes taken out one at a time that 250 kills
+#             find (OPEN-24). Before a release run -Kills 250. -Open23 expected: a lost pending delete after a
 #             copy-up or rename (OPEN-23) does not fail the suite (default: it does).
 #   progress  also --require-passing-tests: each "Verified" requirement needs a passing test
 #             result and no failed one, or (when its VERIFICATION names an automated check)
