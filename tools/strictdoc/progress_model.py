@@ -50,6 +50,7 @@ CHECKS: Dict[str, str] = {
     "docs": "tools\\docs.ps1 (StrictDoc export without warnings)",
     "system": "tools\\test.ps1 -Suite all (all system suites, no unexpected failure)",
     "install": "tests\\install\\run.ps1 (package and installer tests in both PowerShell versions)",
+    "licenses": "tools\\licenses.ps1 -Check (THIRD-PARTY-LICENSES.txt is the same as a new one)",
 }
 _CHECK_LINE = re.compile(r"Automated check:\s*([a-z]+(?:\s*,\s*[a-z]+)*)")
 

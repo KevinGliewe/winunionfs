@@ -30,7 +30,7 @@ below each goal, and the open items (status Backlog or In progress).
 Requirements that an automated check enforces instead of a test (a lint, a
 build rule): the VERIFICATION field names the check on a line
 "Automated check: NAME[, NAME]". The known names are build, lint, docs,
-system and install (see CHECKS in tools\\strictdoc\\progress_model.py). Such a requirement
+system, install and licenses (see CHECKS in tools\\strictdoc\\progress_model.py). Such a requirement
 may be "Verified" without a linked test. Then --require-test-links demands a
 linked source location instead (the place that enforces the rule, for example
 the lint setting in Cargo.toml), and --require-passing-tests demands that each

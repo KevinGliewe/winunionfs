@@ -1,5 +1,5 @@
-# CI for WinUnionFs on a Windows runner: build, rustfmt, clippy, unit tests, the package, the
-# installer tests, and on a tag v* a GitHub release.
+# CI for WinUnionFs on a Windows runner: build, rustfmt, clippy, unit tests, the check of the
+# licence notices, the package, the installer tests, and on a tag v* a GitHub release.
 #
 # NOTE: the job build-and-test passed in its first run on GitHub on 2026-12-04. The job release
 # has never run (no tag was pushed yet); check the first release carefully. The
@@ -96,6 +96,12 @@ jobs:
       - name: Unit tests
         shell: pwsh
         run: ./tools/test.ps1 -Suite unit
+
+      # THIRD-PARTY-LICENSES.txt (it goes into the zip) must be the same as a new one made from
+      # Cargo.lock and the licence files of the crates (cargo metadata; no build).
+      - name: Third-party licence notices
+        shell: pwsh
+        run: ./tools/licenses.ps1 -Check
 
       - name: Package
         shell: pwsh

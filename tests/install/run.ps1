@@ -6,7 +6,10 @@
 # What it does:
 #   1. makes fake releases with tools\package.ps1 and a copy of winunionfs.exe (default
 #      target\release\winunionfs.exe; nothing is built) in a scratch folder (default: a new
-#      folder in the temp folder, outside the repository);
+#      folder in the temp folder, outside the repository), and checks the zip (P1 to P6);
+#   1b. checks tools\licenses.ps1 -Check (P7 to P10): it passes on the tree and fails on changed
+#      copies of THIRD-PARTY-LICENSES.txt in the scratch folder and on a fake crate without a
+#      licence file. It runs "cargo metadata", so it needs cargo (see tools\local-env.ps1);
 #   2. serves them from 127.0.0.1 on a free port above 20000 with Python's http.server, which
 #      it starts and stops by its PID;
 #   3. runs the installer in Windows PowerShell 5.1 (powershell.exe) and in PowerShell 7 (pwsh),
@@ -48,7 +51,7 @@ $TestKeyRoot = 'Software\WinUnionFs-Test'
 # each other's key. Only this key is removed at the end (and the root when it is then empty).
 $RunKey = "$TestKeyRoot\run-" + [guid]::NewGuid().ToString('N').Substring(0, 8)
 $ManifestName = '.winunionfs-install.json'
-$PackageFiles = @('CHANGELOG.md', 'install.ps1', 'LICENSE', 'README.md', 'uninstall.ps1', 'winunionfs.exe')
+$PackageFiles = @('CHANGELOG.md', 'install.ps1', 'LICENSE', 'README.md', 'THIRD-PARTY-LICENSES.txt', 'uninstall.ps1', 'winunionfs.exe')
 
 $script:failed = 0
 $script:passed = 0
@@ -136,7 +139,7 @@ try {
     $sumText = [IO.File]::ReadAllText((Join-Path $relNew 'SHA256SUMS.txt'))
     $sumOk = $sumText -match "^[0-9a-f]{64}  $([regex]::Escape($newZip.Name))`n[0-9a-f]{64}  install\.ps1`n$"
     $hashOk = $sumText.Contains((Get-FileHash $newZip.FullName).Hash.ToLowerInvariant())
-    Report 'P1' (($names -join ',') -eq 'winunionfs.exe,LICENSE,README.md,CHANGELOG.md,install.ps1,uninstall.ps1' -and $sumOk -and $hashOk) "package: zip entries in fixed order, SHA256SUMS.txt in sha256sum form ($($names -join ','))"
+    Report 'P1' (($names -join ',') -eq 'winunionfs.exe,LICENSE,README.md,CHANGELOG.md,install.ps1,uninstall.ps1,THIRD-PARTY-LICENSES.txt' -and $sumOk -and $hashOk) "package: zip entries in fixed order, SHA256SUMS.txt in sha256sum form ($($names -join ','))"
     # P2: two runs give the same zip.
     $again = Join-Path $Work 'pkg-again'
     $null = Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -File $pkg -Exe $exeCopy -OutDir $again 2>&1 }
@@ -150,7 +153,7 @@ try {
     # runs on a copy of the files, so that the repository itself is never at risk.
     $tree = Join-Path $Work 'tree'
     New-Item -ItemType Directory -Force -Path (Join-Path $tree 'tools') | Out-Null
-    foreach ($f in @('Cargo.toml', 'LICENSE', 'README.md', 'CHANGELOG.md', 'install.ps1', 'uninstall.ps1')) { Copy-Item -LiteralPath (Join-Path $Repo $f) -Destination (Join-Path $tree $f) }
+    foreach ($f in @('Cargo.toml', 'LICENSE', 'README.md', 'CHANGELOG.md', 'install.ps1', 'uninstall.ps1', 'THIRD-PARTY-LICENSES.txt')) { Copy-Item -LiteralPath (Join-Path $Repo $f) -Destination (Join-Path $tree $f) }
     Copy-Item -LiteralPath $pkg -Destination (Join-Path $tree 'tools\package.ps1')
     $o4 = (Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $tree 'tools\package.ps1') -Exe $exeCopy -OutDir $tree 2>&1 }) -join ' '; $c4 = $LASTEXITCODE
     $zipsLeft = @(Get-ChildItem -LiteralPath $tree -Filter 'winunionfs-*' -File)
@@ -160,7 +163,72 @@ try {
     $null = Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -File $pkg -Exe $otherExe -OutDir (Join-Path $Work 'pkg-other') 2>&1 }
     $za = [IO.Compression.ZipFile]::OpenRead((Get-Item (Join-Path $Work 'pkg-other\winunionfs-*-windows-x64.zip')).FullName)
     $names5 = @($za.Entries | ForEach-Object { $_.FullName }); $za.Dispose()
-    Report 'P5' (($names5 -join ',') -eq 'winunionfs.exe,LICENSE,README.md,CHANGELOG.md,install.ps1,uninstall.ps1') "package: -Exe other-name.exe gives the entry winunionfs.exe ($($names5 -join ','))"
+    Report 'P5' (($names5 -join ',') -eq 'winunionfs.exe,LICENSE,README.md,CHANGELOG.md,install.ps1,uninstall.ps1,THIRD-PARTY-LICENSES.txt') "package: -Exe other-name.exe gives the entry winunionfs.exe ($($names5 -join ','))"
+    # P6: THIRD-PARTY-LICENSES.txt in the zip is the tracked file, byte for byte.
+    $tracked = Join-Path $Repo 'THIRD-PARTY-LICENSES.txt'
+    $za = [IO.Compression.ZipFile]::OpenRead($newZip.FullName)
+    $ms6 = [IO.MemoryStream]::new()
+    $e6 = $null
+    try {
+        $e6 = $za.GetEntry('THIRD-PARTY-LICENSES.txt')
+        if ($e6) { $s6 = $e6.Open(); try { $s6.CopyTo($ms6) } finally { $s6.Dispose() } }
+    } finally { $za.Dispose() }
+    $same6 = $null -ne $e6 -and (Test-Path -LiteralPath $tracked) -and [Convert]::ToBase64String($ms6.ToArray()) -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes($tracked))
+    Report 'P6' $same6 "package: THIRD-PARTY-LICENSES.txt is in the zip and equals the tracked file ($($ms6.Length) bytes)"
+
+    # P7 to P10: tools\licenses.ps1 -Check. It reads "cargo metadata" (the toolchain of
+    # tools\local-env.ps1 when that file exists). The changed files are copies in the scratch
+    # folder; the tracked file and Cargo.lock stay as they are.
+    $lic = Join-Path $Repo 'tools\licenses.ps1'
+    $o7 = (Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -File $lic -Check 2>&1 }) -join ' '; $c7 = $LASTEXITCODE
+    Report 'P7' ($c7 -eq 0 -and $o7 -match 'is up to date') "licenses: -Check passes on the tree (exit $c7): $o7"
+    # P8: one changed character in a copy of the file, and a missing file.
+    $licDir = Join-Path $Work 'licenses'; New-Item -ItemType Directory -Force -Path $licDir | Out-Null
+    $trackedText = [IO.File]::ReadAllText($tracked, [Text.UTF8Encoding]::new($false))
+    $copy8 = Join-Path $licDir 'changed.txt'
+    $at = $trackedText.IndexOf('Permission is hereby granted')
+    [IO.File]::WriteAllText($copy8, $trackedText.Substring(0, $at) + 'X' + $trackedText.Substring($at + 1), [Text.UTF8Encoding]::new($false))
+    $o8 = (Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -File $lic -Check -File $copy8 2>&1 }) -join ' '; $c8 = $LASTEXITCODE
+    $o8b = (Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -File $lic -Check -File (Join-Path $licDir 'none.txt') 2>&1 }) -join ' '; $c8b = $LASTEXITCODE
+    Report 'P8' ($at -gt 0 -and $c8 -eq 1 -and $o8 -match 'is not the same' -and $o8 -match 'first difference in line' -and $c8b -eq 1 -and $o8b -match 'is missing') "licenses: -Check fails on a changed copy (exit $c8) and on a missing file (exit $c8b)"
+    # P9: a copy without the first crate of part 2 (its block and its lines in part 3).
+    $first = [regex]::Match($trackedText, '(?m)^crate: (\S+) (\S+)$')
+    $crate9 = "$($first.Groups[1].Value) $($first.Groups[2].Value)"
+    $keep9 = [System.Collections.Generic.List[string]]::new()
+    $skip = $false
+    foreach ($l in $trackedText.Split("`n")) {
+        if ($l -ceq "crate: $crate9") { $skip = $true; continue }
+        if ($skip) { if ($l -eq '') { $skip = $false }; continue }
+        if ($l.StartsWith("  $crate9 (")) { continue }
+        $keep9.Add($l)
+    }
+    $copy9 = Join-Path $licDir 'no-crate.txt'
+    [IO.File]::WriteAllText($copy9, ($keep9 -join "`n"), [Text.UTF8Encoding]::new($false))
+    $o9 = (Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -File $lic -Check -File $copy9 2>&1 }) -join ' '; $c9 = $LASTEXITCODE
+    Report 'P9' ($first.Success -and $c9 -eq 1 -and $o9 -match ('crates missing in the file: ' + [regex]::Escape($crate9) + '(,| |$)')) "licenses: -Check fails on a copy without the crate $crate9 and names it (exit $c9)"
+    # P10: a crate without a licence file stops the script. A fake "cargo metadata": the root,
+    # a normal dependency without a licence file, and a build dependency without one (it is
+    # not linked, so it must not be named).
+    $meta = Join-Path $licDir 'meta'
+    foreach ($d in 'root', 'dep', 'build') { New-Item -ItemType Directory -Force -Path (Join-Path $meta $d) | Out-Null; Set-Content -LiteralPath (Join-Path $meta "$d\Cargo.toml") -Value '[package]' }
+    $fake = [ordered]@{
+        packages          = @(
+            [ordered]@{ name = 'winunionfs'; version = '9.9.9'; id = 'root-id'; license = 'GPL-3.0-only'; repository = $null; manifest_path = (Join-Path $meta 'root\Cargo.toml') },
+            [ordered]@{ name = 'no-notice'; version = '1.0.0'; id = 'dep-id'; license = 'MIT'; repository = $null; manifest_path = (Join-Path $meta 'dep\Cargo.toml') },
+            [ordered]@{ name = 'build-only'; version = '1.0.0'; id = 'build-id'; license = 'MIT'; repository = $null; manifest_path = (Join-Path $meta 'build\Cargo.toml') })
+        workspace_members = @('root-id')
+        resolve           = [ordered]@{ nodes = @(
+                [ordered]@{ id = 'root-id'; deps = @(
+                        [ordered]@{ pkg = 'dep-id'; dep_kinds = @([ordered]@{ kind = $null; target = $null }) },
+                        [ordered]@{ pkg = 'build-id'; dep_kinds = @([ordered]@{ kind = 'build'; target = $null }) }) },
+                [ordered]@{ id = 'dep-id'; deps = @() },
+                [ordered]@{ id = 'build-id'; deps = @() }) }
+    }
+    $metaFile = Join-Path $licDir 'meta.json'
+    [IO.File]::WriteAllText($metaFile, ($fake | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
+    $copy10 = Join-Path $licDir 'fake.txt'
+    $o10 = (Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -File $lic -Check -File $copy10 -Metadata $metaFile 2>&1 }) -join ' '; $c10 = $LASTEXITCODE
+    Report 'P10' ($c10 -eq 1 -and $o10 -match 'crate no-notice 1\.0\.0 has no licence' -and $o10 -notmatch 'build-only' -and -not (Test-Path -LiteralPath $copy10)) "licenses: a linked crate without a licence file stops the script with its name, a build dependency is not named (exit $c10)"
 
     # Web root: good (latest = $Version, also $OldVersion), badsum, nozip.
     $www = Join-Path $Work 'www'
@@ -207,6 +275,21 @@ try {
     Publish-Zip 'slip' $ms.ToArray() ''
     Publish-Zip 'trunc' $goodBytes[0..([int]($goodBytes.Length / 2))] ''
     Publish-Zip 'dotslash' $goodBytes './'
+    # nolic: an older release whose zip has no THIRD-PARTY-LICENSES.txt (like a release before
+    # that file came), and the latest one with it.
+    Publish 'nolic' $relNew $Version -Latest
+    $nolicDir = Join-Path $www "nolic\download\v$OldVersion"
+    New-Item -ItemType Directory -Force -Path $nolicDir | Out-Null
+    $oldZip = Get-Item (Join-Path $relOld 'winunionfs-*-windows-x64.zip')
+    $zw = [IO.Compression.ZipArchive]::new([IO.File]::Open((Join-Path $nolicDir $oldZip.Name), [IO.FileMode]::CreateNew), [IO.Compression.ZipArchiveMode]::Create)
+    $zr = [IO.Compression.ZipFile]::OpenRead($oldZip.FullName)
+    foreach ($e in @($zr.Entries | Where-Object { $_.FullName -ne 'THIRD-PARTY-LICENSES.txt' })) {
+        $o = $zw.CreateEntry($e.FullName).Open(); $i = $e.Open(); $i.CopyTo($o); $i.Dispose(); $o.Dispose()
+    }
+    $zr.Dispose(); $zw.Dispose()
+    Copy-Item -LiteralPath (Join-Path $relOld 'install.ps1') -Destination $nolicDir -Force
+    $h = (Get-FileHash -LiteralPath (Join-Path $nolicDir $oldZip.Name)).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText((Join-Path $nolicDir 'SHA256SUMS.txt'), "$h  $($oldZip.Name)`n")
 
     # A small program named winunionfs.exe that only waits, to stand for a running WinUnionFs.
     $sleeper = Join-Path $Work 'sleeper\winunionfs.exe'
@@ -574,6 +657,18 @@ $strict = 'off'; try { $null = $notDefinedAnywhere } catch { $strict = 'on' }
         $ok = $r1.Code -eq 0 -and -not $p -and $r2.Code -eq 0 -and $r2.Text -match 'Dry run done' -and $bad.Count -eq 0 -and -not (Test-Path $dirH) -and $r3.Text -match 'Bogus' -and $r5.Text -match 'Bogus' -and $ok6 -and $r7.Code -eq 0 -and -not $p7 -and $ok8
         Report "$tag I22" $ok "-File with options: exit $($r1.Code) $p; -File -DryRun: exit $($r2.Code); unknown option or a value without a name: exit $($r3.Code), $($r4.Code), $($r5.Code), nothing installed; -File -DryRun:`$true: exit $($r6.Code); -File -DryRun:`$false -NoPathChange:`$true: exit $($r7.Code) $p7; empty -InstallDir: exit $($r8.Code)"
         if (-not $ok) { foreach ($x in @($r1, $r2, $r3, $r4, $r5, $r6, $r7, $r8)) { Write-Host "--- exit $($x.Code)"; Write-Host $x.Text } }
+        # I23 an upgrade from a release without THIRD-PARTY-LICENSES.txt to one with it: the
+        # new file is installed and listed in the manifest; uninstall removes it with the rest.
+        $dirN = Join-Path $root 'N'
+        $r1 = Invoke-Host $hostExe "& ([scriptblock]::Create((irm '$urlGood'))) -Version $OldVersion -InstallDir '$dirN' -NoPathChange -BaseUrl '$base/nolic'; exit `$LASTEXITCODE" (New-Env @{})
+        $m1 = @(); try { $m1 = @((Get-Content -LiteralPath (Join-Path $dirN $ManifestName) -Raw | ConvertFrom-Json).files) } catch { $m1 = @() }
+        $before23 = $r1.Code -eq 0 -and $m1.Count -eq 6 -and $m1 -notcontains 'THIRD-PARTY-LICENSES.txt' -and -not (Test-Path -LiteralPath (Join-Path $dirN 'THIRD-PARTY-LICENSES.txt'))
+        $r2 = Invoke-Host $hostExe "& ([scriptblock]::Create((irm '$urlGood'))) -InstallDir '$dirN' -NoPathChange -BaseUrl '$base/nolic'; exit `$LASTEXITCODE" (New-Env @{})
+        $p = Test-Installed $dirN $Version
+        $licSame = (Test-Path -LiteralPath (Join-Path $dirN 'THIRD-PARTY-LICENSES.txt')) -and (Get-FileHash -LiteralPath (Join-Path $dirN 'THIRD-PARTY-LICENSES.txt')).Hash -eq (Get-FileHash -LiteralPath (Join-Path $Repo 'THIRD-PARTY-LICENSES.txt')).Hash
+        $r3 = Invoke-Host $hostExe "& '$(Join-Path $dirN 'uninstall.ps1')'; exit `$LASTEXITCODE" (New-Env @{})
+        Report "$tag I23" ($before23 -and $r2.Code -eq 0 -and -not $p -and $licSame -and $r3.Code -eq 0 -and -not (Test-Path -LiteralPath $dirN)) "upgrade from $OldVersion without THIRD-PARTY-LICENSES.txt ($($m1.Count) files, exit $($r1.Code)) to $Version with it (exit $($r2.Code)) $p; uninstall removes all (exit $($r3.Code))"
+        if (-not ($r2.Code -eq 0 -and -not $p)) { Write-Host $r1.Text; Write-Host $r2.Text }
 
         # Unit-level checks in this host.
         $u = Invoke-Native { & $hostExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'unit.ps1') -Repo $Repo -Work (Join-Path $root 'unit') -Tag $tag -TestKey "$RunKey\unit-$tag" 2>&1 } | ForEach-Object { [string]$_ }

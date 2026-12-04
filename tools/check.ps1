@@ -1,7 +1,7 @@
 # check.ps1 - one command to run before a commit.
 #
 # Usage:
-#   pwsh -NoProfile -File tools\check.ps1             format, lint, selftest, unit tests, docs, progress
+#   pwsh -NoProfile -File tools\check.ps1             format, lint, licences, selftest, unit tests, docs, progress
 #   pwsh -NoProfile -File tools\check.ps1 -System     the same plus release build and all system tests
 #   pwsh -NoProfile -File tools\check.ps1 -System -Drive R
 #   pwsh -NoProfile -File tools\check.ps1 -System -Kills 250   (the random-kill suite with more kills)
@@ -10,6 +10,8 @@
 #
 # Steps without -System:
 #   lint      tools\build.ps1 -Check: cargo fmt --check, then clippy on all targets (warnings are errors)
+#   licenses  tools\licenses.ps1 -Check: THIRD-PARTY-LICENSES.txt is the same as a new one made from
+#             Cargo.lock and the licence files of the crates (cargo metadata, no build)
 #   selftest  tools\selftest.ps1: checks of the test scripts (the test place refuses folders it must
 #             not remove, run folders are removed only with their marker, one run per place,
 #             DS1 leaves no helper process, unmount.ps1 stops only its own unions, the rules of
@@ -41,7 +43,8 @@
 #             Before a release run -Kills 250. -Issue23 expected: a lost pending delete after a
 #             copy-up or rename (ISSUE-23) does not fail the suite (default: it does), except in a
 #             directed round of RK2.
-#   install   tests\install\run.ps1: the package script, install.ps1 and uninstall.ps1 against a
+#   install   tests\install\run.ps1: the package script, tools\licenses.ps1 -Check (also on changed
+#             copies of the file), install.ps1 and uninstall.ps1 against a
 #             web server on 127.0.0.1, in Windows PowerShell 5.1 and PowerShell 7, with the
 #             release build of this call. It needs no administrator rights, starts no WinFsp
 #             setup and does not change the PATH of the user (it uses a test key). About 2
@@ -52,7 +55,7 @@
 #
 # The script runs every step it can, prints a table at the end and exits with 1 when a step
 # failed. The system step is skipped when the build failed. The names of the passed steps that
-# are automated checks (build, lint, docs, system, install) go to progress.py --checks-passed.
+# are automated checks (build, lint, licenses, docs, system, install) go to progress.py --checks-passed.
 #
 # @relation(REQ-PRJ-03, scope=file)
 param(
@@ -100,6 +103,7 @@ function Skip-Step([string]$Name, [string]$Why) {
 }
 
 $null = Invoke-Step 'lint' 'build.ps1' @('-Check')
+$null = Invoke-Step 'licenses' 'licenses.ps1' @('-Check')
 $null = Invoke-Step 'selftest' 'selftest.ps1' @('-Drive', $Drive)
 if (-not $System) {
     $null = Invoke-Step 'unit' 'test.ps1' @('-Suite', 'unit')
@@ -121,7 +125,7 @@ $null = Invoke-Step 'docs' 'docs.ps1'
 Write-Host ''
 Write-Host '==================== progress ====================' -ForegroundColor Cyan
 $python = Join-Path $Root '.venv\Scripts\python.exe'
-$checks = @($passed | Where-Object { $_ -in 'build', 'lint', 'docs', 'system', 'install' }) -join ','
+$checks = @($passed | Where-Object { $_ -in 'build', 'lint', 'licenses', 'docs', 'system', 'install' }) -join ','
 $progressArgs = @((Join-Path $Tools 'progress.py'), '--check', '--strict', '--checks-passed', $checks)
 if ($System) { $progressArgs += '--require-passing-tests' }
 $start = Get-Date

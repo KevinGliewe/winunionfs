@@ -10,7 +10,8 @@
 #
 # Output (in -OutDir, default dist\, which git ignores):
 #   winunionfs-<version>-windows-x64.zip   winunionfs.exe, LICENSE, README.md, CHANGELOG.md,
-#                                          install.ps1, uninstall.ps1 (no folders in the zip)
+#                                          install.ps1, uninstall.ps1, THIRD-PARTY-LICENSES.txt
+#                                          (no folders in the zip)
 #   install.ps1                            the installer, also as a separate release file
 #   SHA256SUMS.txt                         "<sha256 in lower case>  <name>", one line per file
 #
@@ -84,7 +85,9 @@ $files = @(
     @('README.md', (Join-Path $RepoRoot 'README.md')),
     @('CHANGELOG.md', (Join-Path $RepoRoot 'CHANGELOG.md')),
     @('install.ps1', (Join-Path $RepoRoot 'install.ps1')),
-    @('uninstall.ps1', (Join-Path $RepoRoot 'uninstall.ps1'))
+    @('uninstall.ps1', (Join-Path $RepoRoot 'uninstall.ps1')),
+    # the licence notices of the crates in the program (made by tools\licenses.ps1)
+    @('THIRD-PARTY-LICENSES.txt', (Join-Path $RepoRoot 'THIRD-PARTY-LICENSES.txt'))
 )
 foreach ($f in $files) {
     if (-not (Test-Path -LiteralPath $f[1] -PathType Leaf)) { throw "file for the package is missing: $($f[1])" }
