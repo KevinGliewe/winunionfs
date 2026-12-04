@@ -5,8 +5,8 @@
 #   pwsh -NoProfile -File tools\package.ps1 -Build                 release build first (tools\build.ps1)
 #   pwsh -NoProfile -File tools\package.ps1 -Exe D:\x\winunionfs.exe -OutDir D:\out
 #   pwsh -NoProfile -File tools\package.ps1 -VersionSuffix dev.1a2b3c4d
-#   pwsh -NoProfile -File tools\package.ps1 -ExpectTag v0.1.0      fail when the tag is not v<version>
-#   pwsh -NoProfile -File tools\package.ps1 -ExpectTag v0.1.0 -CheckOnly   only that check, no package
+#   pwsh -NoProfile -File tools\package.ps1 -ExpectTag v0.2.0      fail when the tag is not v<version>
+#   pwsh -NoProfile -File tools\package.ps1 -ExpectTag v0.2.0 -CheckOnly   only that check, no package
 #
 # Output (in -OutDir, default dist\, which git ignores):
 #   winunionfs-<version>-windows-x64.zip   winunionfs.exe, LICENSE, README.md, CHANGELOG.md,

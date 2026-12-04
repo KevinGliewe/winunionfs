@@ -103,7 +103,7 @@ Parameters. `irm | iex` cannot pass parameters, so use this form, or set environ
 variables before the line:
 
 ```powershell
-& ([scriptblock]::Create((irm https://github.com/KevinGliewe/winunionfs/releases/latest/download/install.ps1))) -Version 0.1.0 -NoPathChange
+& ([scriptblock]::Create((irm https://github.com/KevinGliewe/winunionfs/releases/latest/download/install.ps1))) -Version 0.2.0 -NoPathChange
 $env:WINUNIONFS_INSTALL_DIR = 'D:\Tools\WinUnionFs'; irm https://github.com/KevinGliewe/winunionfs/releases/latest/download/install.ps1 | iex
 ```
 

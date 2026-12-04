@@ -6,6 +6,11 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
+The first release. Version 0.1.0 (at the end of this file) was the baseline of 2026-12-03; it
+was never released.
+
 ### Release package, CI release and installer
 
 #### Added
@@ -68,6 +73,10 @@ All notable changes to this project are listed here. The format follows
 
 #### Changed
 
+- The version is 0.2.0 (`Cargo.toml`, `Cargo.lock`), the first release. The change log listed
+  0.1.0 with a date as if it were a release; its heading now says that it was the baseline and
+  was never released. The examples of `-Version` (README, `install.ps1`) and `-ExpectTag`
+  (`tools\package.ps1`) use 0.2.0.
 - After an audit of the repository before it became public (private data, secrets, licences,
   the CI workflow, the public texts; nothing had to be removed): the README starts with a plain
   warning that this is early software, explains the words "gate", "fault build", "teeth" and
@@ -866,7 +875,10 @@ planned: delete-on-close writes no intent.
 - `crash_delete.py` (CD1) writes a FAIL result when the file is gone after the remount, instead
   of stopping with a Python error. So the report says why the check failed.
 
-## [0.1.0] - 2026-12-03
+## 0.1.0 - the baseline of 2026-12-03, never released
+
+This was the state of the code when the repository started. It was never released as a
+package; the first release is 0.2.0.
 
 ### Added
 

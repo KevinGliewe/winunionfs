@@ -6,7 +6,7 @@ members = ["crates/winunionfs"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 # The winfsp and winfsp-sys crates are GPL-3.0, so this program is GPL-3.0 too.
 license = "GPL-3.0-only"

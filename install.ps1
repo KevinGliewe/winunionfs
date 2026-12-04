@@ -13,7 +13,7 @@
 #
 # Use (Windows PowerShell 5.1 or PowerShell 7):
 #   irm https://github.com/KevinGliewe/winunionfs/releases/latest/download/install.ps1 | iex
-#   & ([scriptblock]::Create((irm https://github.com/KevinGliewe/winunionfs/releases/latest/download/install.ps1))) -Version 0.1.0 -NoPathChange
+#   & ([scriptblock]::Create((irm https://github.com/KevinGliewe/winunionfs/releases/latest/download/install.ps1))) -Version 0.2.0 -NoPathChange
 #   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -DryRun
 #
 # Parameters (each one also as an environment variable; a parameter wins). "irm | iex" takes no
