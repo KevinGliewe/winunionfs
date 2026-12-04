@@ -5,6 +5,7 @@
 #   pwsh -NoProfile -File tools\check.ps1 -System     the same plus release build and all system tests
 #   pwsh -NoProfile -File tools\check.ps1 -System -Drive R
 #   pwsh -NoProfile -File tools\check.ps1 -System -Kills 250   (the random-kill suite with more kills)
+#   pwsh -NoProfile -File tools\check.ps1 -System -Open23 expected   (OPEN-23 cases of RK1/RK2 reported, not failed)
 #   pwsh -NoProfile -File tools\check.ps1 -System -TestRoot D:\tests   (another test place)
 #
 # Steps without -System:
@@ -24,9 +25,11 @@
 #             mount, extra, rust, crash, crashwin, kill, watchfault, disturb); it also writes the StrictDoc test reports
 #             in docs\test-reports. The branches of the test unions go to the test place outside the
 #             repository (-TestRoot, see tools\test.ps1). The drive letter (-Drive, default T) must be free. -Kills sets
-#             the number of kills of the random-kill suite (default 20, about 15 s). The 20 kills
-#             are a smoke test: they missed a build without the SetDelete journal write that
-#             250 kills found (OPEN-24). Before a release run -Kills 250.
+#             the number of random kills of the random-kill suite (RK1, default 20); the suite also
+#             runs 32 rounds that end at named crash points from a fixed seed (RK2); together about
+#             30 s. Each M1 fix taken out was found by RK1 or RK2 at these defaults (OPEN-24).
+#             Before a release run -Kills 250. -Open23 expected: a lost pending delete after a
+#             copy-up or rename (OPEN-23) does not fail the suite (default: it does).
 #   progress  also --require-passing-tests: each "Verified" requirement needs a passing test
 #             result and no failed one, or (when its VERIFICATION names an automated check)
 #             that check passed in this call
@@ -40,6 +43,7 @@ param(
     [switch]$System,
     [string]$Drive = 'T',
     [ValidateRange(1, 100000)][int]$Kills = 20,
+    [ValidateSet('violation', 'expected')][string]$Open23 = 'violation',
     [string]$TestRoot = ''
 )
 
@@ -86,7 +90,7 @@ if (-not $System) {
 } else {
     # test.ps1 -Suite all runs the unit tests too.
     if (Invoke-Step 'build' 'build.ps1' -FailOnWarning) {
-        $testArgs = @('-Suite', 'all', '-Drive', $Drive, '-NoBuild', '-Kills', "$Kills")
+        $testArgs = @('-Suite', 'all', '-Drive', $Drive, '-NoBuild', '-Kills', "$Kills", '-Open23', $Open23)
         if ($TestRoot) { $testArgs += @('-TestRoot', $TestRoot) }
         $null = Invoke-Step 'system' 'test.ps1' $testArgs
     } else {

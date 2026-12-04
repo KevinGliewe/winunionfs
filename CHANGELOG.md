@@ -6,6 +6,105 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Milestone M1: integration of OPEN-17, OPEN-23, OPEN-24 and the re-check of OPEN-29
+
+#### Fixed (test scripts)
+
+- DS1 (`disturb_checks.py`) left its union mounted when it was killed right after the mount
+  answered (5 of 5 tries in the re-check): the union was put in the job object only after the
+  mount. The script now puts itself in the job before it starts any child.
+- `tools/unmount.ps1` (which `test.ps1` calls for an old run folder) ended any process that a
+  state file named when its exe path matched, also a later union of the same exe with a reused
+  PID. `tools/mount.ps1` now records the start time of the process; `unmount.ps1` leaves a
+  process alone when the start time differs or is missing, or when the process is not a
+  `winunionfs*.exe`, and runs `--stop` with the exe of the running process.
+- A kill of `tools/test.ps1` freed the lock on the test place while its python and union went
+  on (a next run then removed their run folder under them). Started with `pwsh -File`,
+  `test.ps1` now puts itself in a kill-on-close job object, so those processes end with it.
+- `test.ps1` took the lock on the test place only after a build; it now takes it first, so a
+  second run stops at once as documented.
+- A run folder that is a junction was followed when its target held a run marker; it is now
+  refused. The old `.work\runs` tree is removed only when it holds nothing but the old run
+  folders (before: on every mount run, whatever it held).
+- `tools/selftest.ps1`: 47 checks (before 31). New cases that only one rule refuses (a file, the
+  root of a share, an empty folder of the user, a place with a marker above a scratch
+  repository, a run folder in a place without its marker), a run folder that is a junction, the
+  old run tree, `test.ps1` against a held lock, a hard kill of `test.ps1` (P8), DS1 killed after
+  its drive answers (P9, mounts scratch branches), and `unmount.ps1` against dummy processes
+  (P10). With each of these fixes or rules taken out one at a time the self-test failed (12 of
+  12); before, it missed 7 of 16.
+
+#### Changed
+
+- RK2 also ends rounds at the three crash points of OPEN-23 (16 points); `tools/test.ps1` runs 32
+  rounds by default (each point twice). The first 13 rounds are the same as before. Against the
+  exe with these points but without the OPEN-23 fix, RK2 found 4 lost pending deletes in 32
+  rounds. RK1 and RK2 are also linked to OPEN-23.
+- OPEN-24 is Verified: with the OPEN-23 fix, 6 runs of 250 kills (seeds 1001, 2002, 3003, 4111,
+  5222, 6333) had 0 violations of any class, with OPEN-23 counted as a violation (about 165 s per
+  run). The suite `kill` with the gate defaults takes about 30 s.
+
+#### Added
+
+- OPEN-17: 37 new unit tests of the union logic (`src/union/logic_tests.rs`: lookup, branch
+  priority, whiteouts, opaque markers, copy-up, rename planning) on real branch folders, without
+  WinFsp; 103 unit tests in all. `tools/coverage.ps1` measures the coverage of the unit tests
+  (needs the rustup component `llvm-tools`): lines of `src/union.rs` 71.7 % before these tests,
+  92.2 % (1281 of 1390) now; `src/journal.rs` 96.5 %.
+- OPEN-31 (filed): a lookup finds a lower entry below a name that a higher branch has as a file,
+  although the listing does not show it. Found by a unit test of OPEN-17; not fixed.
+
+### Milestone M1: a pending delete survives a kill while its entry moves (OPEN-23)
+
+#### Fixed
+
+- OPEN-23: a delete asked for with SetDelete while a handle stayed open could be lost after a
+  kill when the entry was copied up (a write, a size or attribute change, a write to a named
+  stream of a lower file) or renamed meanwhile. The intent named the entry as it was before the
+  move, so the next mount found another entry, or none, and kept it. Reproduced before the fix
+  with new crash points: 21 of 99 runs of the new unit test and 11 of 26 runs of the new checks
+  CW15 to CW17 lost the delete; for a copy-up through a named stream the intent stayed wrong
+  until the handle closed, so any kill in that time lost the delete. No run deleted an entry
+  that nobody asked to delete. Now, before each move of a copy-up or a rename, the journal gets a
+  line with the identity of the entry after the move (file ID and name); the next mount checks
+  each identity in the same strict way and finishes the delete only when exactly one of them is
+  the entry on disk. A delete taken back before, or an entry replaced by hand after the kill,
+  is not deleted (checked at each crash point).
+- A write to a named stream of a lower file copies the file up, but an open handle of the main
+  file kept using the lower file. A later write through that handle copied the lower file over
+  the upper copy, and what was written to the stream was lost. The node of the main file now
+  switches to the upper copy (unit test `a_stream_write_survives_a_later_write_to_the_main_file`).
+
+#### Added
+
+- Journal line `A <seq> U <file-id> <path>`: one more identity of an open delete intent
+  (REQ-FMT-05). Older builds ignore it: they see only the `I` line, and their identity check can
+  then only refuse the delete (checked by hand with the exe built before this change); the C++
+  program removes the journal with the temp folder, as before.
+- Crash points `copyup.after-move`, `copyup.stream.after-move` and `rename.before-rekey`.
+- Tests: 5 unit tests (the OPEN-23 cases with 99 kills, the repair with more identities, the
+  stream write above, two for the `A` line of the journal) and the crash-window checks CW15
+  (copy-up), CW16 (copy-up through a named stream, also a hard kill after the write) and CW17
+  (rename through the open handle).
+
+#### Changed
+
+- A lower-only folder whose delete is pending is copied up through the temp folder (made there,
+  then moved into place), so its file ID is recorded before it appears. Without a pending delete
+  the copy-up is as before.
+
+#### Speed
+
+Measured on 2026-12-04 on drive T: (upper and one lower branch on the same NTFS disk), the exe
+built from 0cce605 against this build, 8 rounds in alternating order, one mount per exe and
+round, while other test runs used the machine. Median of the 8 paired ratios (this build /
+0cce605), smallest and largest: stat 3000 lower files 1.014 (0.879 to 1.219); open, read and
+close 2000 lower files of 100 bytes 0.979 (0.919 to 1.022); create 1000 files 1.012 (0.925 to
+1.061); rename 500 upper files 0.998 (0.753 to 1.045); first rename of 500 lower-only files
+1.008 (0.874 to 1.320); first write to 500 lower-only files 1.003 (0.978 to 1.032). No change
+outside the noise: without a pending delete the new code reads one field of the node, and a
+rename looks up the node table once more.
+
 ### Milestone M1, first part: crash consistency (OPEN-01 to OPEN-04)
 
 When the WinUnionFs process is killed at any moment, the next mount shows, for each change, the
@@ -131,7 +230,7 @@ main lost 2 deletes that had returned success in 60 kills (seed 1).
 
 OPEN-21 (stream deletes, and a kill between the CloseHandle of the last handle of a file whose
 delete-on-close is pending and the end of the Cleanup that deletes it), OPEN-23 (a pending delete whose entry is moved at the moment of the
-kill), OPEN-24 (a stronger random-kill test), OPEN-25 (journal writes under the node table
+kill; fixed later in M1, see above), OPEN-24 (a stronger random-kill test), OPEN-25 (journal writes under the node table
 lock), OPEN-26 (file IDs on non-NTFS upper branches), OPEN-27 (creates in a folder with a
 pending delete). OPEN-28 (a delete-on-close intent without a Cleanup for every handle) is not
 planned: delete-on-close writes no intent.
@@ -214,6 +313,45 @@ planned: delete-on-close writes no intent.
   the repository through other path forms, DS1 leaves no helper process).
 - OPEN-29 is Implemented, not Verified: the full check with a reader on the repository passed
   10 of 10 times only by hand.
+
+### Milestone M1: a stronger random-kill test (OPEN-24)
+
+#### Changed
+
+- RK1 (`tests/system/random_kill.py`, suite `kill`) now runs 4 worker threads, each in its own
+  zone folder. New changes: truncates, attribute changes (read-only, hidden, system) and time
+  changes of lower-only files; deletes of folders that hold whiteout or opaque markers; case-only
+  folder renames; SetDelete(true) on a handle that stays open, then maybe a write, truncate,
+  attribute or time change, renames or a write to a named stream through that handle, and maybe
+  SetDelete(false); FILE_FLAG_DELETE_ON_CLOSE alone and behind a second handle; handles without
+  FILE_SHARE_DELETE (the delete, delete-on-close open or rename must be refused). It also kills
+  the process during the mount-time repair, and makes fresh branches every 5 rounds.
+- The model follows the lists "guaranteed" and "not guaranteed" of the section "Crash
+  consistency": a delete-on-close delete is done only when the last CloseHandle returned before
+  the kill (OPEN-21 (b) allowed); stream deletes are not done (OPEN-21 (a)). It compares the
+  read-only, hidden and system attributes and the last write time of files as well as names and
+  content. Violations are classified (hidden, two-names, lost, open23, missing, attrs, other,
+  lower-changed) and print the seed, the kill number and the last operations of each thread.
+  The result says how many kills ended a request in flight (RK1: 19 of 20 in a gate run; before:
+  32 % of the kills).
+- New: RK2, a fixed-seed part of the suite: rounds that end at the named crash points
+  (`--test-crash-at`), with the operations that reach each point weighted more. Random kills hit
+  the short windows of three M1 fixes too rarely; RK2 found every M1 fix taken out within 26
+  rounds (teeth check in OPEN-24, with the 13 crash points of that time). Since the integration
+  with OPEN-23 it runs 32 rounds: each of the 16 crash points twice. The suite `kill` takes
+  about 30 s with its defaults.
+- `tools/test.ps1`: `-KillPoints N` (RK2 rounds, default 32) and `-Open23 violation|expected`;
+  `tools/check.ps1`: `-Open23`. A lost pending delete after a copy-up or rename of its entry
+  (OPEN-23) fails the suite by default.
+- `mountctl.py`: `Mount.start(wait=False)` starts the process without waiting for the mount.
+
+#### Found
+
+- On the code before the OPEN-23 fix RK1 found its cases: in 3 runs of 250 kills, 52 lost
+  pending deletes, 44 after a write to a named stream of a lower-only file and 8 with a rename,
+  attribute or time change in flight at the kill; no violation of another class. With the fix
+  (section OPEN-23 above) the suite passes with its default (see the integration section at the
+  top).
 
 ### Added
 

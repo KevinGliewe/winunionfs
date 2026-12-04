@@ -47,8 +47,10 @@ class Mount:
                 raise MountError(f"drive {self.drive} is still in use")
             time.sleep(0.02)
 
-    def start(self, extra=None, timeout=30.0):
-        """Mounts; `extra` replaces the extra options for this start only."""
+    def start(self, extra=None, timeout=30.0, wait=True):
+        """Mounts; `extra` replaces the extra options for this start only. With wait=False it
+        returns at once after the process started (random_kill.py kills it during the mount-time
+        repair)."""
         if self.proc and self.proc.poll() is None:
             raise MountError("already running")
         self.wait_drive_free()
@@ -61,6 +63,8 @@ class Mount:
         args += ["--log", self.log] + list(self.extra if extra is None else extra)
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                      creationflags=CREATE_NO_WINDOW)
+        if not wait:
+            return self
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             if self.proc.poll() is not None:

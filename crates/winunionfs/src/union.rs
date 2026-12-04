@@ -420,21 +420,38 @@ impl Union {
     /// check makes the repair safe when the branches were changed between the crash and this
     /// mount, and it makes the repair idempotent: a delete that is complete on disk is `Gone`
     /// or `Changed` the second time.
-    /// @relation(REQ-CRASH-06)
+    ///
+    /// An intent can name more than one identity (`A` lines, written before a copy-up or a
+    /// rename moved the entry, OPEN-23). Each one is checked in the same strict way; the delete
+    /// is finished only when exactly one of them is the entry on disk. Two at once cannot come
+    /// from the union's own steps (an upper file ID is at one name only, and a lower-only
+    /// identity needs a name without an upper entry); only a change by hand can make them, and
+    /// then nothing is deleted.
+    /// @relation(REQ-CRASH-06, OPEN-23)
     pub fn finish_intent(&self, g: &MetaGuard, it: &journal::Intent) -> Repair {
-        let key = &it.path;
-        if wstr::is_root(key) || wstr::is_meta_rel(rel(key)) || key.contains(&wstr::COLON) {
-            return Repair::Changed;
+        let mut found: Option<(&[u16], Hit)> = None;
+        let mut seen: Vec<(Ident, W)> = Vec::new();
+        let mut result = Repair::Gone;
+        for (ident, key) in it.candidates() {
+            if seen.iter().any(|(i, k)| *i == ident && iequals(k, key)) {
+                continue; // the same identity again (another case of the same name)
+            }
+            seen.push((ident, key.to_vec()));
+            match self.intent_entry(ident, key) {
+                Ok(hit) => {
+                    if found.is_some() {
+                        log!("repair: delete intent {} names more than one entry; nothing is deleted", it.seq);
+                        return Repair::Changed;
+                    }
+                    found = Some((key, hit));
+                }
+                Err(Repair::Gone) => {}
+                Err(r) => result = r,
+            }
         }
-        let Some(hit) = self.lookup(key) else { return Repair::Gone };
-        let ureal = self.real_of(0, key);
-        let upper_now = win::get_attr(&ureal);
-        let same = match it.ident {
-            Ident::Upper(id) => upper_now.is_some() && win::file_index(&ureal) == Some(id),
-            Ident::Lower => upper_now.is_none() && hit.branch != 0,
-        };
-        if !same {
-            return Repair::Changed;
+        let Some((key, hit)) = found else { return result };
+        if key != it.path.as_slice() {
+            log!("repair: delete intent {}: the entry is {} now", it.seq, wstr::s(key));
         }
         if hit.is_dir() && self.dir_has_visible_children(key) {
             return Repair::NotEmpty;
@@ -446,6 +463,22 @@ impl Union {
                 Repair::Failed
             }
         }
+    }
+
+    /// The visible entry `key` when it has the identity `ident`; else `Gone` (the name is not
+    /// visible) or `Changed` (it is another entry, or a name the repair must never touch).
+    fn intent_entry(&self, ident: Ident, key: &[u16]) -> Result<Hit, Repair> {
+        if wstr::is_root(key) || wstr::is_meta_rel(rel(key)) || key.contains(&wstr::COLON) {
+            return Err(Repair::Changed);
+        }
+        let hit = self.lookup(key).ok_or(Repair::Gone)?;
+        let ureal = self.real_of(0, key);
+        let upper_now = win::get_attr(&ureal);
+        let same = match ident {
+            Ident::Upper(id) => upper_now.is_some() && win::file_index(&ureal) == Some(id),
+            Ident::Lower => upper_now.is_none() && hit.branch != 0,
+        };
+        if same { Ok(hit) } else { Err(Repair::Changed) }
     }
 
     // ---------------------------------------------------------------- delete intents
@@ -508,6 +541,44 @@ impl Union {
             }
             None => log!("delete intent of {} not updated, no file ID", wstr::s(&s.key)),
         }
+    }
+
+    /// Adds one more identity to the open delete intent of a node (an `A` line of the journal),
+    /// before a copy-up or a rename moves the node's entry to it (OPEN-23). The caller holds a
+    /// lock of the node, so the intent cannot be closed meanwhile. Nothing to do without an
+    /// intent. When the line cannot be written, a kill during the move can lose the delete, as
+    /// for any journal write that fails (logged).
+    fn intent_also(&self, s: &NodeState, ident: Ident, path: &[u16]) {
+        if s.intent == 0 {
+            return;
+        }
+        let Some(mut j) = self.journal() else { return };
+        if let Err(e) = j.also(s.intent, ident, path) {
+            log!("journal write failed for {}: {}", wstr::s(path), e);
+        }
+    }
+
+    /// `intent_also` with the file ID of the file or folder at `real` (a copy in the temp folder
+    /// that is about to move into place, or the upper entry that a rename is about to move; a move
+    /// on the same volume keeps the file ID), once for each name in `names`.
+    fn intent_also_copy(&self, s: &NodeState, real: &[u16], names: &[&[u16]]) {
+        if s.intent == 0 {
+            return;
+        }
+        match win::file_index(real) {
+            Some(id) => {
+                for p in names {
+                    self.intent_also(s, Ident::Upper(id), p);
+                }
+            }
+            None => log!("delete intent of {} not updated before a move, no file ID of {}", wstr::s(&s.key), wstr::s(real)),
+        }
+    }
+
+    /// The open node of the main file or folder `key`, if there is one.
+    fn open_node(&self, key: &[u16]) -> Option<Arc<Node>> {
+        let nodes = self.nodes.lock();
+        nodes.get(&upper(key)).filter(|e| !e.node.st.read().deleted).map(|e| e.node.clone())
     }
 
     /// SetDelete: `on` = the program asks for the delete (SetFileInformation with the delete
@@ -1192,6 +1263,14 @@ impl Union {
     /// copy src_real to upper at dst_upath (atomic via temp + rename)
     /// @relation(REQ-COW-01)
     pub fn copy_file_to_upper(&self, g: &MetaGuard, src_real: &[u16], dst_upath: &[u16], with_data: bool, replace: bool) -> R<()> {
+        let tmp = self.copy_to_tmp(g, src_real, dst_upath, with_data)?;
+        self.place_tmp(&tmp, src_real, dst_upath, with_data, replace)
+    }
+
+    /// The first part of a copy-up: the complete copy in the temp folder (the parent folders of
+    /// `dst_upath` are made in upper). Returns the temp path. Between this and `place_tmp` the
+    /// caller can read the file ID of the copy (a move keeps it).
+    fn copy_to_tmp(&self, g: &MetaGuard, src_real: &[u16], dst_upath: &[u16], with_data: bool) -> R<W> {
         let sd = win::get_attr_err(src_real).map_err(w32)?;
         self.ensure_upper_dir(g, &wstr::parent(dst_upath))?;
         let tmp = self.new_tmp(g);
@@ -1218,12 +1297,18 @@ impl Union {
         if let Err(e) = Self::set_basic_by_path(&tmp, attrs, sd.ctime, sd.atime, sd.mtime) {
             log!("copy-up attrs failed {}: {}", wstr::s(&tmp), e);
         }
+        Ok(tmp)
+    }
+
+    /// The second part of a copy-up: moves the temp copy into place in one step (removes it
+    /// when the move fails).
+    fn place_tmp(&self, tmp: &[u16], src_real: &[u16], dst_upath: &[u16], with_data: bool, replace: bool) -> R<()> {
         let dst = self.real_of(0, dst_upath);
         crash::point("copyup.after-temp");
         self.invalidate_cache();
-        if let Err(e) = Self::move_replace(&tmp, &dst, replace) {
-            let _ = win::set_file_attributes(&tmp, win::FILE_ATTRIBUTE_NORMAL);
-            let _ = win::delete_file(&tmp);
+        if let Err(e) = Self::move_replace(tmp, &dst, replace) {
+            let _ = win::set_file_attributes(tmp, win::FILE_ATTRIBUTE_NORMAL);
+            let _ = win::delete_file(tmp);
             return Err(io(e));
         }
         vlog!("copy-up{} {} -> {}", if with_data { "" } else { "(no data)" }, wstr::s(src_real), wstr::s(dst_upath));
@@ -1247,11 +1332,26 @@ impl Union {
     }
     /// The copy-up itself. The new upper handle is in place before the old lower handle closes, so
     /// open views of the file keep working.
-    /// @relation(REQ-COW-01, REQ-COW-04, REQ-COW-06)
+    ///
+    /// A pending delete (OPEN-23): before the copy moves into place, its file ID is written as
+    /// one more identity of the node's delete intent (`intent_also_copy`); after the move the
+    /// intent is written again with only the new identity. A named stream copies its main file
+    /// up: the node of the main file, when one is open, then switches to the upper copy too, and
+    /// its intent follows in the same way.
+    /// @relation(REQ-COW-01, REQ-COW-04, REQ-COW-06, OPEN-23)
     fn ensure_upper_locked(&self, g: &MetaGuard, n: &Node, with_data: bool) -> R<()> {
         if !self.has_rw {
             return Err(nt(st::MEDIA_WRITE_PROTECTED));
         }
+        // the main file's node is looked up before any node lock is taken (the node table lock
+        // always comes first)
+        let main_node = if n.stream.is_empty() {
+            None
+        } else {
+            let key = n.key();
+            self.open_node(&key[..key.len() - n.stream.len()]).filter(|m| !m.is_dir)
+        };
+        let mut ms = main_node.as_ref().map(|m| m.st.write());
         let mut s = n.st.write();
         if s.deleted {
             return Err(nt(st::FILE_DELETED));
@@ -1261,28 +1361,109 @@ impl Union {
         }
         let main_key = s.key[..s.key.len() - n.stream.len()].to_vec();
         if n.is_dir {
-            self.ensure_upper_dir(g, &s.key)?;
+            if s.intent != 0 && win::get_attr(&self.real_of(0, &s.key)).is_none() {
+                let key = s.key.clone();
+                self.copy_up_dir_for_intent(g, &s, &key, &[&key])?;
+            } else {
+                self.ensure_upper_dir(g, &s.key)?;
+            }
         } else {
             if n.stream.is_empty() {
                 // (verifier fix) the upper copy takes the file name's case from the lower file on
                 // disk, not from the opener's request path (opening Q.TXT must not rename q.txt)
                 let dst = with_disk_case(&s.key, &s.real);
-                self.copy_file_to_upper(g, &s.real, &dst, with_data, true)?;
+                let tmp = self.copy_to_tmp(g, &s.real, &dst, with_data)?;
+                if s.intent != 0 {
+                    self.intent_also_copy(&s, &tmp, &[&s.key]);
+                }
+                self.place_tmp(&tmp, &s.real, &dst, with_data, true)?;
             } else if win::get_attr(&self.real_of(0, &main_key)).is_none() {
                 // copy up the whole main file (with all its streams)
                 let src = self.real_of(s.branch, &main_key);
                 let dst = with_disk_case(&main_key, &src);
-                self.copy_file_to_upper(g, &src, &dst, true, true)?;
+                let tmp = self.copy_to_tmp(g, &src, &dst, true)?;
+                if let Some(m) = ms.as_deref().filter(|m| m.intent != 0 && !m.deleted && m.branch != 0) {
+                    self.intent_also_copy(m, &tmp, &[&m.key]);
+                }
+                self.place_tmp(&tmp, &src, &dst, true, true)?;
+                crash::point("copyup.stream.after-move");
+                if let Some(m) = ms.as_deref_mut() {
+                    self.follow_copy_up(m);
+                }
             }
+            drop(ms.take());
             let (f, wr) = Self::open_best(&self.real_of(0, &s.key), true).map_err(w32)?;
             s.file = Some(f); // the old handle is closed here, after the new one is in place
             s.writable = wr;
         }
+        crash::point("copyup.after-move");
         s.branch = 0;
         s.real = self.real_of(0, &s.key);
         s.file_id = 0;
-        // a pending delete now removes the upper copy: record its file ID
+        // a pending delete now removes the upper copy: record only its file ID
         self.relog_intent(&s);
+        Ok(())
+    }
+
+    /// The node of a main file whose upper copy a named stream has just made: the node now uses
+    /// that copy (a later copy-up of the node would copy the lower file over it and lose what was
+    /// written to the stream), and its delete intent names only the copy.
+    fn follow_copy_up(&self, m: &mut NodeState) {
+        if m.deleted || m.branch == 0 {
+            return;
+        }
+        let real = self.real_of(0, &m.key);
+        if m.file.is_some() {
+            match Self::open_best(&real, true) {
+                Ok((f, wr)) => {
+                    m.file = Some(f);
+                    m.writable = wr;
+                }
+                Err(e) => {
+                    // the node stays on the lower file; its intent keeps both identities
+                    log!("reopen after a stream copy-up failed {}: {}", wstr::s(&real), e);
+                    return;
+                }
+            }
+        }
+        m.branch = 0;
+        m.real = real;
+        m.file_id = 0;
+        self.relog_intent(m);
+    }
+
+    /// Copy-up of a lower-only folder whose node has an open delete intent (OPEN-23): the folder
+    /// is made in the temp folder with the attributes and times of the lower one, its file ID is
+    /// written as one more identity of the intent (for each name in `names`), and then it moves
+    /// into place in one step. Without an intent, `ensure_upper_dir` makes the folder in place
+    /// (cheaper, and there is nothing to record).
+    fn copy_up_dir_for_intent(&self, g: &MetaGuard, s: &NodeState, key: &[u16], names: &[&[u16]]) -> R<()> {
+        self.ensure_upper_dir(g, &wstr::parent(key))?;
+        let lower = self.lookup(key).filter(|h| h.is_dir() && h.branch != 0).ok_or_else(|| nt(st::OBJECT_PATH_NOT_FOUND))?;
+        let dst = self.real_of(0, &with_disk_case(key, &lower.real));
+        let tmp = self.new_tmp(g);
+        if let Err(e) = win::create_directory(&tmp, None) {
+            if e.raw_os_error() != Some(ERROR_PATH_NOT_FOUND as i32) {
+                return Err(io(e));
+            }
+            let _ = win::create_directory(&self.tmp_dir(), None);
+            win::create_directory(&tmp, None).map_err(io)?;
+        }
+        let attrs = lower.data.attrs & !win::FILE_ATTRIBUTE_REPARSE_POINT;
+        if let Err(e) = Self::set_basic_by_path(&tmp, attrs, lower.data.ctime, lower.data.atime, lower.data.mtime) {
+            log!("copy-up dir attrs failed {}: {}", wstr::s(&tmp), e);
+        }
+        self.intent_also_copy(s, &tmp, names);
+        crash::point("copyup.after-temp");
+        self.invalidate_cache();
+        if let Err(e) = win::move_file(&tmp, &dst, false) {
+            let _ = win::remove_directory(&tmp);
+            if win::get_attr(&dst).is_some_and(|d| d.is_dir()) {
+                return Ok(()); // made by someone else meanwhile; the view is the same
+            }
+            return Err(io(e));
+        }
+        vlog!("copy-up dir {} (pending delete)", wstr::s(key));
         Ok(())
     }
     pub fn ensure_writable(&self, n: &Node) -> R<()> {
@@ -1479,7 +1660,7 @@ impl Union {
 
     /// Renames through the union: lower entries are copied up (under the old name), the old name
     /// gets a whiteout, and one move gives the entry its new name.
-    /// @relation(REQ-COW-02, REQ-COW-03, REQ-COW-07, REQ-CRASH-01, REQ-CRASH-02, REQ-CRASH-03)
+    /// @relation(REQ-COW-02, REQ-COW-03, REQ-COW-07, REQ-CRASH-01, REQ-CRASH-02, REQ-CRASH-03, OPEN-23)
     pub fn rename(&self, from: &[u16], to: &[u16], replace_if_exists: bool) -> R<()> {
         if !self.has_rw {
             return Err(nt(st::MEDIA_WRITE_PROTECTED));
@@ -1521,13 +1702,30 @@ impl Union {
         // view), then the old name gets its whiteout (no change either, the upper entry wins),
         // then ONE move takes the entry to the new name. A kill before the move shows the old
         // state, a kill after it the new state.
+        //
+        // A pending delete on the entry (OPEN-23): before each move (of the copy into place, of
+        // the entry to the new name) its intent gets the identity of the entry after that move
+        // (an `A` line); the re-key below writes the intent again with only the new identity. So
+        // the next mount after a kill finds the entry under one of the identities.
+        let pending = self.open_node(from).filter(|n| n.st.read().intent != 0);
+        let also = |real: &[u16], names: &[&[u16]]| {
+            if let Some(n) = &pending {
+                self.intent_also_copy(&n.st.read(), real, names);
+            }
+        };
         if src.is_dir() {
+            if let Some(n) = pending.as_ref().filter(|_| win::get_attr(&self.real_of(0, from)).is_none()) {
+                // a lower-only folder: made in upper through the temp folder, so that its file
+                // ID is recorded before it appears
+                self.copy_up_dir_for_intent(&g, &n.st.read(), from, &[from])?;
+            }
             if lower_had_old {
                 self.copy_up_tree(&g, from)?
             } else {
                 self.ensure_upper_dir(&g, from)?
             }
             let u_old = self.real_of(0, from);
+            also(&u_old, &[to]);
             if same_name {
                 // case-only rename: the opaque marker first (the upper copy is complete), so the
                 // markers below can go without bringing back deleted lower children
@@ -1550,18 +1748,25 @@ impl Union {
         } else if same_name {
             // case-only rename of a file: one step
             if src.branch == 0 {
-                Self::move_replace(&self.real_of(0, from), &u_new, false).map_err(io)?;
+                let u_old = self.real_of(0, from);
+                also(&u_old, &[to]);
+                Self::move_replace(&u_old, &u_new, false).map_err(io)?;
             } else {
-                self.copy_file_to_upper(&g, &src.real, to, true, true)?;
+                let tmp = self.copy_to_tmp(&g, &src.real, to, true)?;
+                also(&tmp, &[to]);
+                self.place_tmp(&tmp, &src.real, to, true, true)?;
             }
         } else {
             if src.branch != 0 {
                 // a lower-only file: copy it up under its OLD name first
                 let dst = with_disk_case(from, &src.real);
-                self.copy_file_to_upper(&g, &src.real, &dst, true, false)?;
+                let tmp = self.copy_to_tmp(&g, &src.real, &dst, true)?;
+                also(&tmp, &[from]);
+                self.place_tmp(&tmp, &src.real, &dst, true, false)?;
                 crash::point("rename.after-copyup");
             }
             let u_old = self.real_of(0, from);
+            also(&u_old, &[to]);
             self.move_to_new_name(&g, &rel_old, lower_had_old, &u_old, &u_new, repl)?;
             if lower_had_old {
                 self.finish_whiteout(&g, &rel_old);
@@ -1575,6 +1780,7 @@ impl Union {
             }
         }
 
+        crash::point("rename.before-rekey");
         // re-key open nodes; each key changes under that node's write lock
         let u_from = upper(from);
         let u_to = upper(to);
@@ -1722,5 +1928,7 @@ pub fn delete_tree(dir: &[u16]) {
 
 #[cfg(test)]
 mod crash_tests;
+#[cfg(test)]
+mod logic_tests;
 #[cfg(test)]
 mod tests;

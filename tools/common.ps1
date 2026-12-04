@@ -306,6 +306,13 @@ function Get-RunDir([string]$Place, [string]$Name) {
 function Test-RunDir([string]$Place, [string]$Name) {
     $dir = Get-RunDir $Place $Name
     if (-not (Test-Path -LiteralPath $dir)) { return $false }
+    # A run folder that is a link (junction, symbolic link) is never ours: test.ps1 makes plain
+    # folders. A marker in the target of the link must not make the target removable.
+    $item = Get-Item -LiteralPath $dir -Force
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $item.PSIsContainer) {
+        throw ("the run folder $dir is a link (junction or symbolic link) or not a folder, so nothing in it is removed. " +
+            'Remove the link by hand, or choose another test place with -TestRoot.')
+    }
     if (Test-Path -LiteralPath (Join-Path $dir $TestRunMarker) -PathType Leaf) { return $true }
     throw ("the folder $dir is not a run folder of tools\test.ps1 (it has no marker file $TestRunMarker), so it is not " +
         'removed. Move it away, or choose another test place with -TestRoot.')
@@ -342,6 +349,57 @@ function New-RunDir([string]$Place, [string]$Name) {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     Set-Content -LiteralPath (Join-Path $dir $TestRunMarker) -Encoding utf8 -Value 'Run folder of tools\test.ps1 (WinUnionFs); removed by the next run.'
     return $dir
+}
+
+# Earlier versions kept the run folders in <repo>\.work\runs. Removes that tree, but only when it
+# still looks like the old layout: nothing but plain folders with a suite's name. Anything else
+# (a file, another folder, a link) keeps the whole tree. Returns a line for the output, or $null.
+function Remove-OldRunsTree([string]$OldRuns) {
+    if (-not $OldRuns -or -not $OldRuns.Trim() -or -not (Test-Path -LiteralPath $OldRuns -PathType Container)) { return $null }
+    $items = @(Get-ChildItem -LiteralPath $OldRuns -Force)
+    $foreign = @($items | Where-Object { -not $_.PSIsContainer -or $_.Name -notin $TestRunNames -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+    if ((Get-Item -LiteralPath $OldRuns -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { $foreign += 'the folder itself is a link' }
+    if ($foreign.Count) { return "note: the old run folder $OldRuns was left as it is: it holds something that a test run did not make ($(@($foreign)[0]))" }
+    Remove-Item -LiteralPath $OldRuns -Recurse -Force -ErrorAction Stop
+    return "removed the old run folder $OldRuns"
+}
+
+# Puts this process in a job object that ends every process in it when this process ends (also
+# when it is killed): the children that tools\test.ps1 starts (python, winunionfs.exe) are then
+# in the job from their start and cannot outlive the run and its lock on the test place. Returns
+# $null, or the reason why it could not be done.
+function Join-KillOnCloseJob {
+    if (-not ('WinUnionFs.KillJob' -as [type])) {
+        Add-Type -Namespace WinUnionFs -Name KillJob -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct BasicLimits {
+    public long PerProcessUserTimeLimit; public long PerJobUserTimeLimit; public uint LimitFlags;
+    public UIntPtr MinimumWorkingSetSize; public UIntPtr MaximumWorkingSetSize; public uint ActiveProcessLimit;
+    public UIntPtr Affinity; public uint PriorityClass; public uint SchedulingClass; }
+[StructLayout(LayoutKind.Sequential)] public struct IoCounters { public ulong R, W, O, RB, WB, OB; }
+[StructLayout(LayoutKind.Sequential)] public struct ExtLimits {
+    public BasicLimits Basic; public IoCounters Io; public UIntPtr ProcessMemoryLimit; public UIntPtr JobMemoryLimit;
+    public UIntPtr PeakProcessMemoryUsed; public UIntPtr PeakJobMemoryUsed; }
+[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateJobObjectW(IntPtr sa, string name);
+[DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr job, int cls, ref ExtLimits info, uint len);
+[DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr proc);
+[DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+static IntPtr held = IntPtr.Zero;   // never closed: the job ends with this process
+public static int JoinCurrent() {
+    if (held != IntPtr.Zero) return 0;
+    IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
+    if (job == IntPtr.Zero) return Marshal.GetLastWin32Error();
+    ExtLimits info = new ExtLimits();
+    info.Basic.LimitFlags = 0x2000;   // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if (!SetInformationJobObject(job, 9, ref info, (uint)Marshal.SizeOf(typeof(ExtLimits)))) return Marshal.GetLastWin32Error();
+    if (!AssignProcessToJobObject(job, GetCurrentProcess())) return Marshal.GetLastWin32Error();
+    held = job;
+    return 0;
+}
+'@
+    }
+    $err = [WinUnionFs.KillJob]::JoinCurrent()
+    if ($err) { return "the job object could not be set up (Windows error $err)" }
+    return $null
 }
 
 # Runs a native command and stops when it fails.

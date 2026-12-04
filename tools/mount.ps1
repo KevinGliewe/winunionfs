@@ -81,7 +81,11 @@ $quoted = $mountArgs | ForEach-Object { if ($_ -match '[\s"]') { '"' + $_ + '"' 
 # No -Redirect*: the child would inherit our pipes and keep the caller waiting.
 $p = Start-Process -FilePath $Exe -ArgumentList $quoted -WindowStyle Hidden -PassThru
 $null = $p.Handle   # keep the handle, so that ExitCode can be read after the process ends
-$record = [ordered]@{ Pid = $p.Id; Exe = $Exe; Log = $log; Drive = $Drive; Folder = $Folder; Started = (Get-Date).ToString('s') }
+# StartTicks (the start time of the process, UTC ticks) lets unmount.ps1 tell this process from a
+# later one that got the same PID, also when that one runs the same exe.
+$startTicks = 0
+try { $startTicks = $p.StartTime.ToUniversalTime().Ticks } catch { }
+$record = [ordered]@{ Pid = $p.Id; StartTicks = $startTicks; Exe = $Exe; Log = $log; Drive = $Drive; Folder = $Folder; Started = (Get-Date).ToString('s') }
 $record | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $StateDir "pid-$($p.Id).json") -Encoding utf8
 
 function Test-Usable {

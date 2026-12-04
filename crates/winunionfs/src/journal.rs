@@ -23,14 +23,25 @@
 //! ```text
 //! I <seq> U <file-id-hex> <path>     intent: delete the upper entry with this file ID
 //! I <seq> L - <path>                 intent: hide the lower entry (there is no upper entry)
+//! A <seq> U <file-id-hex> <path>     one more identity of the open intent <seq> (see below)
 //! D <seq>                            the intent <seq> is closed (done or taken back)
 //! ```
 //!
 //! `<path>` is the union path (`\dir\name`), written as `u:` and the text, or as `x:` and the
 //! UTF-16 code units in hex when the name is not valid Unicode. A later `I` line with the same
-//! `<seq>` replaces the earlier one (after a copy-up or a rename of the entry). A line without
-//! its final newline, or a line that does not parse, is ignored: it can only be the last line of
-//! a process that was killed while it wrote it, and that intent was not acknowledged yet.
+//! `<seq>` replaces the earlier one and its `A` lines (after a copy-up or a rename of the entry).
+//! A line without its final newline, or a line that does not parse, is ignored: it can only be
+//! the last line of a process that was killed while it wrote it, and that intent was not
+//! acknowledged yet.
+//!
+//! The `A` line (OPEN-23): a copy-up or a rename moves the entry of a pending delete to another
+//! file ID or another name. Before that move, the `A` line names the entry as it will be after
+//! the move (the file ID of the copy, which a rename keeps, and the new name). So at every moment
+//! one of the identities of the intent is the entry on disk, and the next mount can finish the
+//! delete. After the move a new `I` line names only the new identity. An `A` line for a number
+//! that is not open is ignored. A build that does not know the `A` line ignores it like any line
+//! that does not parse: it then sees only the `I` line, and its identity check can only refuse
+//! the delete (a lost delete, as before), never delete another entry.
 //!
 //! The threat is a kill of the process, not a power loss: the journal is not flushed to the disk,
 //! because a write that returned is safe in the operating system cache when only the process dies.
@@ -66,6 +77,17 @@ pub struct Intent {
     pub seq: u64,
     pub ident: Ident,
     pub path: W,
+    /// More identities of the same entry from `A` lines (written before a copy-up or a rename
+    /// moved the entry), in the order of the file. The delete may be finished for the entry
+    /// that has one of the identities.
+    pub also: Vec<(Ident, W)>,
+}
+
+impl Intent {
+    /// All identities of the intent: the `I` line first, then the `A` lines.
+    pub fn candidates(&self) -> impl Iterator<Item = (Ident, &[u16])> {
+        std::iter::once((self.ident, self.path.as_slice())).chain(self.also.iter().map(|(i, p)| (*i, p.as_slice())))
+    }
 }
 
 /// The open journal of a mounted union.
@@ -151,17 +173,30 @@ impl Journal {
             self.next_seq += 1;
             s
         });
-        let id = match ident {
-            Ident::Upper(id) => format!("U {id:x}"),
-            Ident::Lower => "L -".to_string(),
-        };
-        let line = format!("I {seq} {id} {}\n", encode_path(path));
+        let line = format!("I {seq} {} {}\n", ident_text(ident), encode_path(path));
         self.append(&line)?;
         self.live += line.len() as u64;
         if let Some(old) = self.open.insert(seq, line) {
             self.live -= old.len() as u64;
         }
         Ok(seq)
+    }
+
+    /// Adds one more identity to the open intent `seq` (an `A` line): the entry as it will be
+    /// after a copy-up or a rename that is about to move it. Does nothing for a closed number.
+    /// The record is on disk when this returns, so the caller can move the entry next.
+    /// @relation(REQ-FMT-05, OPEN-23)
+    pub fn also(&mut self, seq: u64, ident: Ident, path: &[u16]) -> io::Result<()> {
+        if !self.open.contains_key(&seq) {
+            return Ok(());
+        }
+        let line = format!("A {seq} {} {}\n", ident_text(ident), encode_path(path));
+        self.append(&line)?;
+        self.live += line.len() as u64;
+        if let Some(rec) = self.open.get_mut(&seq) {
+            rec.push_str(&line); // a cut-back writes the A lines again with their I line
+        }
+        Ok(())
     }
 
     /// Closes an intent (the delete is done, or it was taken back).
@@ -183,6 +218,13 @@ impl Journal {
     /// The number of open intents.
     pub fn open_count(&self) -> usize {
         self.open.len()
+    }
+}
+
+fn ident_text(ident: Ident) -> String {
+    match ident {
+        Ident::Upper(id) => format!("U {id:x}"),
+        Ident::Lower => "L -".to_string(),
     }
 }
 
@@ -220,7 +262,7 @@ fn path_is_plausible(p: &[u16]) -> bool {
 
 /// Reads the intents that are still open from the text of a journal, in the order of their
 /// numbers. Broken lines and a last line without newline are ignored (see the module text).
-/// @relation(REQ-CRASH-06, REQ-FMT-05)
+/// @relation(REQ-CRASH-06, REQ-FMT-05, OPEN-23)
 pub fn parse_open(text: &str) -> Vec<Intent> {
     let mut open: HashMap<u64, Intent> = HashMap::new();
     let complete = match text.rfind('\n') {
@@ -230,7 +272,7 @@ pub fn parse_open(text: &str) -> Vec<Intent> {
     for line in complete.lines() {
         let mut f = line.splitn(5, ' ');
         match (f.next(), f.next().and_then(|s| s.parse::<u64>().ok())) {
-            (Some("I"), Some(seq)) => {
+            (Some(kind @ ("I" | "A")), Some(seq)) => {
                 let ident = match (f.next(), f.next()) {
                     (Some("U"), Some(id)) => match u64::from_str_radix(id, 16) {
                         Ok(id) => Ident::Upper(id),
@@ -243,7 +285,11 @@ pub fn parse_open(text: &str) -> Vec<Intent> {
                 if !path_is_plausible(&path) {
                     continue;
                 }
-                open.insert(seq, Intent { seq, ident, path });
+                if kind == "I" {
+                    open.insert(seq, Intent { seq, ident, path, also: Vec::new() });
+                } else if let Some(it) = open.get_mut(&seq) {
+                    it.also.push((ident, path));
+                }
             }
             (Some("D"), Some(seq)) => {
                 open.remove(&seq);
@@ -270,6 +316,10 @@ mod tests {
     use super::*;
     use crate::wstr::w;
 
+    fn it(seq: u64, ident: Ident, path: W) -> Intent {
+        Intent { seq, ident, path, also: Vec::new() }
+    }
+
     /// The parser keeps open intents, drops closed ones, takes the last record of a number and
     /// ignores a torn last line and broken lines.
     /// @relation(REQ-CRASH-06, REQ-FMT-05)
@@ -287,15 +337,71 @@ mod tests {
                     I 6 L - u:relative\n\
                     I 7 L - u:\\torn";
         let v = parse_open(text);
-        assert_eq!(
-            v,
-            vec![
-                Intent { seq: 2, ident: Ident::Lower, path: w("\\dir\\b c.txt") },
-                Intent { seq: 3, ident: Ident::Upper(0x100), path: w("\\new") },
-            ]
-        );
+        assert_eq!(v, vec![it(2, Ident::Lower, w("\\dir\\b c.txt")), it(3, Ident::Upper(0x100), w("\\new"))]);
         assert!(parse_open("").is_empty());
         assert!(parse_open("I 1 L - u:\\no-newline").is_empty());
+    }
+
+    /// `A` lines (OPEN-23): an `A` line adds an identity to the open intent with its number; it
+    /// is ignored for a closed or unknown number and when it does not parse; a later `I` line of
+    /// the number drops the `A` lines before it; the `I` line stays the first candidate.
+    /// @relation(REQ-FMT-05, OPEN-23)
+    #[test]
+    fn also_lines_add_identities_to_an_open_intent() {
+        let text = "A 1 U 5 u:\\before-its-intent\n\
+                    I 1 L - u:\\a.txt\n\
+                    A 1 U 1f u:\\a.txt\n\
+                    A 1 U 1f u:\\b.txt\n\
+                    A 1 Q 1 u:\\bad-kind\n\
+                    A 1 U 2 u:relative\n\
+                    I 2 U 7 u:\\c.txt\n\
+                    A 2 U 7 u:\\d.txt\n\
+                    I 2 U 7 u:\\d.txt\n\
+                    I 3 U 9 u:\\e.txt\n\
+                    D 3\n\
+                    A 3 U 9 u:\\f.txt\n\
+                    A 1 U 20 u:\\torn";
+        let v = parse_open(text);
+        let mut one = it(1, Ident::Lower, w("\\a.txt"));
+        one.also = vec![(Ident::Upper(0x1f), w("\\a.txt")), (Ident::Upper(0x1f), w("\\b.txt"))];
+        assert_eq!(v, vec![one.clone(), it(2, Ident::Upper(7), w("\\d.txt"))]);
+        let c: Vec<(Ident, W)> = one.candidates().map(|(i, p)| (i, p.to_vec())).collect();
+        assert_eq!(c, vec![(Ident::Lower, w("\\a.txt")), (Ident::Upper(0x1f), w("\\a.txt")), (Ident::Upper(0x1f), w("\\b.txt"))]);
+    }
+
+    /// The writer: `also` writes an `A` line only for an open intent, a new `I` line of the
+    /// number drops the `A` lines, and a cut-back of the file keeps the `A` lines of an intent
+    /// that stays open.
+    /// @relation(REQ-FMT-05, OPEN-23)
+    #[test]
+    fn also_lines_on_disk_and_through_a_cut_back() {
+        let dir = std::env::temp_dir().join(format!("winunionfs-journal-also-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p: W = crate::cli::full_branch_path(dir.join(JOURNAL_FILE).to_str().unwrap()).unwrap();
+        let mut j = Journal::create(&p).unwrap();
+        let a = j.intent(None, Ident::Lower, &w("\\a.txt")).unwrap();
+        j.also(a, Ident::Upper(0x42), &w("\\a.txt")).unwrap();
+        j.also(a, Ident::Upper(0x42), &w("\\b.txt")).unwrap();
+        j.also(999, Ident::Upper(1), &w("\\never")).unwrap(); // not open: no line
+        let b = j.intent(None, Ident::Upper(5), &w("\\x")).unwrap();
+        j.also(b, Ident::Upper(5), &w("\\y")).unwrap();
+        j.intent(Some(b), Ident::Upper(5), &w("\\y")).unwrap(); // the move is done: only the new identity
+        let mut want_a = it(a, Ident::Lower, w("\\a.txt"));
+        want_a.also = vec![(Ident::Upper(0x42), w("\\a.txt")), (Ident::Upper(0x42), w("\\b.txt"))];
+        let want = vec![want_a.clone(), it(b, Ident::Upper(5), w("\\y"))];
+        assert_eq!(read_open(&p), want);
+        // many closed intents: the file is cut back to the records of the two open ones
+        for _ in 0..3000 {
+            let s = j.intent(None, Ident::Upper(1), &w("\\some\\longer\\path\\name.txt")).unwrap();
+            j.done(s).unwrap();
+        }
+        assert!(j.file_len() < COMPACT_AT, "no cut-back happened ({} bytes)", j.file_len());
+        assert_eq!(read_open(&p), want);
+        j.done(a).unwrap();
+        assert_eq!(read_open(&p), vec![it(b, Ident::Upper(5), w("\\y"))]);
+        drop(j);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Names that are not valid UTF-16 round-trip through the hex form.
@@ -325,7 +431,7 @@ mod tests {
         bytes.extend_from_slice(b"I 6 L - x:005c0061\n");
         let text = String::from_utf8_lossy(&bytes);
         let v = parse_open(&text);
-        assert_eq!(v, vec![Intent { seq: 6, ident: Ident::Lower, path: w("\\a") }]);
+        assert_eq!(v, vec![it(6, Ident::Lower, w("\\a"))]);
     }
 
     /// The file on disk: records go in order; with no open intent a large file is cut to 0 bytes.
@@ -342,7 +448,7 @@ mod tests {
         j.intent(Some(b), Ident::Lower, &w("\\b2")).unwrap();
         j.done(a).unwrap();
         assert_eq!(j.open_count(), 1);
-        assert_eq!(read_open(&p), vec![Intent { seq: b, ident: Ident::Lower, path: w("\\b2") }]);
+        assert_eq!(read_open(&p), vec![it(b, Ident::Lower, w("\\b2"))]);
         // fill past the compaction size, then close everything
         for _ in 0..2000 {
             let s = j.intent(None, Ident::Upper(1), &w("\\some\\longer\\path\\name.txt")).unwrap();
@@ -376,7 +482,7 @@ mod tests {
             j.done(s).unwrap();
             max = max.max(j.file_len());
             if i % 997 == 0 {
-                assert_eq!(read_open(&p), vec![Intent { seq: pinned, ident: Ident::Upper(0x77), path: w("\\pinned.tmp") }]);
+                assert_eq!(read_open(&p), vec![it(pinned, Ident::Upper(0x77), w("\\pinned.tmp"))]);
             }
         }
         assert_eq!(read_open(&p).len(), 1);

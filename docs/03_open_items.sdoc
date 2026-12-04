@@ -319,7 +319,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: OPEN-17
-STATUS: In progress
+STATUS: Verified
 MILESTONE: M1
 TITLE: Unit tests for the union logic
 STATEMENT: >>>
@@ -336,8 +336,66 @@ change the crash order of OPEN-01 to OPEN-04 safely. This item runs alongside
 the other milestones; it is placed in M1 because the crash fixes need it first.
 <<<
 COMMENT: >>>
-State on 2026-12-03 after M1 and the fixes after its checks: 61 unit tests
-(``cargo test``), all passing. New in M1: ``src\union\crash_tests.rs`` (19:
+State on 2026-12-04, after the integration with OPEN-23: 103 unit tests
+(``cargo test``: the 98 below plus the 5 of OPEN-23), all passing. Coverage
+measured again with ``tools\coverage.ps1`` on the integrated code (unit tests
+only): ``src\union.rs`` lines 92.2 % (1281 of 1390), functions 96.3 % (131 of
+136); ``src\journal.rs`` lines 96.5 % (279 of 289), functions 100 % (32 of
+32). OPEN-23 added 145 counted lines to ``src\union.rs`` (1245 before); the new lines that no unit
+test runs are mostly the error paths of the new journal lines
+(``intent_also``, ``intent_also_copy``) and of the folder copy-up for a
+pending delete (``copy_up_dir_for_intent``). The numbers below are those of
+the hand-over before the integration.
+
+New in the hand-over (98 unit tests):
+``src\union\logic_tests.rs`` (37 tests on real branch folders in a temporary
+folder: an upper and two lower branches, read through ``list_dir`` and
+``lookup`` as ``fs.rs`` reads them). They cover the six areas of the
+statement: lookup (case, the marker folder, the lookup cache and the
+descriptor cache, ``not_found``, ``node_info``), branch priority (three
+branches, an entry of another type in a higher branch, a union without a
+writable branch), whiteouts (when one is written, a folder whiteout, the
+roll-back when the upper entry cannot be removed, a new entry on a deleted
+name, named streams), opaque markers (a folder or a file on the name of a
+deleted lower folder, deleting an opaque folder again), copy-up (data,
+streams, attributes, times, the name case on disk, without data, a folder
+node, by path with an open node, a read-only upper file, a missing temp
+folder, a missing parent) and rename planning (a lower file, refused
+targets, a replaced open target, the roll-back when the move fails, a merged
+folder with open nodes below it, a target on a deleted lower folder,
+case-only renames). Each area has at least one test linked to OPEN-17. The
+tests do not call into the WinFsp DLL: a first version that did (through
+``FspError::to_ntstatus``) stopped with the delay-load error 0xC06D007E,
+because the test program cannot load the DLL.
+
+Coverage (``tools\coverage.ps1``, source based with the LLVM tools of the
+pinned compiler, report in ``.work\coverage``), unit tests only:
+``src\union.rs`` lines 71.7 % (893 of 1245) before, 93.0 % (1158 of 1245)
+after; functions 77.6 % (90 of 116) before, 97.4 % (113 of 116) after.
+``src\journal.rs`` lines 95.9 % (210 of 219), functions 100 % (24 of 24),
+before and after. The core module has no other non-test files (``src\union\``
+holds only test files). The 87 lines of ``src\union.rs`` that no unit test
+runs are: error paths after a failing disk call (the journal or a marker
+cannot be written, a folder or the attributes of a copy cannot be set, a
+reopen after a rename fails); the second checks for two threads that race
+for one node (``acquire_node``, ``ensure_handle``, ``ensure_writable``,
+``ensure_upper_locked``); the fallback of ``lookup_with_sd`` for a branch
+that refuses READ_CONTROL; the fallback of ``remove_upper`` for an upper
+branch without POSIX delete (not NTFS); ``set_basic_path``, which only
+``fs.rs`` calls; and a few small cases (a stale descriptor cache, a journal
+before the mount-time repair, a repair intent for the root or a stream path,
+a delete intent of a node with a known file ID and no handle).
+
+Teeth (2026-12-04, each change made in a clone for one run and undone):
+branch priority reversed in ``lookup`` (11 tests fail, 8 of them new),
+whiteouts ignored in ``lower_hidden`` (12 fail, 5 new), the opaque check
+skipped in ``lower_hidden`` (7 fail, 1 new), copy-up in the case of the
+request instead of the case on disk (1 fails, new), the whiteout of the old
+name left out of a file rename (6 fail, 2 new). (Counted with 97 tests, before
+the 98th test was added.)
+
+Earlier state (2026-12-03, after M1 and the fixes after its checks): 61 unit
+tests. New in M1: ``src\union\crash_tests.rs`` (19:
 create, rename, copy-up and delete run on real branches in a temporary folder
 and are stopped at each crash point, then a new ``Union`` loads the branches
 and the view is compared; the delete intents and the mount-time repair,
@@ -355,8 +413,13 @@ test``, in the layout of cargo-nextest that StrictDoc reads (cargo-nextest
 itself is not installed). StrictDoc finds each test function by its Rust path
 and follows its ``@relation`` marker.
 
-Still open: lookup and branch priority have few unit tests, and the coverage
-is not measured.
+A defect found by the new tests, not fixed here and not in the tests: a
+lookup finds a lower entry below a name that a higher branch has as a file
+(upper file ``x``, lower ``x\below.txt``: ``lookup("\x\below.txt")`` finds
+it), and below a lower file that hides a folder of a later branch, although
+the listing shows no such child (see the hand-over of 2026-12-04). Filed as
+OPEN-31; it does not change the status of this item, which asks for the tests,
+not for the defects they find.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -410,7 +473,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: OPEN-23
-STATUS: Backlog
+STATUS: Verified
 MILESTONE: M1
 TITLE: A pending delete survives a kill while its entry is moved
 STATEMENT: >>>
@@ -421,22 +484,74 @@ or renamed, a kill at any moment of that copy-up or rename shall not lose the
 pending delete.
 <<<
 VERIFICATION: >>>
-Test: crash points between the move of a copy-up or a rename and the new
-journal record of the intent (``relog_intent``), and a stream copy-up of a
-file with a pending delete; after the kill the next mount must finish the
-delete. Both as unit tests in ``union::crash_tests`` and as a crash-window
-check.
+Test: the unit test
+``union::crash_tests::a_pending_delete_survives_a_kill_while_its_entry_moves``
+(8 cases: copy-up of a lower file, of a lower folder, of a lower file through
+its named stream; rename of a lower, an upper and a both-branch file, a
+case-only rename of a lower file, a rename of an empty lower folder; a kill
+at each crash point of the change and after it; each also with the delete
+taken back before the change and with the entry replaced by hand after the
+kill, where nothing may be deleted),
+``union::crash_tests::repair_with_more_identities_is_strict`` and
+``journal::tests::also_lines_add_identities_to_an_open_intent``,
+``journal::tests::also_lines_on_disk_and_through_a_cut_back``; the
+crash-window checks CW15 (copy-up of a lower file and a lower folder), CW16
+(copy-up through a named stream, also a hard kill after the write) and CW17
+(rename of a lower-only file, an upper-only file and a lower-only folder
+through the open handle), each with the negative cases. The random-kill
+checks RK1 and RK2 (suite ``kill``, OPEN-24) count a lost pending delete after
+a copy-up or a rename of its entry as a violation (class ``open23``).
 <<<
 COMMENT: >>>
-Found by code reading in the M1 checks (2026-12-03), not reproduced.
-``ensure_upper_locked`` moves the upper copy into place and only then
-rewrites the intent from "lower only" to the new file ID; ``rename`` moves
-first and rewrites the intents of the moved nodes later. A kill in between
-leaves an intent that the repair answers with Changed or Gone, so the delete
-is lost (never a wrong delete: the identity check refuses). A stream copy-up
-copies the main file up but does not rewrite the intent of the main file's
-node at all, so the repair answers Changed. A fix: write the new record before
-the move, and let the repair accept either identity.
+Integration on 2026-12-04: with this fix, RK1 and RK2 found no open23 case in
+6 runs of 250 kills (seeds 1001, 2002 and 3003, which found 19, 19 and 14
+open23 rounds on the code before the fix, and 4111, 5222, 6333; 147 to 166
+kills per run hit a pending delete during a copy-up or rename of its entry).
+RK2 now also ends rounds at the three crash points of this item; against the
+exe with these points and without the fix it found 4 open23 rounds in 32.
+
+Found by code reading in the M1 checks (2026-12-03). Reproduced on
+2026-12-04 before the fix, with the new crash points added to the code of
+0cce605: the unit test lost the delete in 21 of its 99 runs (every run of a
+pending delete with a kill after the upper entry was made or moved and
+before its intent was written again; the stream copy-up even after it had
+finished; no run deleted an entry that nobody asked to delete);
+CW15 to CW17 lost it in 11 of 26 runs. Through WinFsp all three ways are
+reachable: a write and an attribute change through the handle that set the
+delete, a write to a named stream opened before the delete was asked for
+(an open of the stream afterwards fails with error 5), and a rename through
+that handle (FileRenameInfo with the full new path). The rename of a folder
+with such a handle open below it is refused by WinFsp (error 5), so a moved
+child of a renamed folder cannot have a pending delete.
+
+The causes: ``ensure_upper_locked`` moved the upper copy into place and only
+then rewrote the intent from "lower only" to the new file ID; ``rename``
+moved first and rewrote the intents of the moved nodes later; a stream
+copy-up copied the main file up but never rewrote the intent of the main
+file's node, so the repair answered Changed until the handle closed.
+
+The fix (2026-12-04): before each move of a copy-up or a rename, the intent
+gets an ``A`` line in the journal with the identity that the entry will have
+after the move (the file ID of the copy in the temp folder, which the move
+keeps, or of the upper entry that a rename moves, and the new name); after
+the move a new ``I`` line names only the new identity (REQ-FMT-05). The
+repair checks each identity in the same strict way as before and finishes
+the delete only when exactly one of them is the entry on disk
+(REQ-CRASH-06). A lower-only folder with a pending delete is made in the temp
+folder first and then moved into place, so that its file ID is known before
+it appears. The node of the main file now follows a copy-up that a named
+stream made; before, a later write to the main file copied the lower file
+over the upper copy and lost what was written to the stream (found while
+fixing this item; unit test
+``a_stream_write_survives_a_later_write_to_the_main_file``).
+
+Not covered: a pending delete on a lower-only folder in which a new entry is
+created (the parent copy-up makes the upper folder without a record); the
+delete then fails anyway because the folder is not empty (OPEN-27). A
+SetDelete(false) and a new SetDelete(true) on the same entry during its
+rename (several changes at the same time on the same names, OPEN-11). A
+journal line that cannot be written (logged, as for every intent). The
+random-kill suite does not make these sequences (OPEN-24).
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -444,7 +559,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: OPEN-24
-STATUS: Backlog
+STATUS: Verified
 MILESTONE: M1
 TITLE: The random-kill test reaches more kinds of change
 STATEMENT: >>>
@@ -456,22 +571,109 @@ mount-time repair; it shall compare attributes as well as names and content,
 and report how many kills ended a request in flight.
 <<<
 VERIFICATION: >>>
-Test: RK1 with the new operations; a teeth check against the exe built from
-main and against builds with one M1 fix taken out (it must find each of them
-within the default kill count of the gate, or the gate gets a fixed-seed run
-that does).
+Test: RK1 and RK2 (suite ``kill``, ``random_kill.py``) with the new
+operations; a teeth check against the exe built from main and against builds
+with one M1 fix taken out (it must find each of them within the default kill
+count of the gate, or the gate gets a fixed-seed run that does: RK2).
+
+Verified on 2026-12-04, after the integration with the OPEN-23 fix: RK1 and RK2
+pass with the default ``--open23 violation`` (6 runs of 250 kills and the gate
+runs, numbers in the COMMENT). The teeth check was run by hand (numbers in the
+COMMENT); no automated test reruns it.
 <<<
 COMMENT: >>>
 From the M1 checks (2026-12-03). On the main build RK1 found 2 violations in
 60 kills (both lost deletes); only 32 percent of the kills ended a request
 in the file system. With the 20 kills of ``tools\check.ps1`` it did not catch
 a build without the SetDelete journal write (250 kills did; CD1, CW7 and CW10
-caught it). The gate's 20-kill run is a smoke test.
+caught it).
 
-Today RK1 opens nothing with FILE_DELETE_ON_CLOSE, so its kills test only the
-SetDelete path. The delete-on-close opens (with and without a second handle)
-need the rule of REQ-CRASH-04 in the model: such a delete counts as done only
-when the last handle of the file has closed.
+Done on 2026-12-04. ``random_kill.py`` now runs 4 worker threads, each in its
+own zone folder (in upper and lower), so no two threads change the same names
+(OPEN-11). Besides the old changes they do: truncates, attribute changes
+(read-only, hidden, system) and time changes, mostly of lower-only files;
+deletes of whole folders, first of folders that hold whiteout or opaque
+markers; case-only folder renames; SetDelete(true) on a handle that stays open,
+then maybe a write, truncate, attribute or time change, 1 to 3 renames, or a
+write to a named stream of a lower file through that handle, maybe
+SetDelete(false), a hold, the close; FILE_DELETE_ON_CLOSE as the only handle
+(files and empty folders, with and without a write) and behind a second handle
+(writes through both); a handle without FILE_SHARE_DELETE, after which a
+delete, a delete-on-close open or a rename must be refused with error 32, and
+the other way round. Before some rounds it kills the process during the
+mount-time repair (after the log line "loaded ... whiteouts"). Fresh branches
+every 5 rounds, because the workers use up the lower-only files.
+
+The model follows the lists "guaranteed" and "not guaranteed": a
+FILE_DELETE_ON_CLOSE delete counts as done only when the CloseHandle of the
+last handle returned before the kill started; a later return may show the old
+view (OPEN-21 (b), both outcomes allowed); named streams are never deleted
+(OPEN-21 (a) kept out). The view now includes the read-only, hidden and system
+attributes and the last write time of each file (folder attributes and times
+are not compared, they are not guaranteed). Classes: hidden, two-names, lost,
+open23, missing (the mount deleted what nobody deleted), attrs, other,
+lower-changed. ``open23``: a pending SetDelete whose entry was copied up or
+renamed is lost; ``--open23 expected`` reports it without a failure, the
+default fails (``tools\test.ps1 -Open23``, ``tools\check.ps1 -Open23``).
+
+Random kills alone are too coarse for the short windows of three M1 fixes, so
+the gate got RK2, a fixed-seed part: 26 rounds, each mounted with
+``--test-crash-at NAME#N`` (the 13 crash points twice, N from 1 to 3, point
+seed 1), the operations that reach that point weighted 8 times. The suite
+``kill`` with its defaults (20 random kills and RK2) took 26 s.
+
+Teeth check on 2026-12-04, kills or rounds until the first violation that is
+not of the class open23 (3 runs each; RK1 at most 60 kills, seeds 101, 202,
+303; RK2 its 26 rounds with point seed 1, repeated 3 times):
+
+- exe built from main: RK1 1, 4, 1 (lost deletes); RK2 SKIP (no crash points).
+- no journal write at SetDelete: RK1 2, 2, 3; RK2 2, 2, 2.
+- the rename moves before the whiteout of the old name: RK1 44, 55, none in
+  60; RK2 10, 10, 10.
+- the opaque marker written after the whiteout is removed: RK1 35, none, none;
+  RK2 7, 20, 20.
+- a lower-only file renamed without the copy-up under its old name (copied to
+  the new name, then the whiteout): RK1 none in 60 in 3 runs; RK2 8, 8, 8.
+- the mount-time repair switched off: RK1 2, 3, 3; RK2 2, 2, 2.
+- this code (control): RK1 none in 60 (3 runs), RK2 none in 26 (3 runs); only
+  open23 cases.
+
+RK1 alone with 20 kills finds the exe from main, the missing journal write and
+the missing repair, not the three ordering fixes; RK2 finds all five.
+
+Final runs on 2026-12-04 with this code (``tools\test.ps1 -Suite kill -Kills
+250``, seeds 1001, 2002, 3003; about 3 min each): RK1 had 19, 19 and 14 rounds
+with a violation, all of the class open23, and none of any other class; 225,
+214 and 212 of 250 kills ended a request in flight; 101 to 104 kills per run
+during the mount-time repair, 17 to 19 of them before its last intent was
+finished; 0 errors before a kill. RK2 passed 3 times (26 of 26 rounds ended
+at their crash point). The 52 open23 cases: 44 after a write to a named
+stream of a lower-only file (the delete is lost at any later kill while the
+handle is open: the stream copy-up never rewrites the intent of the main
+file), 8 with a rename (2), an attribute change (2) or a time change (4) in
+flight at the kill. A truncate case was seen in an earlier run. No case came
+from a copy-up or rename that had finished. Not checked: kills on other
+upper file systems, more than 4 threads, and a power loss.
+
+Integration with the OPEN-23 fix (2026-12-04, main checkout): RK2 knows the
+three crash points of OPEN-23 (``copyup.after-move``,
+``copyup.stream.after-move``, ``rename.before-rekey``), so it has 16 points;
+the gate runs 32 rounds (each point twice, point seed 1). The first 13 rounds
+are the same as before (same points, same choices), so the rounds in which the
+teeth check above found V1, V2, V4 and V5 are unchanged. V3 was built again
+and checked: RK2 found it in round 7, 23 and 23 (3 runs). The exe with only
+the OPEN-23 crash points and without the fix: RK1 (40 kills, seed 101) found
+1 open23 round, RK2 4 of 32 rounds (all at the new points
+``copyup.stream.after-move`` and ``rename.before-rekey``). With the fix, 6
+runs of ``tools\test.ps1 -Suite kill -Kills 250`` (seeds 1001, 2002 and 3003,
+which found the OPEN-23 cases before, and 4111, 5222, 6333): 0 violations of
+any class in RK1 and RK2; per run 14577 to 15181 changes, 5504 to 5805
+deletes, 150 to 169 kills while a SetDelete was pending (147 to 166 of them
+in a copy-up or rename of that entry), 92 to 105 kills during the mount-time
+repair (10 to 24 of them before its last intent was finished), 211 to 221 of
+250 kills ended a request in flight, 0 errors before a kill; 163 to 168 s per
+run. RK2 passed each time, 32 of 32 rounds ended at their crash point. The
+suite ``kill`` with the gate defaults (20 kills, 32 rounds) took 30 s.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -630,8 +832,39 @@ paths: junctions, subst drives, the ``\\?\`` form and the admin share of this
 computer are resolved), longer than 160 characters, only blanks, or a
 non-empty folder without the marker. One test run at a time per place (lock
 file). DS1 puts its helper and its union in a job object that ends them with
-the script. All suites passed with a test place of 160 characters; a place of
+the script (see the re-check below for a gap that was closed later). All suites passed with a test place of 160 characters; a place of
 247 characters broke battery and battery-folder.
+
+Re-check of the protection (2026-12-04, in a clone of 0cce605): 29 forms of
+the place (relative, ``..``, trailing dot or blank, 8.3 name, ``\\?\`` and
+``\\.\``, admin share, junctions, subst drive, a file, drive roots, ``~``)
+were all refused or resolved to a safe folder, and links inside run folders
+were removed as links only. It found and the integration fixed: (F1) DS1 left
+its union mounted when it was killed between the mount and the job
+assignment (5 of 5 tries); the script now puts itself in the job before it
+starts any child (self-test P9 kills it right after the drive answers).
+(F2) ``unmount.ps1``, which ``test.ps1`` calls for an old run folder, ended
+any process that a state file named when its exe path matched, also a reused
+PID of the same exe; ``mount.ps1`` now records the start time of the process,
+and ``unmount.ps1`` leaves a process alone when its start time differs, the
+record has none, or it is not a ``winunionfs*.exe`` (P10). (F3) The lock on the
+place ended with ``test.ps1`` while its python and union went on; ``test.ps1``
+now puts itself in a kill-on-close job object when it was started with
+``pwsh -File``, so a kill of it ends them too (P8). (F4) The self-test missed 7
+of 16 protections taken out one at a time, because their places were also
+refused by another rule; it now has cases that only one rule refuses (P2, P4,
+P5). (F5) A run folder that is a junction was followed when its target held a
+run marker; it is now refused (P4). (F6) The removal of the old ``.work\runs``
+tree ran on every mount run and removed anything there; it now removes the
+tree only when it holds nothing but run folders of the old layout (P4). (F7) A
+second run built before it took the lock; the lock now comes first. Teeth:
+each of these fixes and each of the 7 rules of F4 taken out in a scratch copy
+of the scripts, one at a time: the self-test failed 12 of 12 times (the build
+order of F7 is not covered by a check). Not changed (findings of the class
+"info"): some check scripts remove a folder below ``--work`` without a marker
+when a person runs them by hand with a wrong ``--work`` (F8; through
+``test.ps1`` they always get a fresh run folder), and a new place inside a run
+folder of another place is accepted (F9; only test data is at risk).
 
 Not covered: a program that reads the test place itself (a virus scanner on
 the temp folder) can still refuse a folder rename; that is OPEN-30. A subst
@@ -671,6 +904,42 @@ files are what scanners open.
 RELATIONS:
 - TYPE: Parent
   VALUE: PG1
+
+[REQUIREMENT]
+UID: OPEN-31
+STATUS: Backlog
+MILESTONE: M4
+TITLE: Lookup finds a lower entry below a name that a higher branch has as a file
+STATEMENT: >>>
+A lookup of a path shall find no entry below a name that the winning branch of
+that name has as a file, and lookup and folder listing shall agree on which
+children a merged folder has.
+<<<
+VERIFICATION: >>>
+Test: a unit test in ``src\union\logic_tests.rs`` (upper file ``x`` and lower
+``x\below.txt``: no entry; upper folder ``y``, first lower file ``y``, second
+lower ``y\in-lo2.txt``: no entry, and the listing of ``y`` is empty), and a
+check through a mount that an open of ``x\below.txt`` fails with "path not
+found".
+<<<
+COMMENT: >>>
+Found on 2026-12-04 by a probe test of OPEN-17 (unit level, not through a
+mount): with upper file ``x`` and lower ``x\below.txt``,
+``lookup("\x\below.txt")`` returns branch 1; on NTFS a path through a file
+fails with OBJECT_PATH_NOT_FOUND. With upper folder ``y``, first lower file
+``y`` and second lower ``y\in-lo2.txt``, ``lookup`` returns branch 2, while
+``list_dir("\y")`` shows no child. Reproduced on the integrated code of the
+same day with that unit test (both lookups found an entry, the listing was
+empty), which was then taken out again. ``Union::lookup`` and ``lookup_with_sd``
+have the same loop. ``fs.rs`` opens through this lookup, so a program can
+probably open ``x\below.txt`` through the mount; that was not tried. Not
+checked: whether the C++ program behaves the same way. The unit test of
+VERIFICATION fails on the code of 2026-12-04 and is therefore not in the tests
+yet.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: REQ-MRG-02
 
 [[/SECTION]]
 

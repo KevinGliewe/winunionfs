@@ -554,6 +554,314 @@ fn intent_follows_copy_up_and_rename() {
     assert!(lab.exists("lo", "a.txt"));
 }
 
+// ------------------------------------------------------------- OPEN-23: a pending delete moves
+
+/// What happens before the kill to the delete that was asked for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Then {
+    /// The delete stays pending; nobody touches the branches after the kill.
+    Pending,
+    /// SetDelete(false) takes the delete back before the copy-up or rename starts.
+    TakenBack,
+    /// The delete stays pending, but after the kill the upper entry is replaced by hand by another
+    /// file (or folder) with the same name (a new file ID; for a lower-only entry a new upper one).
+    Replaced,
+}
+
+/// One OPEN-23 case: an entry with a pending delete is copied up or renamed.
+struct Moved {
+    name: &'static str,
+    setup: fn(&Lab),
+    /// The entry that the delete was asked for.
+    target: &'static str,
+    /// The names that can hold the entry after a kill (old name, new name).
+    names: &'static [&'static str],
+    is_dir: bool,
+    /// What the merged view shows for the entry while it is not deleted.
+    content: &'static str,
+    /// The copy-up or the rename; it gets the node of `target`.
+    op: fn(&Union, &Arc<Node>),
+    /// The crash points to kill at; a kill after `op` returned is always tested too.
+    points: &'static [(&'static str, u32)],
+}
+
+const KEEP: &str = "\\keep.txt";
+
+/// Runs `op` with a delete pending on `mv.target` and simulates a kill at `point` (None: after
+/// `op` returned; the Cleanup and the Close never come). Returns the view after the next mount.
+fn kill_with_pending_delete(mv: &Moved, then: Then, point: Option<(&'static str, u32)>) -> View {
+    let lab = Lab::new();
+    (mv.setup)(&lab);
+    lab.put("lo", "keep.txt", "K");
+    {
+        let u = lab.mount();
+        let n = node(&u, mv.target, !mv.is_dir);
+        u.request_delete(&n, true);
+        if then == Then::TakenBack {
+            u.request_delete(&n, false);
+        }
+        if let Some((p, nth)) = point {
+            crash::stop_here_in_this_thread(p, nth);
+        }
+        let r = catch_unwind(AssertUnwindSafe(|| (mv.op)(&u, &n)));
+        crash::clear_stop_in_this_thread();
+        match (r, point) {
+            (Ok(()), None) => {}
+            (Ok(()), Some((p, nth))) => panic!("{}: crash point {p}#{nth} was not reached", mv.name),
+            (Err(e), Some(_)) if e.is::<crash::Stopped>() => {}
+            (Err(e), _) => resume_unwind(e),
+        }
+        drop(n);
+        drop(u); // the process dies here
+    }
+    if then == Then::Replaced {
+        let upper: Vec<&str> = mv.names.iter().copied().filter(|p| lab.exists("up", p)).collect();
+        let at = upper.first().copied().unwrap_or(mv.names[0]);
+        let p = lab.path("up", at);
+        if mv.is_dir {
+            let _ = std::fs::remove_dir(&p);
+            std::fs::create_dir_all(&p).unwrap();
+        } else {
+            let _ = std::fs::remove_file(&p);
+            lab.put("up", at, "NEW");
+        }
+    }
+    let v = view(&lab.mount(), &[]);
+    assert_eq!(view(&lab.mount(), &[]), v, "{}: a second mount changed the view", mv.name);
+    v
+}
+
+/// Checks one case at every point and with every `Then`; returns the failures as text.
+fn check_moved(mv: &Moved) -> Vec<String> {
+    let mut bad = Vec::new();
+    let mut points: Vec<Option<(&'static str, u32)>> = mv.points.iter().copied().map(Some).collect();
+    points.push(None);
+    for &point in &points {
+        let at = point.map_or("after the operation".to_string(), |(p, n)| format!("{p}#{n}"));
+        for then in [Then::Pending, Then::TakenBack, Then::Replaced] {
+            let v = kill_with_pending_delete(mv, then, point);
+            let entry: Vec<(String, String)> = v.iter().filter(|(k, _)| k.as_str() != KEEP).map(|(k, c)| (k.clone(), c.clone())).collect();
+            let ok = v.get(KEEP).is_some_and(|c| c == "K")
+                && match then {
+                    // the delete was asked for and not taken back: the next mount finishes it
+                    Then::Pending => entry.is_empty(),
+                    // the entry stays, under exactly one of its names, with its content
+                    Then::TakenBack | Then::Replaced => {
+                        let want = if mv.is_dir {
+                            "<dir>"
+                        } else if then == Then::Replaced {
+                            "NEW"
+                        } else {
+                            mv.content
+                        };
+                        entry.len() == 1
+                            && mv.names.iter().any(|n| {
+                                let key = if mv.is_dir { format!("{n}\\") } else { n.to_string() };
+                                entry[0].0 == key
+                            })
+                            && entry[0].1 == want
+                    }
+                };
+            if !ok {
+                bad.push(format!("{}: kill at {at}, {then:?}: view {v:?}", mv.name));
+            }
+        }
+    }
+    bad
+}
+
+fn copy_up(u: &Union, n: &Arc<Node>) {
+    u.ensure_upper(n, true).unwrap();
+}
+
+/// A write to a named stream of the lower file: the stream node copies the main file up.
+fn copy_up_through_stream(u: &Union, _n: &Arc<Node>) {
+    let sn = u.acquire_node(&w("\\a.txt:s"), &w(":s"), &hit(u, "\\a.txt"), true, false).unwrap();
+    let r = catch_unwind(AssertUnwindSafe(|| u.ensure_upper(&sn, true).unwrap()));
+    u.release_node(&sn);
+    if let Err(e) = r {
+        resume_unwind(e);
+    }
+}
+
+fn rename_a_to_b(u: &Union, _n: &Arc<Node>) {
+    ren(u, "\\a.txt", "\\b.txt", false);
+}
+
+const COPYUP_FILE_POINTS: &[(&str, u32)] = &[("copyup.after-temp", 1), ("copyup.after-move", 1)];
+const RENAME_LOWER_POINTS: &[(&str, u32)] = &[
+    ("copyup.after-temp", 1),
+    ("rename.after-copyup", 1),
+    ("rename.after-whiteout", 1),
+    ("rename.after-move", 1),
+    ("rename.after-old-markers", 1),
+    ("rename.before-rekey", 1),
+];
+
+fn moved_cases() -> Vec<Moved> {
+    vec![
+        Moved {
+            name: "copy-up of a lower file (write)",
+            setup: |l| l.put("lo", "a.txt", "A"),
+            target: "\\a.txt",
+            names: &["\\a.txt"],
+            is_dir: false,
+            content: "A",
+            op: copy_up,
+            points: COPYUP_FILE_POINTS,
+        },
+        Moved {
+            name: "copy-up of a lower folder (attributes)",
+            setup: |l| l.mkdir("lo", "d"),
+            target: "\\d",
+            names: &["\\d"],
+            is_dir: true,
+            content: "<dir>",
+            op: copy_up,
+            points: &[("copyup.after-move", 1)],
+        },
+        Moved {
+            name: "copy-up of a lower file through its named stream",
+            setup: |l| {
+                l.put("lo", "a.txt", "A");
+                std::fs::write(l.path("lo", "a.txt:s"), "S").unwrap();
+            },
+            target: "\\a.txt",
+            names: &["\\a.txt"],
+            is_dir: false,
+            content: "A",
+            op: copy_up_through_stream,
+            points: &[("copyup.after-temp", 1), ("copyup.stream.after-move", 1), ("copyup.after-move", 1)],
+        },
+        Moved {
+            name: "rename of a lower file",
+            setup: |l| l.put("lo", "a.txt", "A"),
+            target: "\\a.txt",
+            names: &["\\a.txt", "\\b.txt"],
+            is_dir: false,
+            content: "A",
+            op: rename_a_to_b,
+            points: RENAME_LOWER_POINTS,
+        },
+        Moved {
+            name: "rename of an upper file",
+            setup: |l| l.put("up", "a.txt", "A"),
+            target: "\\a.txt",
+            names: &["\\a.txt", "\\b.txt"],
+            is_dir: false,
+            content: "A",
+            op: rename_a_to_b,
+            points: &[("rename.after-move", 1), ("rename.after-old-markers", 1), ("rename.before-rekey", 1)],
+        },
+        Moved {
+            name: "rename of a file in upper and lower",
+            setup: |l| {
+                l.put("lo", "a.txt", "LOWER");
+                l.put("up", "a.txt", "A");
+            },
+            target: "\\a.txt",
+            names: &["\\a.txt", "\\b.txt"],
+            is_dir: false,
+            content: "A",
+            op: rename_a_to_b,
+            points: &[("rename.after-whiteout", 1), ("rename.after-move", 1), ("rename.after-old-markers", 1), ("rename.before-rekey", 1)],
+        },
+        Moved {
+            name: "case-only rename of a lower file",
+            setup: |l| l.put("lo", "a.txt", "A"),
+            target: "\\a.txt",
+            names: &["\\a.txt", "\\A.txt"],
+            is_dir: false,
+            content: "A",
+            op: |u, _| ren(u, "\\a.txt", "\\A.txt", false),
+            points: &[("copyup.after-temp", 1), ("rename.before-rekey", 1)],
+        },
+        Moved {
+            name: "rename of an empty lower folder",
+            setup: |l| l.mkdir("lo", "a.txt"),
+            target: "\\a.txt",
+            names: &["\\a.txt", "\\b.txt"],
+            is_dir: true,
+            content: "<dir>",
+            op: rename_a_to_b,
+            points: &[("rename.after-whiteout", 1), ("rename.after-move", 1), ("rename.after-old-markers", 1), ("rename.before-rekey", 1)],
+        },
+    ]
+}
+
+/// OPEN-23: a delete is pending (SetDelete(true), the handle stays open) while its entry is
+/// copied up (a write, an attribute change, a write to a named stream of the lower file) or
+/// renamed. A kill at each crash point of that change, and right after it: the next mount
+/// finishes the delete. Negative cases at each point: a delete taken back (SetDelete(false))
+/// before the change is not finished; an entry that was replaced by hand after the kill (a new
+/// file ID) is not deleted.
+/// @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06)
+#[test]
+fn a_pending_delete_survives_a_kill_while_its_entry_moves() {
+    let bad: Vec<String> = moved_cases().iter().flat_map(check_moved).collect();
+    assert!(bad.is_empty(), "{} failures:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// The repair with more than one identity (hand-made journals): the delete is finished for the
+/// one identity that is the entry on disk; when two identities are entries on disk at the same
+/// time (only a change by hand can do that), nothing is deleted; identities with another file ID
+/// delete nothing.
+/// @relation(OPEN-23, REQ-CRASH-06)
+#[test]
+fn repair_with_more_identities_is_strict() {
+    let journal_of = |lab: &Lab, text: &str| lab.put("up", &format!(".unionfs\\.copyup_TMP~\\{}", journal::JOURNAL_FILE), text);
+    let id_of =
+        |lab: &Lab, rel: &str| win::file_index(&crate::cli::full_branch_path(lab.path("up", rel).to_str().unwrap()).unwrap()).unwrap();
+    // one identity matches: the entry under the new name is deleted, the old name is left alone
+    let lab = Lab::new();
+    lab.put("lo", "a.txt", "A");
+    lab.put("up", "b.txt", "B");
+    lab.put("up", ".unionfs\\a.txt_HIDDEN~", "");
+    let id = id_of(&lab, "b.txt");
+    journal_of(&lab, &format!("I 1 L - u:\\a.txt\nA 1 U {id:x} u:\\a.txt\nA 1 U {id:x} u:\\b.txt\n"));
+    assert!(view(&lab.mount(), &[]).is_empty());
+    // two identities match at once (the whiteout of the old name was removed by hand): nothing
+    let lab = Lab::new();
+    lab.put("lo", "a.txt", "A");
+    lab.put("up", "b.txt", "B");
+    let id = id_of(&lab, "b.txt");
+    journal_of(&lab, &format!("I 1 L - u:\\a.txt\nA 1 U {id:x} u:\\b.txt\n"));
+    assert_eq!(view(&lab.mount(), &[]).len(), 2);
+    // no identity matches: another file ID under both names
+    let lab = Lab::new();
+    lab.put("up", "a.txt", "A");
+    lab.put("up", "b.txt", "B");
+    let id = id_of(&lab, "b.txt");
+    journal_of(&lab, &format!("I 1 U {:x} u:\\a.txt\nA 1 U {:x} u:\\b.txt\n", id + 0x1_0000_0000, id + 0x1_0000_0000));
+    assert_eq!(view(&lab.mount(), &[]).len(), 2);
+}
+
+/// A write to a named stream of a lower file copies the file up; the open node of the main file
+/// follows that copy. A later copy-up through the main file (a write to it) must not copy the
+/// lower file over the upper copy and so lose what was written to the stream.
+/// @relation(REQ-COW-01, OPEN-23)
+#[test]
+fn a_stream_write_survives_a_later_write_to_the_main_file() {
+    let lab = Lab::new();
+    lab.put("lo", "a.txt", "A");
+    std::fs::write(lab.path("lo", "a.txt:s"), "S").unwrap();
+    let u = lab.mount();
+    let main = node(&u, "\\a.txt", true);
+    let sn = u.acquire_node(&w("\\a.txt:s"), &w(":s"), &hit(&u, "\\a.txt"), true, false).unwrap();
+    u.ensure_upper(&sn, true).unwrap();
+    u.ensure_writable(&sn).unwrap();
+    sn.st.read().file.as_ref().unwrap().seek_write(b"+W", 1).unwrap();
+    u.ensure_upper(&main, true).unwrap(); // the first write through the main file
+    u.ensure_writable(&main).unwrap();
+    main.st.read().file.as_ref().unwrap().seek_write(b"+M", 1).unwrap();
+    u.release_node(&sn);
+    u.release_node(&main);
+    drop((sn, main, u));
+    assert_eq!(std::fs::read_to_string(lab.path("up", "a.txt:s")).unwrap(), "S+W");
+    assert_eq!(std::fs::read_to_string(lab.path("up", "a.txt")).unwrap(), "A+M");
+    assert_eq!(std::fs::read_to_string(lab.path("lo", "a.txt:s")).unwrap(), "S", "the lower branch changed");
+}
+
 /// The repair checks the identity: an entry that was replaced after the kill (another file ID,
 /// or a new upper entry where only a lower one was) is not deleted; a folder that is not empty
 /// is not deleted.

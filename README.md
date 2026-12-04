@@ -98,9 +98,11 @@ pwsh -NoProfile -File tools\test.ps1 -Suite battery-folder -Drive R
 
 Suites: `unit` (cargo test), `battery` (48 checks on a drive), `battery-folder` (the same on a
 folder mount), `extra` (X1-X9), `rust` (R1-R6), `crash` (CD1), `crashwin` (crash windows
-CW1-CW14), `kill` (random kills RK1; `-Kills N`, default 20; the M1 acceptance run uses 200 or
-more), `watchfault` (watcher faults WF1-WF6), `disturb` (DS1: 40 merged-folder renames while a
-helper reads the repository tree like an editor's file watcher, about 5 s), and, not in `all`,
+CW1-CW17), `kill` (random kills RK1 by 4 threads, `-Kills N`, default 20, the M1 acceptance run
+uses 200 or more; and RK2, 32 rounds that end at named crash points, `-KillPoints N`; about 30 s;
+`-Open23 expected` reports OPEN-23 cases without a failure), `watchfault` (watcher faults
+WF1-WF6), `disturb` (DS1: 40 merged-folder renames while a helper reads the repository tree like
+an editor's file watcher, about 5 s), and, not in `all`,
 `crosscheck` (FX1-FX3 with the earlier C++ program; `-CppExe PATH`).
 
 Each mount suite removes its old run folder, makes a fresh test fixture in a new one, mounts it,
@@ -122,9 +124,22 @@ it uses only a new or empty folder or one that it made itself (marker file
 (temp, profile, documents, ...), a folder above the repository, and a path longer than 160
 characters (deeper test paths would pass the Windows limit of 260 characters). Only one test run
 at a time can use a test place; a second run at the same time stops at once, so give it its own
-`-TestRoot` (both runs still write `.work\results`). After a full run the test place holds about
-9500 files and 640 MB; it stays until the next run.
-`tools\selftest.ps1` (a step of `check.ps1`) checks these rules in about 5 s.
+`-TestRoot` (both runs still write `.work\results`). The lock lasts as long as `test.ps1` runs;
+when it was started with `pwsh -File`, a kill of `test.ps1` also ends the python and union
+processes it started (a job object), so they cannot go on using the place. It refuses a run
+folder that is a link, and it stops only a union whose PID, exe and start time match the record
+of `tools\mount.ps1`. After a full run the test place holds about 9500 files and 640 MB; it
+stays until the next run.
+`tools\selftest.ps1` (a step of `check.ps1`) checks these rules in about 10 to 15 s; one of its
+checks mounts a union of scratch folders on the drive of `check.ps1` (skipped when the drive is
+in use or the release exe is missing).
+
+`pwsh -NoProfile -File tools\coverage.ps1 [-Html]` measures the line and function coverage of the
+unit tests (about 30 s, no mount). It builds in its own folder `target\coverage`, writes
+`.work\coverage\summary.txt`, `report.txt` and `functions.txt` (with `-Html` also the folder
+`html`), and prints the coverage of the core module (`src\union.rs`, `src\journal.rs`). It needs
+the rustup component `llvm-tools` of the pinned compiler (`rustup component add llvm-tools`) and
+stops with a message when it is missing. It is not a step of `check.ps1`.
 
 Crash consistency (what holds when the process is killed, and how it is tested) is described in
 the section "Crash consistency" of `docs\02_requirements.sdoc`. Each suite writes
@@ -168,9 +183,11 @@ pwsh -NoProfile -File tools\docs.ps1 -Serve                       # web server o
   was removed. A handle opened with FILE_FLAG_DELETE_ON_CLOSE writes no journal record: its
   delete is done when the Cleanup of the last handle has run. A kill before that leaves the file
   in place (the old view), also when the program's CloseHandle of the last handle had already
-  returned. The mount never deletes a file because of such an open. Not covered (see OPEN-21 and
-  OPEN-23 in `docs/03_open_items.sdoc`): the delete of a named stream; a pending delete whose
-  file is being copied up or renamed at the moment of the kill; a journal file that cannot be
+  returned. The mount never deletes a file because of such an open. A delete that is pending
+  (SetDelete while a handle stays open) is finished at the next mount also when its entry was
+  copied up or renamed meanwhile, or at the moment of the kill (OPEN-23). Not covered (see
+  OPEN-21 and OPEN-27 in `docs/03_open_items.sdoc`): the delete of a named stream; a pending
+  delete of a lower-only folder in which a new entry is created; a journal file that cannot be
   made or written, or an upper entry without a readable file ID; and a next mount by the earlier
   C++ program, which removes the journal. A power loss is not covered
   (OPEN-20).
@@ -183,6 +200,10 @@ pwsh -NoProfile -File tools\docs.ps1 -Serve                       # web server o
   program that reads the test place itself,
   for example a virus scanner, still can; a refused folder rename in a check says so in its
   failure text.
+- A name below an entry that a higher branch has as a file can still be found by its full path
+  when a lower branch has it (for example `x\below.txt` when the upper branch has a file `x` and
+  a lower branch a folder `x`), although the listing does not show it (OPEN-31; seen in a unit
+  test, not tried through a mount).
 - Running unmodified on other machines: the scripts are tested on one Windows 10 machine only.
 
 ## License

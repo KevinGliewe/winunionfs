@@ -74,6 +74,25 @@ unions outside the repository (suite ``disturb``, check DS1, and
 ``tools\selftest.ps1``). It is not Verified: the full check with a reader on
 the repository passed 10 of 10 times, but only by hand.
 
+State on 2026-12-04: OPEN-23 is Verified. Before each move of a copy-up or a
+rename, the delete intent of a pending delete gets the identity of the entry
+after the move (a new ``A`` line of the journal, REQ-FMT-05); the repair
+finishes the delete when exactly one identity is the entry on disk (unit
+tests and CW15 to CW17). Still open in M1: OPEN-24 and OPEN-29.
+
+State on 2026-12-04 (integration of OPEN-17, OPEN-23, OPEN-24 and the re-check
+of OPEN-29): Verified are OPEN-01 to OPEN-05, OPEN-10, OPEN-17 (103 unit
+tests, coverage report; ``src\union.rs`` 92.2 % of the lines), OPEN-23,
+OPEN-24 (RK1 and RK2 pass with OPEN-23 counted as a violation: 6 runs of 250
+kills with 0 violations; RK2 has 32 rounds at 16 crash points) and
+REQ-CRASH-01 to REQ-CRASH-06. Still open in M1, and why: OPEN-29 is
+Implemented, because the full check with a reader on the repository passed
+only by hand, and DS1 proves only its own renames (the re-check findings F1
+to F7 are fixed and in the self-test); REQ-FMT-05 is Implemented, because its
+check FX3 needs the earlier C++ program, which is not part of the repository,
+so the gate cannot run it (FX1 to FX3 passed by hand today). A defect of the
+lookup that the new unit tests found is filed as OPEN-31 (M4).
+
 OPEN-17 (unit tests) runs alongside all milestones. It is placed in M1 because
 the crash fixes change the order of steps in the core logic, and that change
 needs unit tests first.

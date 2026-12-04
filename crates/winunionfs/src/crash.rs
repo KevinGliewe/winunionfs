@@ -46,8 +46,17 @@ pub const POINTS: &[&str] = &[
     "rename.after-move",
     "rename.after-old-markers",
     "rename.case.after-opaque",
+    // rename: every step on disk is done; the open nodes do not have their new names yet, and
+    // their delete intents are not written again yet (OPEN-23)
+    "rename.before-rekey",
     // copy-up of a file (Union::copy_file_to_upper): the temp copy is complete, not moved yet
     "copyup.after-temp",
+    // copy-up of a node (Union::ensure_upper_locked): the upper copy of the file or folder is in
+    // place, the delete intent of the node is not written again yet (OPEN-23)
+    "copyup.after-move",
+    // copy-up for a named stream of a lower file: the main file is copied up and in place, the
+    // node of the main file is not switched to it yet (OPEN-23)
+    "copyup.stream.after-move",
 ];
 
 static ARMED: AtomicBool = AtomicBool::new(false);

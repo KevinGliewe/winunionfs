@@ -1,26 +1,37 @@
-# selftest.ps1 - checks of the test scripts themselves (no build, no mount; about 10 s).
+# selftest.ps1 - checks of the test scripts themselves (no build; about 20 s).
 #
 # Usage:
 #   pwsh -NoProfile -File tools\selftest.ps1 [-Drive T]
 #
-# What it checks (OPEN-29 and the review of it):
+# What it checks (OPEN-29, the review of it and the re-check of 2026-12-04):
 #   P1  a test place of blanks only is refused (-TestRoot and WINUNIONFS_TEST_ROOT)
 #   P2  places that test.ps1 must not use are refused: a drive root, the temp folder, the user
 #       profile, a folder inside the repository, a folder above the repository, a too long path,
-#       a folder that is not empty and has no place marker
+#       a folder that is not empty and has no place marker; and, each with a case that only its
+#       own rule refuses: a file, the root of a share, an empty folder of the user, a place with
+#       a marker above a (scratch) repository
 #   P3  test.ps1 itself stops on such a place before it does anything, and the files of the user
 #       in folders with a suite's name (rust, disturb) are still there
 #   P4  in a place made by test.ps1, a run folder without its marker is not removed; one with the
-#       marker is removed and made again
-#   P5  a second lock on the same place is refused (one test run at a time)
+#       marker is removed and made again; a run folder in a place without the place marker, and a
+#       run folder that is a junction (to a folder with a run marker) are refused; the old
+#       .work\runs layout is removed only when it holds nothing but run folders
+#   P5  a second lock on the same place is refused (one test run at a time); test.ps1 stops at
+#       once when another run holds the place
 #   P6  Test-InRepo sees the repository through the \\?\ form and the admin share of this
 #       computer; a path through a junction counts as below the target of the junction (the
 #       junction of the test points to a scratch folder, never to the repository)
 #   P7  disturb_checks.py: when it is killed, its disturber (disturb.py) ends too (job object);
 #       a --work folder that is not its own is not removed
+#   P8  a hard kill of test.ps1 ends the processes it started (a fake python stands in for the
+#       check scripts; skipped when the release exe is missing)
+#   P9  disturb_checks.py killed right after its drive answers leaves no union and no disturber
+#       (mounts scratch branches on -Drive; skipped when the exe is missing or the drive is in use)
+#   P10 unmount.ps1 leaves alone a recorded PID whose process has another start time (also with
+#       the same exe name) or is not a winunionfs exe (dummy ping processes)
 #
 # The scratch folder is <temp folder>\winunionfs-selftest-<pid>; it is removed at the end.
-# -Drive is only passed to disturb_checks.py, which is killed before it mounts.
+# -Drive is passed to disturb_checks.py and test.ps1; only P9 mounts on it.
 #
 # @relation(OPEN-29, scope=file)
 param([string]$Drive = 'T')
@@ -51,6 +62,7 @@ $tempRoot = [IO.Path]::GetTempPath()
 if (-not $tempRoot -or -not $tempRoot.Trim()) { throw 'the temp folder was not found' }
 $Scratch = Join-Path $tempRoot "winunionfs-selftest-$PID"
 $junction = Join-Path $Scratch 'junction'
+$runJunction = Join-Path $Scratch 'place with spaces\crash'
 New-Item -ItemType Directory -Force $Scratch | Out-Null
 try {
     # ---- P1
@@ -80,6 +92,30 @@ try {
         $msg = Get-Refusal { Assert-TestPlace (Get-TestRoot $p) }
         Check 'P2' "refused: $k" ($null -ne $msg) $(if ($msg) { '' } else { "accepted $p" })
     }
+    # Cases that only one rule refuses (the places above are also refused by the non-empty rule,
+    # so they would not show a missing rule; OPEN-29 re-check F4).
+    $aFile = Join-Path $Scratch 'a-file.txt'
+    Set-Content -LiteralPath $aFile 'user data'
+    Check 'P2' 'refused (only by its rule): a file' ($null -ne (Get-Refusal { Assert-TestPlace $aFile }))
+    # the root of a share that does not exist: nothing else refuses it
+    Check 'P2' 'refused (only by its rule): the root of a share' ($null -ne (Get-Refusal { Assert-TestPlace '\\localhost\winunionfs-selftest-no-such-share' }))
+    # an empty folder of the user: PUBLIC points to a new scratch folder for this check
+    $special = Join-Path $Scratch 'special-empty'
+    New-Item -ItemType Directory -Force $special | Out-Null
+    $oldPublic = $env:PUBLIC
+    try {
+        $env:PUBLIC = $special
+        Check 'P2' 'refused (only by its rule): an empty folder of the user' ($null -ne (Get-Refusal { Assert-TestPlace $special }))
+    } finally { $env:PUBLIC = $oldPublic }
+    # a folder above the repository that carries a place marker: a scratch "repository" below it
+    $outer = Join-Path $Scratch 'outer'
+    New-Item -ItemType Directory -Force (Join-Path $outer 'repo') | Out-Null
+    Set-Content -LiteralPath (Join-Path $outer $TestPlaceMarker) 'marker'
+    $realRepo = $RepoRoot
+    try {
+        $RepoRoot = Join-Path $outer 'repo'
+        Check 'P2' 'refused (only by its rule): a place with marker above the repository' ($null -ne (Get-Refusal { Assert-TestPlace $outer }))
+    } finally { $RepoRoot = $realRepo }
     Check 'P2' 'not created: the folder inside the repository' (-not (Test-Path -LiteralPath (Join-Path $RepoRoot '.work\selftest-place')))
     $okPlace = Join-Path $Scratch 'place with spaces'
     Check 'P2' 'accepted: a new folder outside the repository' ($null -eq (Get-Refusal { Assert-TestPlace (Get-TestRoot $okPlace) }))
@@ -107,6 +143,32 @@ try {
     Check 'P4' 'an empty place or name is refused' (($null -ne (Get-Refusal { Remove-RunDir '' 'kill' })) -and ($null -ne (Get-Refusal { Remove-RunDir $place '' })))
     Check 'P4' 'a place without marker is refused' ($null -ne (Get-Refusal { Remove-RunDir $fake 'rust' }))
     Check 'P4' 'the run folders of a place with marker are not refused again' ($null -eq (Get-Refusal { Assert-TestPlace $place }))
+    # a run folder WITH its marker in a place WITHOUT the place marker: only the place rule refuses
+    $noMark = Join-Path $Scratch 'no-place-marker'
+    $noMarkFile = Join-Path $noMark 'kill\mine.txt'
+    New-Item -ItemType Directory -Force (Split-Path -Parent $noMarkFile) | Out-Null
+    Set-Content -LiteralPath (Join-Path $noMark "kill\$TestRunMarker") 'marker'
+    Set-Content -LiteralPath $noMarkFile 'user data'
+    Check 'P4' 'a run folder in a place without marker is refused' (($null -ne (Get-Refusal { Remove-RunDir $noMark 'kill' })) -and (Test-Path -LiteralPath $noMarkFile))
+    # a run folder that is a junction to a folder that has a run marker (OPEN-29 re-check F5)
+    $runTarget = Join-Path $Scratch 'run-target'
+    New-Item -ItemType Directory -Force $runTarget | Out-Null
+    Set-Content -LiteralPath (Join-Path $runTarget $TestRunMarker) 'marker'
+    Set-Content -LiteralPath (Join-Path $runTarget 'mine.txt') 'user data'
+    New-Item -ItemType Junction -Path $runJunction -Target $runTarget | Out-Null
+    $msg = Get-Refusal { Remove-RunDir $place 'crash' }
+    if (Test-Path -LiteralPath $runJunction) { [IO.Directory]::Delete($runJunction, $false) }   # the link only, never the target
+    Check 'P4' 'a run folder that is a junction is refused and its target kept' (($null -ne $msg) -and (Test-Path -LiteralPath (Join-Path $runTarget 'mine.txt')))
+    # the tree of the old layout (.work\runs): removed only when it holds only run folders (F6)
+    $oldRuns = Join-Path $Scratch 'old-runs'
+    New-Item -ItemType Directory -Force (Join-Path $oldRuns 'kill'), (Join-Path $oldRuns 'my-notes') | Out-Null
+    Set-Content -LiteralPath (Join-Path $oldRuns 'my-notes\notes.txt') 'user data'
+    $null = Remove-OldRunsTree $oldRuns
+    Check 'P4' 'the old run tree with a foreign folder is kept' (Test-Path -LiteralPath (Join-Path $oldRuns 'my-notes\notes.txt'))
+    Remove-Item -LiteralPath (Join-Path $oldRuns 'my-notes') -Recurse -Force -ErrorAction SilentlyContinue
+    $null = Remove-OldRunsTree $oldRuns
+    Check 'P4' 'the old run tree with only run folders is removed' (-not (Test-Path -LiteralPath $oldRuns))
+    Check 'P4' 'an empty path for the old run tree does nothing' ($null -eq (Get-Refusal { $null = Remove-OldRunsTree '' }))
 
     # ---- P5
     $lock = Lock-TestPlace $place
@@ -114,6 +176,73 @@ try {
         Check 'P5' 'a second lock on the place is refused' ($null -ne (Get-Refusal { $l2 = Lock-TestPlace $place; $l2.Dispose() }))
     } finally { $lock.Dispose() }
     Check 'P5' 'the place can be locked again after the run' ($null -eq (Get-Refusal { $l3 = Lock-TestPlace $place; $l3.Dispose() }))
+    # test.ps1 itself: with the place locked it stops at once, before a build or a check runs
+    # (re-check F4 and F7). A fake python (a .cmd file) stands in for the check scripts, so that
+    # no union is mounted: it answers the version question and otherwise waits WUF_SELFTEST_HOLD
+    # pings (default 1).
+    $fakePy = Join-Path $Scratch 'fake-python.cmd'
+    Set-Content -LiteralPath $fakePy -Encoding ascii -Value @(
+        '@echo off',
+        'if "%~1"=="-c" (echo 1& exit /b 0)',
+        'if not defined WUF_SELFTEST_HOLD set WUF_SELFTEST_HOLD=1',
+        'ping -n %WUF_SELFTEST_HOLD% 127.0.0.1 >nul',
+        'exit /b 3')
+    $testPs1 = Join-Path $PSScriptRoot 'test.ps1'
+    $oldPy = $env:WINUNIONFS_PYTHON
+    $oldHold = $env:WUF_SELFTEST_HOLD
+    try {
+        $env:WINUNIONFS_PYTHON = $fakePy
+        $lock = Lock-TestPlace $place
+        try {
+            $out = & pwsh -NoProfile -ExecutionPolicy Bypass -File $testPs1 -Suite kill -NoBuild -Kills 1 -KillPoints 0 -Drive $Drive -TestRoot $place 2>&1 | Out-String
+            $code = $LASTEXITCODE
+        } finally { $lock.Dispose() }
+        Check 'P5' 'test.ps1 stops when another run holds the place' (($code -ne 0) -and ($out -match 'another test run uses the test place')) "exit code $code"
+
+        # ---- P8: a hard kill of test.ps1 ends its child processes too (re-check F3)
+        if (Test-Path -LiteralPath $ExePath) {
+            $env:WUF_SELFTEST_HOLD = '60'
+            $run = Start-Process -FilePath (Get-Process -Id $PID).Path -PassThru -WindowStyle Hidden -ArgumentList @(
+                '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$testPs1`"", '-Suite', 'kill', '-NoBuild', '-Kills', '1',
+                '-KillPoints', '0', '-Drive', $Drive, '-TestRoot', "`"$place`"")
+            $cmdPid = 0
+            $kids = @()
+            try {
+                for ($i = 0; $i -lt 300 -and -not $cmdPid -and -not $run.HasExited; $i++) {
+                    Start-Sleep -Milliseconds 100
+                    $c = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($run.Id)" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($fakePy) -and $_.CommandLine.Contains('random_kill') })
+                    if ($c.Count) { $cmdPid = [int]$c[0].ProcessId }
+                }
+                if ($cmdPid) {
+                    Start-Sleep -Milliseconds 500
+                    $kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $cmdPid" | ForEach-Object { [int]$_.ProcessId })
+                }
+            } finally {
+                Stop-Process -Id $run.Id -Force -ErrorAction SilentlyContinue   # a hard kill of test.ps1
+            }
+            Check 'P8' 'test.ps1 started its (fake) check script' ($cmdPid -gt 0)
+            if ($cmdPid) {
+                $left = @()
+                for ($i = 0; $i -lt 50; $i++) {
+                    $left = @(@($cmdPid) + $kids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+                    if (-not $left.Count) { break }
+                    Start-Sleep -Milliseconds 100
+                }
+                Check 'P8' 'its child processes end when test.ps1 is killed' (-not $left.Count) $(if ($left.Count) { "left: $($left -join ', ')" } else { '' })
+                # only when the check failed: end the processes this test started (by PID, after
+                # checking their command line)
+                foreach ($l in $left) {
+                    $cl = (Get-CimInstance Win32_Process -Filter "ProcessId = $l").CommandLine
+                    if ($cl -and ($cl.Contains($fakePy) -or $cl -match 'ping')) { Stop-Process -Id $l -Force -ErrorAction SilentlyContinue }
+                }
+            }
+        } else {
+            Write-Host "SKIP P8 $ExePath is missing (test.ps1 needs it before a mount suite)"
+        }
+    } finally {
+        $env:WINUNIONFS_PYTHON = $oldPy
+        $env:WUF_SELFTEST_HOLD = $oldHold
+    }
 
     # ---- P6
     Check 'P6' 'the \\?\ form is inside the repository' (Test-InRepo ('\\?\' + (Join-Path $RepoRoot 'x')))
@@ -170,13 +299,75 @@ try {
             Stop-Process -Id $disturberPid -Force -ErrorAction SilentlyContinue
         }
     }
+
+    # ---- P9: disturb_checks.py killed right after its drive answers: its union ends too
+    # (re-check F1). This part mounts a union of scratch folders on -Drive; it is skipped when
+    # the exe is missing or the drive is in use.
+    if ((Test-Path -LiteralPath $ExePath) -and -not (Test-Path -LiteralPath "$Drive\")) {
+        $work2 = Join-Path $Scratch 'ds1-mount'
+        $proc2 = Start-Process -FilePath (Get-Command $Python).Source -PassThru -WindowStyle Hidden -ArgumentList @(
+            '-I', '-X', 'utf8', "`"$ds1`"", '--exe', "`"$ExePath`"", '--drive', $Drive, '--work', "`"$work2`"",
+            '--repo', "`"$RepoRoot`"", '--renames', '400', '--wait-before-mount', '0.2')
+        $answered = $false
+        try {
+            $deadline = (Get-Date).AddSeconds(30)
+            while ((Get-Date) -lt $deadline -and -not $proc2.HasExited) {
+                if (Test-Path -LiteralPath "$Drive\") { $answered = $true; break }
+                Start-Sleep -Milliseconds 5
+            }
+        } finally {
+            Stop-Process -Id $proc2.Id -Force -ErrorAction SilentlyContinue   # a hard kill of disturb_checks.py
+        }
+        Check 'P9' 'DS1 mounted its union' $answered
+        $leftU = @()
+        for ($i = 0; $i -lt 50; $i++) {
+            $leftU = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($work2) -and $_.ProcessId -ne $proc2.Id })
+            if (-not $leftU.Count -and -not (Test-Path -LiteralPath "$Drive\")) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        Check 'P9' 'the union and the disturber end when DS1 is killed after its drive answers' ((-not $leftU.Count) -and -not (Test-Path -LiteralPath "$Drive\")) $(if ($leftU.Count) { "left: $(($leftU | ForEach-Object { "$($_.ProcessId) $($_.Name)" }) -join ', ')" } else { '' })
+        # only when the check failed: end what this test started (their command line names the
+        # scratch folder of this test)
+        foreach ($u in $leftU) { Stop-Process -Id $u.ProcessId -Force -ErrorAction SilentlyContinue }
+    } else {
+        Write-Host "SKIP P9 $ExePath is missing or drive $Drive is in use"
+    }
+
+    # ---- P10: unmount.ps1 (which test.ps1 calls for an old run folder) leaves a process alone
+    # that a state file names but that it did not start (re-check F2): a copy of ping.exe named
+    # like the union exe, with another start time in the record; and ping.exe itself, with the
+    # right start time but not a winunionfs exe.
+    $stateDir = Join-Path $Scratch 'state'
+    New-Item -ItemType Directory -Force $stateDir | Out-Null
+    $pingExe = Join-Path $env:SystemRoot 'System32\PING.EXE'
+    $lookAlike = Join-Path $Scratch 'winunionfs-selftest-dummy.exe'
+    Copy-Item -LiteralPath $pingExe -Destination $lookAlike
+    foreach ($case in @(
+            @{ What = 'a process of the same exe name with another start time'; Exe = $lookAlike; Shift = -10000000 },
+            @{ What = 'a process that is not a winunionfs exe'; Exe = $pingExe; Shift = 0 })) {
+        $dummy = Start-Process -FilePath $case.Exe -ArgumentList @('-n', '60', '127.0.0.1') -PassThru -WindowStyle Hidden
+        try {
+            $ticks = $dummy.StartTime.ToUniversalTime().Ticks + $case.Shift
+            [ordered]@{ Pid = $dummy.Id; StartTicks = $ticks; Exe = (Resolve-Path -LiteralPath $case.Exe).Path; Drive = 'Q:' } |
+                ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stateDir "pid-$($dummy.Id).json") -Encoding utf8
+            $null = & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'unmount.ps1') -StateDir $stateDir 2>&1
+            $dummy.Refresh()
+            Check 'P10' "unmount.ps1 leaves alone: $($case.What)" (-not $dummy.HasExited)
+        } finally {
+            Stop-Process -Id $dummy.Id -Force -ErrorAction SilentlyContinue   # the process this test started
+            $null = $dummy.WaitForExit(5000)
+        }
+    }
 }
 catch { Check 'ERR' "the self-test stopped: $($_.Exception.Message)" $false }
 finally {
-    if (Test-Path -LiteralPath $junction) { [IO.Directory]::Delete($junction, $false) }
-    # The scratch folder: only when the junction is gone (Remove-Item must not go through a junction).
+    foreach ($j in @($junction, $runJunction)) {
+        if (Test-Path -LiteralPath $j) { [IO.Directory]::Delete($j, $false) }
+    }
+    # The scratch folder: only when the junctions are gone (Remove-Item must not go through a junction).
     if ($Scratch -and $Scratch.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and
-        (Split-Path -Leaf $Scratch) -like 'winunionfs-selftest-*' -and -not (Test-Path -LiteralPath $junction)) {
+        (Split-Path -Leaf $Scratch) -like 'winunionfs-selftest-*' -and -not (Test-Path -LiteralPath $junction) -and
+        -not (Test-Path -LiteralPath $runJunction)) {
         Remove-Item -LiteralPath $Scratch -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

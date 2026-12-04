@@ -13,9 +13,14 @@
 #   -NoBuild      do not build, even when a source file is newer than the exe
 #   -TimeoutMinutes  time limit for one check script (default 30). A script that runs longer is
 #                 ended, the suite gets an ERROR result, and the union is unmounted.
-#   -Kills        number of kills of the suite "kill" (default 20, about 15 s). The M1 acceptance
+#   -Kills        number of random kills of the suite "kill" (RK1, default 20). The M1 acceptance
 #                 run uses 200 or more: tools\test.ps1 -Suite kill -Kills 250
+#   -KillPoints   number of rounds of the suite "kill" that end at a named crash point (RK2,
+#                 default 32, point seed 1: each of the 16 crash points twice; 0 = no RK2). With the 20 kills
+#                 about 30 s in all.
 #   -Seed         random seed of the suite "kill" (default: a new one each run; it is in the result)
+#   -Open23       violation (default) or expected: whether a pending delete that a copy-up or a
+#                 rename lost at the kill (OPEN-23) fails RK1 and RK2, or is only reported
 #   -CppExe       the exe of the earlier C++ program (WinUnionFsNative), for the suite "crosscheck";
 #                 default: the environment variable WINUNIONFS_CPP_EXE (set it in tools\local-env.ps1)
 #   -TestRoot     the test place: the folder for the run folders of the mount suites (branches,
@@ -45,9 +50,10 @@
 #   extra           extra checks X1-X9 (drive, plus a folder mount for X8)
 #   rust            Rust port checks R1-R6
 #   crash           crash in the middle of a delete (CD1)
-#   crashwin        crash windows CW1-CW14: the process ends at a named crash point or is killed,
+#   crashwin        crash windows CW1-CW17: the process ends at a named crash point or is killed,
 #                   then a new mount must show the old or the new view (crash_windows.py, own branches)
-#   kill            random kills RK1: random changes, the process is killed at random moments,
+#   kill            random kills RK1 and crash-point rounds RK2: 4 threads make random changes, the
+#                   process is killed at random moments (RK1) or ends at named crash points (RK2),
 #                   each new mount is compared with a model (random_kill.py, own branches)
 #   watchfault      watcher faults WF1-WF6: a watch request fails, a watch cannot start, a watcher
 #                   thread panics, a branch folder is deleted and created again; the watcher must
@@ -74,7 +80,7 @@
 # requirements through the @relation markers of the test functions. A report of a module that
 # did not run in this call is left as it is.
 #
-# @relation(REQ-PRJ-02, OPEN-29, scope=file)
+# @relation(REQ-PRJ-02, OPEN-24, OPEN-29, scope=file)
 param(
     [string[]]$Suite = @('all'),
     [string]$Drive = 'T',
@@ -82,7 +88,9 @@ param(
     [switch]$NoBuild,
     [ValidateRange(1, 1440)][int]$TimeoutMinutes = 30,
     [ValidateRange(1, 100000)][int]$Kills = 20,
+    [ValidateRange(0, 100000)][int]$KillPoints = 32,
     [int]$Seed = -1,
+    [ValidateSet('violation', 'expected')][string]$Open23 = 'violation',
     [string]$CppExe = $env:WINUNIONFS_CPP_EXE,
     [string]$TestRoot = '',
     [switch]$AllowTestRootInRepo
@@ -329,7 +337,7 @@ function Invoke-Kill {
     $dir = New-EmptyRun 'kill'
     $raw = Join-Path $dir 'kill-raw.json'
     $a = @((Join-Path $SysTests 'random_kill.py'), '--exe', $ExePath, '--drive', $Drive, '--work', (Join-Path $dir 'w'),
-        '--kills', "$Kills", '--json', $raw)
+        '--kills', "$Kills", '--point-rounds', "$KillPoints", '--point-seed', '1', '--open23', $Open23, '--json', $raw)
     if ($Seed -ge 0) { $a += @('--seed', "$Seed") }
     $null = Invoke-Python (Join-Path $dir 'kill.log') $a $CheckTimeout
     if (-not (Test-Path -LiteralPath $raw)) { throw 'random_kill.py wrote no result' }
@@ -367,21 +375,36 @@ function Invoke-Crosscheck {
 # ------------------------------------------------------------------------------- main
 $needsMount = @($Suite | Where-Object { $_ -ne 'unit' }).Count -gt 0
 if ($needsMount) {
+    # The lock first: a second run on the same place stops here at once, before it builds.
+    $Runs = Initialize-TestPlace $Runs -AllowInRepo:$AllowTestRootInRepo
+    $PlaceLock = Lock-TestPlace $Runs
+    Write-Host "test place (branches, folder mount points, mount logs): $Runs"
+    # The lock lives as long as this process. So that the processes this run starts (python,
+    # winunionfs.exe) cannot go on using the place after a kill of this script, this process goes
+    # into a job object that ends them with it. Only when this process was started for this
+    # script (pwsh -File tools\test.ps1, as check.ps1 does it): an interactive shell that runs
+    # the script with & would otherwise tie everything it starts later to the job.
+    $own = @([Environment]::GetCommandLineArgs() | Where-Object { $_ -like '*test.ps1' } | Where-Object {
+            try { (Resolve-Path -LiteralPath $_ -ErrorAction Stop).Path -ieq $PSCommandPath } catch { $false } })
+    if ($own.Count) {
+        $jobErr = Join-KillOnCloseJob
+        if ($jobErr) { Write-Host "note: $jobErr; a kill of this script may leave its child processes running" }
+    } else {
+        Write-Host 'note: not started with "pwsh -File tools\test.ps1": a kill of this run may leave its child processes running'
+    }
     if (-not $NoBuild -and (Test-BuildNeeded)) {
         & (Join-Path $PSScriptRoot 'build.ps1')
         if ($LASTEXITCODE -ne 0) { throw 'the build failed' }
     }
     if (-not (Test-Path -LiteralPath $ExePath)) { throw "$ExePath is missing; run tools\build.ps1" }
     $null = Find-WinFsp
-    $Runs = Initialize-TestPlace $Runs -AllowInRepo:$AllowTestRootInRepo
-    $PlaceLock = Lock-TestPlace $Runs
-    Write-Host "test place (branches, folder mount points, mount logs): $Runs"
-    # Earlier versions kept the run folders in .work\runs inside the repository; remove that tree.
-    # The path is fixed (the repository folder found by common.ps1 plus .work\runs), never an override.
+    # Earlier versions kept the run folders in .work\runs inside the repository; remove that tree
+    # when it holds only the old run folders (Remove-OldRunsTree). The path is fixed (the
+    # repository folder found by common.ps1 plus .work\runs), never an override.
     $oldRuns = Join-Path $Work 'runs'
     if ($RepoRoot -and (Test-Path -LiteralPath (Join-Path $RepoRoot 'Cargo.toml')) -and (Test-Path -LiteralPath $oldRuns) -and
         -not "$Runs\".StartsWith("$oldRuns\", [StringComparison]::OrdinalIgnoreCase)) {
-        try { Remove-Item -LiteralPath $oldRuns -Recurse -Force -ErrorAction Stop; Write-Host "removed the old run folder $oldRuns" }
+        try { $msg = Remove-OldRunsTree $oldRuns; if ($msg) { Write-Host $msg } }
         catch { Write-Host "note: the old run folder $oldRuns could not be removed ($($_.Exception.Message))" }
     }
 }

@@ -1,5 +1,6 @@
-r"""Crash-window checks CW1-CW13: the process is killed in the middle of a change, then the union
-is mounted again and the merged view must be sound. CW14 checks the journal without a kill.
+r"""Crash-window checks CW1-CW13 and CW15-CW17: the process is killed in the middle of a change,
+then the union is mounted again and the merged view must be sound. CW14 checks the journal
+without a kill.
 
     python -I crash_windows.py --exe <winunionfs.exe> --drive T: --work <dir> [--json <out.json>] [--only CW3,CW7]
 
@@ -11,7 +12,8 @@ plus a lookup of names that must stay hidden ("probes"). The view must be the vi
 operation or the view after it. Each check also checks that the lower branch did not change.
 
 A kill is simulated by the process ending itself at the named point (std::process::exit, which
-ends all threads at once). CW10 and CW12 kill the process from outside (TerminateProcess by PID).
+ends all threads at once). CW10, CW12 and CW16 kill the process from outside (TerminateProcess
+by PID).
 
 The checks and the windows (see the crash-state table in docs\02_requirements.sdoc):
   CW1   a deleted folder is created again (OPEN-01)
@@ -33,6 +35,11 @@ The checks and the windows (see the crash-state table in docs\02_requirements.sd
   CW13  a FILE_FLAG_DELETE_ON_CLOSE open that WinFsp refuses (sharing violation); the process
         dies in the Close of that open: nothing is deleted
   CW14  no FILE_FLAG_DELETE_ON_CLOSE sequence writes a line to the delete-intent journal
+  CW15  a delete is pending (SetDelete, the handle stays open) while the entry is copied up (a
+        write to a lower file, an attribute change of a lower folder); the next mount finishes
+        it, and deletes nothing when it was taken back or the entry was replaced (OPEN-23)
+  CW16  the same while a write to a named stream copies the lower file up (OPEN-23)
+  CW17  the same while the entry is renamed through its handle (OPEN-23)
 
 Exit code 1 when a check failed. --json writes {"checks": [{"id", "title", "status", "detail",
 "seconds", "function"}]} like the other suites.
@@ -732,6 +739,224 @@ def cw14_delete_on_close_writes_no_journal_line():
             "1 open intent; view correct after a new mount")
 
 
+# ------------------------------------------------------- OPEN-23: a pending delete while the entry moves
+
+FILE_WRITE_ATTRIBUTES = 0x100
+FILE_BASIC_INFO, FILE_RENAME_INFO = 0, 3
+FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_DIRECTORY = 0x2, 0x10
+
+
+class FileBasicInfo(ctypes.Structure):
+    _fields_ = [("creation", ctypes.c_longlong), ("access", ctypes.c_longlong), ("write", ctypes.c_longlong),
+                ("change", ctypes.c_longlong), ("attributes", wintypes.DWORD)]
+
+
+def set_attributes(h, attributes):
+    """SetFileInformationByHandle(FileBasicInfo) with only the attributes (times 0 = unchanged)."""
+    info = FileBasicInfo(0, 0, 0, 0, attributes)
+    if not k32.SetFileInformationByHandle(h, FILE_BASIC_INFO, ctypes.byref(info), ctypes.sizeof(info)):
+        raise OSError(ctypes.get_last_error(), "SetFileInformationByHandle(FileBasicInfo) failed")
+
+
+def rename_by_handle(h, new_path):
+    """SetFileInformationByHandle(FileRenameInfo) to the full path `new_path` (no replace). The
+    open handle is the only way to rename an entry whose delete is pending: an open by name fails
+    then with error 5 (STATUS_DELETE_PENDING)."""
+    name = new_path.encode("utf-16-le")
+    # FILE_RENAME_INFO on x64: BOOLEAN ReplaceIfExists (8 bytes with padding), HANDLE RootDirectory,
+    # DWORD FileNameLength, WCHAR FileName[]
+    size = 20 + len(name) + 2
+    buf = ctypes.create_string_buffer(size)
+    ctypes.memmove(ctypes.addressof(buf) + 16, ctypes.byref(wintypes.DWORD(len(name))), 4)
+    ctypes.memmove(ctypes.addressof(buf) + 20, name, len(name))
+    if not k32.SetFileInformationByHandle(h, FILE_RENAME_INFO, buf, size):
+        raise OSError(ctypes.get_last_error(), "SetFileInformationByHandle(FileRenameInfo) failed")
+
+
+def pending_window(cid, point, setup, target, then, op, names, is_dir=False, early=None):
+    """One OPEN-23 run. A handle of `target` stays open; SetDelete(true) through it (for `then` ==
+    "taken back" followed by SetDelete(false)); then `op(lab, h, early_handles)` copies the entry
+    up or renames it. With a crash `point` the process must end there (exit code 99); with point
+    None, `op` completes and the process is killed from outside (TerminateProcess by PID) while
+    the handle is still open. For `then` == "replaced" the upper entry is replaced by hand after
+    the kill (another file or folder of the same name: a new file ID). `early(lab)` opens handles
+    before the delete is asked for (a named stream must be open before: WinFsp refuses to open a
+    stream of a file whose delete is pending). Returns the view of the next mount without
+    keep.txt: a dict {name: content}."""
+    lab = Lab(cid)
+    setup(lab)
+    lab.put("lo", "keep.txt", "K")
+    lower_before = tree(lab.lower)
+    m = lab.mount
+    m.start(extra=["--test-crash-at", point] if point else [])
+    hs = []
+    op_result = "not run"
+    try:
+        extra = early(lab) if early else []
+        hs.extend(extra)
+        acc = GENERIC_READ | DELETE | FILE_WRITE_ATTRIBUTES | (0 if is_dir else GENERIC_WRITE)
+        h = open_handle(lab.u(target), acc)
+        hs.append(h)
+        set_disposition(h, True)
+        if then == "taken back":
+            set_disposition(h, False)
+        try:
+            op(lab, h, extra)
+            op_result = "returned"
+        except OSError as e:
+            op_result = f"raised error {e.winerror if e.winerror is not None else e.errno}"
+        if point:
+            code = m.wait_exit(10)
+        else:
+            code = None
+            m.kill()
+    finally:
+        if m.running():
+            m.kill()
+        for x in hs:
+            k32.CloseHandle(x)
+    at = point or "a hard kill after the operation"
+    if point:
+        assert code == 99, f"{target} {then}: the process did not end at {point} (exit code {code}; op {op_result})"
+    else:
+        assert op_result == "returned", f"{target} {then}: the operation failed before the kill ({op_result})"
+    if then == "replaced":
+        in_upper = [n for n in names if os.path.exists(os.path.join(lab.upper, n))]
+        p = os.path.join(lab.upper, in_upper[0] if in_upper else names[0])
+        if is_dir:
+            if os.path.isdir(p):
+                os.rmdir(p)
+            os.makedirs(p)
+        else:
+            if os.path.exists(p):
+                os.remove(p)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("NEW")
+    m.start()
+    try:
+        v = view(lab, [])
+    finally:
+        m.stop()
+    assert tree(lab.lower) == lower_before, f"{target} at {at}: the lower branch changed"
+    assert v.get("keep.txt") == "K", f"{target} at {at}: keep.txt is wrong: {v}"
+    v.pop("keep.txt")
+    return v, f"{at}, {then}: {v or 'deleted'} (op {op_result})"
+
+
+def pending_cases(cid, cases):
+    """Runs (point, then, target, names, is_dir, content, setup, op, early) cases. "pending": the
+    next mount must have finished the delete (no name of the entry is visible). "taken back" and
+    "replaced": the entry must stay, under exactly one of its names, with its content (the
+    replaced one with "NEW")."""
+    out, bad = [], []
+    for point, then, target, names, is_dir, content, setup, op, early in cases:
+        v, detail = pending_window(cid, point, setup, target, then, op, names, is_dir, early)
+        if then == "pending":
+            if v != {}:
+                bad.append(f"a pending delete was lost: {target}: {detail}")
+        else:
+            want = "<dir>" if is_dir else ("NEW" if then == "replaced" else content)
+            keys = [n + "\\" if is_dir else n for n in names]
+            if not (len(v) == 1 and next(iter(v)) in keys and next(iter(v.values())) == want):
+                bad.append(f"the entry was deleted or changed, but nobody asked for that delete: {target}: {detail}")
+        out.append(f"{target}: {detail}")
+    assert not bad, f"{len(bad)} of {len(cases)} runs failed: " + "; ".join(bad)
+    return "; ".join(out)
+
+
+def write_through(lab, h, _early):
+    append_and_flush(h, b"+W")
+
+
+def cw15_pending_delete_and_copy_up():
+    """CW15: a delete is pending on a lower-only entry (SetDelete(true), the handle stays open),
+    then the entry is copied up: a write to the file, an attribute change of the folder. The
+    process ends between the move of the upper copy into place and the new journal record
+    (copyup.after-move), and for the file also before the move (copyup.after-temp). After the
+    next mount the entry is gone. Negative cases: the delete taken back before the copy-up
+    (SetDelete(false)): the entry stays; the upper copy replaced by hand after the kill: it stays.
+
+    @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06, scope=function)
+    """
+    def file_setup(lab):
+        lab.put("lo", "a.txt", "L")
+
+    def dir_setup(lab):
+        os.makedirs(os.path.join(lab.lower, "d"))
+
+    def attr(lab, h, _early):
+        set_attributes(h, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_DIRECTORY)
+    cases = []
+    for point in ("copyup.after-temp", "copyup.after-move"):
+        for then in ("pending", "taken back", "replaced"):
+            cases.append((point, then, "a.txt", ["a.txt"], False, "L", file_setup, write_through, None))
+    for then in ("pending", "taken back", "replaced"):
+        cases.append(("copyup.after-move", then, "d", ["d"], True, "<dir>", dir_setup, attr, None))
+    return pending_cases("CW15", cases)
+
+
+def cw16_pending_delete_and_stream_copy_up():
+    """CW16: a named stream of a lower-only file is open, then a delete is pending on the file
+    (SetDelete(true) through a second handle that stays open), then a write to the stream copies
+    the file up (with all its streams). The process ends right after the move of the copy
+    (copyup.stream.after-move), or it is killed from outside after the write returned. After the
+    next mount the file is gone. Negative cases: the delete taken back before the write; the upper
+    copy replaced by hand after the kill.
+
+    @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06, scope=function)
+    """
+    def setup(lab):
+        lab.put("lo", "a.txt", "L")
+        with open(os.path.join(lab.lower, "a.txt:s"), "w", encoding="utf-8") as f:
+            f.write("S")
+
+    def early(lab):
+        return [open_handle(lab.u("a.txt:s"), GENERIC_READ | GENERIC_WRITE)]
+
+    def write_stream(lab, h, early_handles):
+        append_and_flush(early_handles[0], b"+W")
+    cases = []
+    for point in ("copyup.stream.after-move", None):
+        for then in ("pending", "taken back", "replaced"):
+            cases.append((point, then, "a.txt", ["a.txt"], False, "L", setup, write_stream, early))
+    return pending_cases("CW16", cases)
+
+
+def cw17_pending_delete_and_rename():
+    """CW17: a delete is pending on an entry (SetDelete(true), the handle stays open), then the
+    entry is renamed through that handle (a lower-only file, an upper-only file, a lower-only
+    folder). The process ends after the copy-up under the old name (rename.after-copyup), after
+    the move (rename.after-move), or after every step on disk (rename.before-rekey). After the
+    next mount the entry is gone under both names. Negative cases at rename.after-move: the delete
+    taken back before the rename; the moved upper entry replaced by hand after the kill.
+
+    @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06, scope=function)
+    """
+    def setup_lower(lab):
+        lab.put("lo", "a.txt", "A")
+
+    def setup_upper(lab):
+        lab.put("up", "a.txt", "A")
+
+    def setup_dir(lab):
+        os.makedirs(os.path.join(lab.lower, "d"))
+
+    def ren(new):
+        return lambda lab, h, _early: rename_by_handle(h, lab.u(new))
+    cases = []
+    for point in ("rename.after-copyup", "rename.after-move", "rename.before-rekey"):
+        cases.append((point, "pending", "a.txt", ["a.txt", "b.txt"], False, "A", setup_lower, ren("b.txt"), None))
+    for then in ("taken back", "replaced"):
+        cases.append(("rename.after-move", then, "a.txt", ["a.txt", "b.txt"], False, "A", setup_lower, ren("b.txt"), None))
+    for point in ("rename.after-move", "rename.before-rekey"):
+        cases.append((point, "pending", "a.txt", ["a.txt", "b.txt"], False, "A", setup_upper, ren("b.txt"), None))
+    cases.append(("rename.after-move", "replaced", "a.txt", ["a.txt", "b.txt"], False, "A", setup_upper, ren("b.txt"), None))
+    for point in ("rename.after-move", "rename.before-rekey"):
+        cases.append((point, "pending", "d", ["d", "e"], True, "<dir>", setup_dir, ren("e"), None))
+    cases.append(("rename.after-move", "taken back", "d", ["d", "e"], True, "<dir>", setup_dir, ren("e"), None))
+    return pending_cases("CW17", cases)
+
+
 CHECKS = [
     ("CW1", "a deleted folder created again: no old lower content at any kill", cw1_folder_created_again),
     ("CW2", "a folder renamed onto a deleted folder name: no old lower content at any kill", cw2_folder_renamed_onto_deleted_name),
@@ -747,6 +972,9 @@ CHECKS = [
     ("CW12", "a delete-on-close pending behind a second handle: old view after a hard kill, gone without one", cw12_delete_on_close_with_a_second_handle),
     ("CW13", "a delete-on-close open that WinFsp refused deletes nothing after a kill", cw13_refused_delete_on_close_open),
     ("CW14", "no delete-on-close sequence writes a line to the delete-intent journal", cw14_delete_on_close_writes_no_journal_line),
+    ("CW15", "a pending delete survives a kill during a copy-up of its entry (OPEN-23)", cw15_pending_delete_and_copy_up),
+    ("CW16", "a pending delete survives a kill during a copy-up through a named stream (OPEN-23)", cw16_pending_delete_and_stream_copy_up),
+    ("CW17", "a pending delete survives a kill during a rename of its entry (OPEN-23)", cw17_pending_delete_and_rename),
 ]
 
 

@@ -6,7 +6,8 @@
 #   pwsh -NoProfile -File tools\unmount.ps1 -ProcessId 1234      only that process (it must be recorded)
 #
 # It stops only processes that mount.ps1 recorded, and only when the process still runs the
-# recorded exe (so a reused PID is left alone). First it asks the process to stop
+# recorded exe and has the recorded start time (so a reused PID is left alone, also when the new
+# process runs the same exe; a record without a start time is left alone too). First it asks the process to stop
 # (winunionfs --stop PID: the process unmounts and exits). If that does not work within 10 s, it
 # ends the process. Running it twice is harmless.
 param(
@@ -36,12 +37,25 @@ foreach ($f in $files) {
     }
     $path = ''
     try { $path = $p.Path } catch { }
-    if (-not $path -or ((Resolve-Path -LiteralPath $path).Path -ine $rec.Exe)) {
+    if (-not $path -or ((Resolve-Path -LiteralPath $path).Path -ine $rec.Exe) -or ((Split-Path -Leaf $path) -notlike 'winunionfs*.exe')) {
         Write-Host "pid $procId runs '$path', not $($rec.Exe): left alone"
         Remove-Item -LiteralPath $f.FullName -Force
         continue
     }
-    & $rec.Exe --stop $procId
+    # The same PID and the same exe are not enough: after a reboot or a killed run another union
+    # of the same exe can have this PID. Only the process with the recorded start time is ours.
+    $ticks = [long]0
+    try { $ticks = $p.StartTime.ToUniversalTime().Ticks } catch { }
+    $recTicks = [long]0
+    if ($rec.PSObject.Properties['StartTicks']) { $recTicks = [long]$rec.StartTicks }
+    if (-not $recTicks -or $ticks -ne $recTicks) {
+        Write-Host "pid $procId started at another time than the recorded process (or the record has no start time): left alone"
+        Remove-Item -LiteralPath $f.FullName -Force
+        continue
+    }
+    # Run the exe of the running process (checked above to be the recorded one), so that only a
+    # winunionfs exe that this record started gets the --stop request.
+    & $path --stop $procId
     $p.Refresh()
     if (-not $p.HasExited) { $null = $p.WaitForExit(10000) }
     if (-not $p.HasExited) {

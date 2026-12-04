@@ -20,8 +20,9 @@ the disturber sees the new files and the renames are refused now and then.
 Exit code 1 when the check failed. --json writes {"checks": [{"id", "title", "status", "detail",
 "seconds", "function"}]} like the other suites.
 
-The disturber and the union process are put in a Windows job object that ends them when this
-script ends, also when it is killed; the disturber is stopped first in the cleanup, so a mount
+The script puts itself in a Windows job object (kill on close) before it starts any child, so
+the disturber and the union process are in that job from their start; the job ends them when this
+script ends, also when it is killed at any moment; the disturber is stopped first in the cleanup, so a mount
 that fails (drive in use) cannot leave it running. --wait-before-mount (default 1 s) is the time
 the disturber gets before the mount; the self-test (tools\selftest.ps1) makes it long and kills
 this script in that time.
@@ -99,9 +100,22 @@ def kill_on_close_job():
     return job
 
 
-def add_to_job(job, proc):
-    if not _k32.AssignProcessToJobObject(job, int(proc._handle)):
-        raise OSError(ctypes.get_last_error(), f"AssignProcessToJobObject failed for PID {proc.pid}")
+_k32.GetCurrentProcess.restype = wintypes.HANDLE
+_k32.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+
+
+def join_job(job):
+    """Puts this script itself in the job. Each process it starts afterwards is in the job from its
+    creation on, so there is no moment in which a kill of this script leaves a child running (a
+    union that was assigned only after its mount answered stayed mounted, OPEN-29 re-check F1)."""
+    if not _k32.AssignProcessToJobObject(job, _k32.GetCurrentProcess()):
+        raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject failed for this script")
+
+
+def assert_in_job(job, proc):
+    inside = wintypes.BOOL(0)
+    if not _k32.IsProcessInJob(int(proc._handle), job, ctypes.byref(inside)) or not inside.value:
+        raise OSError(ctypes.get_last_error(), f"PID {proc.pid} is not in the job of this script")
 
 
 def fresh_work(work):
@@ -155,6 +169,7 @@ def ds1_merged_folder_renames_while_the_repository_is_read():
 
     stats = os.path.join(WORK, "disturb-stats.json")
     job = kill_on_close_job()   # kept open until this process ends
+    join_job(job)               # before any child starts
     disturber = subprocess.Popen(
         [sys.executable, "-I", "-X", "utf8", os.path.join(HERE, "disturb.py"), REPO, "--mode", "both", "--hold-ms", "20",
          "--threads", "4", "--skip", ".git,.venv,target", "--seconds", "300", "--stats", stats],
@@ -162,10 +177,10 @@ def ds1_merged_folder_renames_while_the_repository_is_read():
     mount = Mount(ARGS.exe, ARGS.drive, upper, [lower], os.path.join(WORK, "logs"), name="DS1")
     refused, other = [], []
     try:
-        add_to_job(job, disturber)
+        assert_in_job(job, disturber)
         time.sleep(ARGS.wait_before_mount)   # the disturber sets up its change notification and starts its walk
         mount.start()
-        add_to_job(job, mount.proc)
+        assert_in_job(job, mount.proc)
         t0 = time.perf_counter()
         for i in range(n):
             src, dst = os.path.join(mount.root, f"m{i:02d}"), os.path.join(mount.root, f"r{i:02d}")

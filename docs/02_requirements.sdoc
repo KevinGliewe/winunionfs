@@ -42,8 +42,10 @@ Test IDs:
 - CW1 to CW11 are the crash-window tests (``crash_windows.py``): the process
   ends itself at a named crash point, then a new mount must show the view from
   before or after the operation.
-- RK1 is the random-kill test (``random_kill.py``): random changes, the
-  process is killed at random moments, each new mount is compared with a model.
+- RK1 and RK2 are the random-kill tests (``random_kill.py``): several threads
+  make random changes, the process is killed at random moments (RK1) or ends
+  at named crash points chosen from a fixed seed (RK2), each new mount is
+  compared with a model.
 - FX1 to FX3 are the format cross-checks with the earlier C++ program
   (``format_crosscheck.py``). They need that program, which is not in this
   repository, so they are not part of ``tools\test.ps1 -Suite all``.
@@ -593,7 +595,10 @@ of this version or later:
   that returned success stays done.
 - A delete asked for with SetDelete but not finished (other handles were
   still open) is finished at the next mount, unless the program had taken it
-  back.
+  back. This holds also when the entry was copied up (a write, a size or
+  attribute change, a write to a named stream of a lower file) or renamed
+  while the delete was pending, and when the kill came during that copy-up or
+  rename (OPEN-23).
 - A handle opened with FILE_DELETE_ON_CLOSE never makes the next mount delete
   anything: such a handle writes no delete intent, in no callback. Its delete
   is done when the Cleanup with the delete flag has run (at the close of the
@@ -613,8 +618,8 @@ What is not guaranteed:
   a later handle) and the end of the Cleanup that deletes it: the program's
   CloseHandle returns success, but the file is back after the next mount (the
   old view).
-- A pending SetDelete whose entry is copied up or renamed at the moment of
-  the kill (OPEN-23).
+- A pending SetDelete on a lower-only folder in which a new entry is created
+  (the delete fails anyway, the folder is not empty; OPEN-27).
 - A delete when the journal file cannot be made or written (logged: "cannot
   create the delete-intent journal", "journal write failed"), or when the
   upper entry has no readable file ID (logged: "delete intent not recorded,
@@ -717,6 +722,19 @@ step always shows "old", a kill after the last step "new".
         then the change itself
       - 1, 2: old (the copy has the same content; for an overwrite the empty
         copy is already the content after the change)
+    * - Copy-up or rename of an entry whose delete is pending (SetDelete;
+        any of the copy-up and rename rows)
+      - before each move (of the copy into place, of the entry to its new
+        name): an ``A`` line gives the intent the identity of the entry after
+        that move (REQ-FMT-05); a lower-only folder is made in the temp
+        folder first, so its file ID is known; then the steps of the row;
+        ``[copyup.after-move]``, ``[copyup.stream.after-move]`` (the main
+        file of a named stream) and ``[rename.before-rekey]`` are after the
+        last step on disk; last: a new ``I`` line names only the new identity
+      - the view of the row; the next mount finds the entry under one of the
+        identities of the intent and finishes the delete: new (the delete was
+        asked for). A delete taken back before, or an entry replaced by hand
+        after the kill: nothing is deleted (CW15 to CW17)
     * - Copy-up of a folder (parent of a new or renamed entry)
       - 1 create the upper folder; 2 copy attributes and times
       - 1, 2: the view does not change (only the attributes and times of the
@@ -730,9 +748,9 @@ step always shows "old", a kill after the last step "new".
 
 The unit tests in ``crates\winunionfs\src\union\crash_tests.rs`` stop each of
 these changes at each of its crash points and load the result again; the
-crash-window tests CW1 to CW13 do the same with a real mount and a real end
-of the process; CW14 checks that no FILE_DELETE_ON_CLOSE sequence writes to
-the journal.
+crash-window tests CW1 to CW13 and CW15 to CW17 do the same with a real mount
+and a real end of the process; CW14 checks that no FILE_DELETE_ON_CLOSE
+sequence writes to the journal.
 <<<
 
 [REQUIREMENT]
@@ -842,11 +860,14 @@ When a program asks to delete a file or folder with SetDelete and the delete
 flag (DeleteFile, RemoveDirectory, or a delete disposition set with
 SetFileInformationByHandle), WinUnionFs shall write a delete intent to the
 journal before the callback returns. The intent shall name the entry: the
-file ID of the upper entry, or "lower only". It shall be updated when the
-entry is copied up or renamed, and closed when the delete is done, when the
-program takes the request back (SetDelete without the delete flag, on any
-handle of the entry), or when the last handle of the entry closes without a
-delete.
+file ID of the upper entry, or "lower only". When the entry is copied up or
+renamed while the intent is open, the intent shall name, before each move of
+that copy-up or rename, also the entry as it will be after the move (its file
+ID and its name), so that a kill at any moment leaves an intent that names
+the entry on disk; after the move it shall name only the new entry. The
+intent shall be closed when the delete is done, when the program takes the
+request back (SetDelete without the delete flag, on any handle of the
+entry), or when the last handle of the entry closes without a delete.
 
 A handle opened with FILE_DELETE_ON_CLOSE shall write no delete intent, in
 no callback (Open, Cleanup, Close). Its delete is done when the Cleanup with
@@ -856,10 +877,9 @@ delete steps shall leave the old or the new view (crash-state table). The
 next mount shall delete nothing because of such an open.
 
 Not covered by the journal: the delete of a named stream gets no intent
-(OPEN-21); a kill while the entry of a pending SetDelete is copied up or
-renamed can lose that delete (OPEN-23); no intent is written when the
-journal file cannot be made or written, or when the upper entry has no
-readable file ID (each logged). Note: after a kill between the CloseHandle
+(OPEN-21); no intent is written, and no identity added, when the journal
+file cannot be made or written, or when the upper entry has no readable file
+ID (each logged). Note: after a kill between the CloseHandle
 of the last handle of a file whose delete-on-close is pending (the
 FILE_DELETE_ON_CLOSE handle itself or a later handle) and the end of the
 Cleanup that deletes it, the file is back although CloseHandle returned; by
@@ -876,8 +896,11 @@ deletes); the unit tests ``union::crash_tests``
 (``requested_delete_is_finished_at_the_next_mount``,
 ``withdrawn_delete_requests_are_not_finished``,
 ``set_delete_pending_behind_a_second_handle_is_finished``,
-``intent_follows_copy_up_and_rename``, ``a_replaced_node_closes_its_intent``)
-and ``journal::tests::journal_is_cut_back_while_an_intent_stays_open``.
+``intent_follows_copy_up_and_rename``, ``a_replaced_node_closes_its_intent``,
+``a_pending_delete_survives_a_kill_while_its_entry_moves``)
+and ``journal::tests::journal_is_cut_back_while_an_intent_stays_open``;
+CW15, CW16, CW17 (a kill during a copy-up, a copy-up through a named stream
+and a rename of an entry whose delete is pending; OPEN-23).
 <<<
 RATIONALE: >>>
 WinFsp runs a delete only in Cleanup. When the process dies, the WinFsp
@@ -939,8 +962,8 @@ delete.after-whiteout``.
 <<<
 VERIFICATION: >>>
 Test: the unit tests ``cli::tests::crash_points`` and ``cli::tests::flags``;
-CW1 to CW9, CW11 and CW13 check the exit code 99 at the named point; CD1 uses
-the option.
+CW1 to CW9, CW11, CW13 and CW15 to CW17 check the exit code 99 at the named
+point; CD1 uses the option.
 <<<
 COMMENT: >>>
 New in M1. The crash points are listed in ``crash.rs`` (``POINTS``). Without
@@ -965,16 +988,22 @@ At mount time, after it has loaded the markers, WinUnionFs shall finish each
 delete intent that is still open, but only when the entry still is the one
 that the intent names (the same upper file ID, or still no upper entry for a
 "lower only" intent) and, for a folder, when the folder is empty in the
-merged view. Then it shall remove the copy-up temp folder (half-written
+merged view. An intent that names more than one identity (its ``A`` lines,
+REQ-FMT-05) shall be finished only when exactly one of the identities is the
+entry on disk, checked for each in the same way, and only for that entry.
+Then it shall remove the copy-up temp folder (half-written
 copies and the old journal); a new journal starts with the first delete
 request. A kill during this repair shall leave a state that the next mount
 repairs in the same way.
 <<<
 VERIFICATION: >>>
 Test: CW7, CW10, CW11, CD1 (the mount finishes recorded intents); CW8, CW12,
-CW13 (without an intent the mount deletes nothing); the unit tests
+CW13 (without an intent the mount deletes nothing); CW15 to CW17 (an intent
+with more identities: finished for the moved entry, nothing deleted when the
+entry was replaced by hand); the unit tests
 ``union::crash_tests`` (``repair_leaves_changed_entries_alone``,
-``half_done_repair_is_finished_by_the_next_mount``),
+``half_done_repair_is_finished_by_the_next_mount``,
+``repair_with_more_identities_is_strict``),
 ``journal::tests::parse_keeps_only_open_intents`` and
 ``journal::tests::damaged_lines_are_ignored_without_panic``.
 <<<
@@ -982,10 +1011,13 @@ RATIONALE: >>>
 The identity check makes the repair safe when the branches were changed by
 hand between the kill and the next mount: a file that was replaced is not
 deleted. It also makes the repair idempotent: a delete that is complete on
-disk is skipped the second time.
+disk is skipped the second time. The steps of the union never make two
+identities of one intent match at the same time (an upper file ID is at one
+name only, and the old name of a moved entry is hidden or gone), so two
+matches mean a change by hand, and then nothing is deleted.
 <<<
 COMMENT: >>>
-New in M1.
+New in M1. More identities per intent: 2026-12-04 (OPEN-23).
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1547,12 +1579,19 @@ STATEMENT: >>>
 WinUnionFs shall keep its delete intents (REQ-CRASH-04) in the file
 ``.unionfs\.copyup_TMP~\delete-intents.log`` of the upper branch, as UTF-8
 text lines: ``I <seq> U <file-id> <path>`` or ``I <seq> L - <path>`` for an
-open intent and ``D <seq>`` for a closed one. ``<path>`` is the union path,
+open intent, ``A <seq> U <file-id> <path>`` (or ``A <seq> L - <path>``) for
+one more identity of the open intent ``<seq>``, and ``D <seq>`` for a closed
+one. ``<path>`` is the union path,
 written as ``u:`` and the text, or ``x:`` and the UTF-16 code units in hex. A
-later ``I`` line with the same number replaces the earlier one; a last line
+later ``I`` line with the same number replaces the earlier one and the ``A``
+lines before it; an ``A`` line for a number that is not open is ignored; a
+last line
 without its newline, and a line that does not parse or names a path that
 WinFsp cannot send (a control character, a path that does not start with
-``\``), shall be ignored, and a damaged file shall never stop the mount. The
+``\``), shall be ignored, and a damaged file shall never stop the mount. A
+build that does not know a line form shall ignore it (builds before the
+``A`` line do: they then see only the ``I`` line, whose identity check can
+only refuse the delete). The
 file shall be cut back when it grows, also while intents stay open (then to
 the records of the open intents, written to a new file that replaces the
 journal in one rename), and it shall be open without delete sharing while the
@@ -1563,7 +1602,8 @@ the C++ program has mounted the branches.
 VERIFICATION: >>>
 Test: the unit tests ``journal::tests`` (format, torn last line, damaged
 lines, compaction with no intent open and with one intent open over 20 000
-others, the open journal cannot be deleted);
+others, the open journal cannot be deleted, ``A`` lines: parse rules, written
+only for an open intent, kept by a cut-back);
 FX3 in ``format_crosscheck.py`` (an open intent in the journal; the C++
 program mounts, works normally and removes the temp folder with the journal;
 then this program mounts and does not apply the old intent).
@@ -1580,6 +1620,13 @@ program of the lab. The status is Implemented and not Verified because FX3
 needs the C++ program, which is not in this repository, so the default check
 does not run it. After a C++ mount the open intents are gone: such a delete
 can then be lost again, as before M1, but nothing wrong is deleted.
+
+The ``A`` line is new on 2026-12-04 (OPEN-23). By hand, once: a journal with
+``I 1 L - u:\a.txt``, two ``A`` lines that name the file ID of the upper file
+``b.txt`` (the moved entry) and an ``A`` line for a number that is not open,
+with ``a.txt`` hidden by a whiteout. The exe built from 0cce605 (before the
+``A`` line) mounted it, logged "Gone" and deleted nothing; this build
+deleted ``b.txt`` and nothing else.
 <<<
 RELATIONS:
 - TYPE: Parent
