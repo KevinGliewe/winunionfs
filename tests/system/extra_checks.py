@@ -1,5 +1,5 @@
 r"""Extra checks X1-X9 beyond the shared battery (from the C++ lab version of WinUnionFs), and
-X10 (OPEN-31, new in this repository: the C++ program fails it).
+X10 (ISSUE-31, new in this repository: the C++ program fails it).
 Run against a mounted union on a FRESH fixture:
 
     python -I extra_checks.py <union-root> <lab> [--mnt <folder mount>] [--json <out.json>]
@@ -235,7 +235,7 @@ def _create_file(p, write=False):
 def file_hides_lower_folder():
     """X10: a file in a higher branch hides a lower folder of that name, and all in it.
 
-    @relation(OPEN-31, REQ-MRG-02, scope=function)
+    @relation(ISSUE-31, REQ-MRG-02, scope=function)
     """
     # made directly in the branches; the watcher makes the lookup cache stale
     os.makedirs(os.path.join(LA, "x10_f", "sub"))

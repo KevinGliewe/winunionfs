@@ -48,49 +48,49 @@ TITLE: M1 Crash consistency
 
 [TEXT]
 STATEMENT: >>>
-Scope: the crash windows and robustness items OPEN-01 to OPEN-05, OPEN-10,
-OPEN-23, OPEN-24 and OPEN-29, the unit tests of OPEN-17, and the rules of the section
+Scope: the crash windows and robustness items ISSUE-01 to ISSUE-05, ISSUE-10,
+ISSUE-23, ISSUE-24 and ISSUE-29, the unit tests of ISSUE-17, and the rules of the section
 "Crash consistency" of the requirements (REQ-CRASH-01 to REQ-CRASH-06,
 REQ-FMT-05).
-The threat is a kill of the process; a power loss is OPEN-20 and not part of
+The threat is a kill of the process; a power loss is ISSUE-20 and not part of
 M1.
 
-State on 2026-12-03 (first part of M1): OPEN-01 to OPEN-04 are Verified,
-OPEN-21 was split from OPEN-04 and is in the backlog, OPEN-17 is in progress.
+State on 2026-12-03 (first part of M1): ISSUE-01 to ISSUE-04 are Verified,
+ISSUE-21 was split from ISSUE-04 and is in the backlog, ISSUE-17 is in progress.
 
-State on 2026-12-03 (second part of M1): OPEN-05 and OPEN-10 are Verified. The
+State on 2026-12-03 (second part of M1): ISSUE-05 and ISSUE-10 are Verified. The
 branch watchers start again after an error, a failed start or a panic, with a
 growing wait, and drop the cached data (watcher fault suite WF1 to WF6).
 
 Decision on 2026-12-03 (lead): a FILE_DELETE_ON_CLOSE handle writes no
-delete intent; PostCleanupWhenModifiedOnly stays on; OPEN-28 is not planned;
-OPEN-21 is accepted and stays open (REQ-CRASH-04).
+delete intent; PostCleanupWhenModifiedOnly stays on; ISSUE-28 is not planned;
+ISSUE-21 is accepted and stays open (REQ-CRASH-04).
 
-Decision on 2026-12-03 (lead): OPEN-21 moves to M4. Its two cases are accepted
+Decision on 2026-12-03 (lead): ISSUE-21 moves to M4. Its two cases are accepted
 limits of M1; closing them is new work on the journal, not a missing crash
-test. OPEN-23 (a pending delete is lost when its entry is moved at the kill)
-and OPEN-24 (a stronger random-kill test) stay in M1. OPEN-29 (the full check
+test. ISSUE-23 (a pending delete is lost when its entry is moved at the kill)
+and ISSUE-24 (a stronger random-kill test) stay in M1. ISSUE-29 (the full check
 must pass while other programs read the repository) was found on the same day
 and is in M1 too. M1 is not finished while they are open.
 
-State on 2026-12-04: OPEN-29 is Implemented. The system tests keep their test
+State on 2026-12-04: ISSUE-29 is Implemented. The system tests keep their test
 unions outside the repository (suite ``disturb``, check DS1, and
 ``tools\selftest.ps1``). It is not Verified: the full check with a reader on
 the repository passed 10 of 10 times, but only by hand.
 
-State on 2026-12-04: OPEN-23 is Verified. Before each move of a copy-up or a
+State on 2026-12-04: ISSUE-23 is Verified. Before each move of a copy-up or a
 rename, the delete intent of a pending delete gets the identity of the entry
 after the move (a new ``A`` line of the journal, REQ-FMT-05); the repair
 finishes the delete when exactly one identity is the entry on disk (unit
-tests and CW15 to CW17). Still open in M1 at that time: OPEN-24 and OPEN-29
-(OPEN-24 was Verified later that day, see below).
+tests and CW15 to CW17). Still open in M1 at that time: ISSUE-24 and ISSUE-29
+(ISSUE-24 was Verified later that day, see below).
 
-State on 2026-12-04 (integration of OPEN-17, OPEN-23, OPEN-24 and the re-check
-of OPEN-29): Verified are OPEN-01 to OPEN-05, OPEN-10, OPEN-17 (103 unit
-tests, coverage report; ``src\union.rs`` 92.2 % of the lines), OPEN-23,
-OPEN-24 (RK1 and RK2 pass with OPEN-23 counted as a violation: 6 runs of 250
+State on 2026-12-04 (integration of ISSUE-17, ISSUE-23, ISSUE-24 and the re-check
+of ISSUE-29): Verified are ISSUE-01 to ISSUE-05, ISSUE-10, ISSUE-17 (103 unit
+tests, coverage report; ``src\union.rs`` 92.2 % of the lines), ISSUE-23,
+ISSUE-24 (RK1 and RK2 pass with ISSUE-23 counted as a violation: 6 runs of 250
 kills with 0 violations; RK2 has 32 rounds at 16 crash points) and
-REQ-CRASH-01 to REQ-CRASH-06. Still open in M1, and why: OPEN-29 is
+REQ-CRASH-01 to REQ-CRASH-06. Still open in M1, and why: ISSUE-29 is
 Implemented, because the full check with a reader on the repository passed
 only by hand, and DS1 proves only its own renames (the re-check findings F1
 to F7 are fixed; a later check showed that the self-test did not catch F7 and
@@ -98,28 +98,28 @@ parts of F2 and F6, and the self-test then got those checks, P10 to P14);
 REQ-FMT-05 is Implemented, because its
 check FX3 needs the earlier C++ program, which is not part of the repository,
 so the gate cannot run it (FX1 to FX3 passed by hand today). A defect of the
-lookup that the new unit tests found is filed as OPEN-31 (M4); it was fixed on
+lookup that the new unit tests found is filed as ISSUE-31 (M4); it was fixed on
 the same day (unit tests and X10).
 
 State on 2026-12-04, after the first check round of M1: 14 of the 17 items
-are Verified. OPEN-24 is Implemented again: the gate defaults of the
+are Verified. ISSUE-24 is Implemented again: the gate defaults of the
 random-kill suite miss two M1 fixes taken out one at a time (F3 and F7 of the
-checker; 250 kills find them). OPEN-29 and REQ-FMT-05 are Implemented for the
+checker; 250 kills find them). ISSUE-29 and REQ-FMT-05 are Implemented for the
 reasons above. Fixed in this round: a stream write lost through an Open that
 raced with the stream copy-up, ``unmount.ps1`` with an 8.3 exe path, an error
 before a kill that did not fail the kill suite, and tests without teeth.
-OPEN-31 (M4) is Verified.
+ISSUE-31 (M4) is Verified.
 
 State on 2026-12-04, after the second check round of M1: no status changed.
 CW18 now proves the ``NAME#N`` part of REQ-CRASH-05; the self-test caught 18
 of the 20 script mutations of the first round (P14 got one more check); the
-texts on the error codes below a hiding file (OPEN-31) were corrected.
+texts on the error codes below a hiding file (ISSUE-31) were corrected.
 
-State on 2026-12-04, close-out round of M1: OPEN-24 is Verified, so 15 of the
+State on 2026-12-04, close-out round of M1: ISSUE-24 is Verified, so 15 of the
 17 items are Verified. RK2 got 4 directed rounds (36 rounds by default); with
 the gate defaults the suite found each of the 12 fault builds that take out an
 M1 fix with an effect after a kill, 3 of 3 runs each (F3, F7 and F17 of the
-checker were found only by chance before). OPEN-29 and REQ-FMT-05 stay
+checker were found only by chance before). ISSUE-29 and REQ-FMT-05 stay
 Implemented for the reasons above.
 
 Decision on 2026-12-04 (lead): the last sentence of REQ-FMT-05 ("The file
@@ -136,19 +136,19 @@ confirmation of the close-out round could not check it in another place.
 State on 2026-12-04, end of the close-out round: M1 is done. All 17 items are
 Verified. What "done" rests on: every item has linked tests that passed in
 ``tools\check.ps1 -System`` (five runs in a row printed CHECK PASSED, with
-``progress.py --require-passing-tests``); OPEN-24 rests on the teeth check of
-the random-kill gate (fault builds, see OPEN-24); OPEN-29 now rests on DS2 and
+``progress.py --require-passing-tests``); ISSUE-24 rests on the teeth check of
+the random-kill gate (fault builds, see ISSUE-24); ISSUE-29 now rests on DS2 and
 DS3, which run in every full check with a reader on the repository, and on
-self-test checks P15 and P16 (teeth by hand: see OPEN-29); REQ-FMT-05 rests on
+self-test checks P15 and P16 (teeth by hand: see ISSUE-29); REQ-FMT-05 rests on
 unit tests and CW14, one or more for each part of its statement (see its
-VERIFICATION). The threat is a kill of the process. Open outside M1: OPEN-20
-(power loss), OPEN-21 (a named stream, a journal that cannot be written),
-OPEN-27 (a pending folder delete whose new child came and went), OPEN-30 (a
+VERIFICATION). The threat is a kill of the process. Open outside M1: ISSUE-20
+(power loss), ISSUE-21 (a named stream, a journal that cannot be written),
+ISSUE-27 (a pending folder delete whose new child came and went), ISSUE-30 (a
 program that reads the test place itself), and REQ-FMT-06 (M0, needs the C++
 program).
 
 State on 2026-12-04, after the confirmation of the close-out round: M1 is
-NOT done. OPEN-24 and OPEN-29 are Implemented again. A confirmer showed that
+NOT done. ISSUE-24 and ISSUE-29 are Implemented again. A confirmer showed that
 the gate missed two M1 step-order faults (the ``A`` line after the copy-up
 move; the upper entry removed before the whiteout) and that the old round 36
 found F17 only through a crash point that its own build added; and that DS2
@@ -157,12 +157,12 @@ point ``copyup.after-place``, RK2 rounds 36 and 37, a missed crash point fails
 RK2, stricter DS2 and DS3), but their teeth runs and the gate runs were not
 finished in that round (see the change log).
 
-OPEN-17 (unit tests) runs alongside all milestones. It is placed in M1 because
+ISSUE-17 (unit tests) runs alongside all milestones. It is placed in M1 because
 the crash fixes change the order of steps in the core logic, and that change
 needs unit tests first.
 
 Done when: a crash test exists for each window and passes, and the kill test of
-OPEN-04 loses no reported delete.
+ISSUE-04 loses no reported delete.
 <<<
 
 [[/SECTION]]
@@ -172,7 +172,7 @@ TITLE: M2 WinFsp crate gaps
 
 [TEXT]
 STATEMENT: >>>
-Scope: OPEN-06 to OPEN-08 and OPEN-19, the gaps of the winfsp crate. Each one
+Scope: ISSUE-06 to ISSUE-08 and ISSUE-19, the gaps of the winfsp crate. Each one
 needs a fix in the crate or a maintained patch.
 
 Done when: the unsafe cast and the exact version pin are gone, large security
@@ -187,10 +187,10 @@ TITLE: M3 Speed and benchmarks
 
 [TEXT]
 STATEMENT: >>>
-Scope: OPEN-18 (benchmark harness in the repository), OPEN-09 (folder
-listing speed), OPEN-25 (journal writes outside the node table lock), OPEN-32
+Scope: ISSUE-18 (benchmark harness in the repository), ISSUE-09 (folder
+listing speed), ISSUE-25 (journal writes outside the node table lock), ISSUE-32
 (the first lookup in a folder that the upper branch does not have), and the
-two measured limits REQ-PERF-01 (speed) and REQ-MEM-01 (memory). OPEN-18 comes
+two measured limits REQ-PERF-01 (speed) and REQ-MEM-01 (memory). ISSUE-18 comes
 first, because the others need repeatable measurements.
 
 Done when: the benchmark runs from the repository and REQ-PERF-01 and
@@ -204,8 +204,8 @@ TITLE: M4 Features
 
 [TEXT]
 STATEMENT: >>>
-Scope: OPEN-11 (operations on one path), OPEN-13 (start at logon) and OPEN-14
-(option parity with unionfs-fuse). OPEN-12 (hard links) is also filed here, with
+Scope: ISSUE-11 (operations on one path), ISSUE-13 (start at logon) and ISSUE-14
+(option parity with unionfs-fuse). ISSUE-12 (hard links) is also filed here, with
 the status Not planned.
 <<<
 
@@ -216,7 +216,7 @@ TITLE: M5 Release
 
 [TEXT]
 STATEMENT: >>>
-Scope: OPEN-15 (release process) and OPEN-16 (continuous integration).
+Scope: ISSUE-15 (release process) and ISSUE-16 (continuous integration).
 
 Done when: a versioned release with checksums exists and every change runs
 through continuous integration.

@@ -108,11 +108,11 @@ function Initialize-BuildEnv {
     $null = Find-LibClang
 }
 
-# ------------------------------------------------------------------ the test place (OPEN-29)
+# ------------------------------------------------------------------ the test place (ISSUE-29)
 # The test place is the folder that holds the run folders of the system tests (the branches of
 # the test unions, the folder mount points, the logs of the mounts). It must be OUTSIDE the
 # repository: an editor, an indexer or the docs server that reads the repository tree opens the
-# new files there, and a handle below a folder makes its rename fail (OPEN-29).
+# new files there, and a handle below a folder makes its rename fail (ISSUE-29).
 #
 # tools\test.ps1 removes and makes again the run folder of each suite (<place>\battery,
 # <place>\rust, ...). So that a wrong place cannot delete a folder of the user that happens to
@@ -239,7 +239,7 @@ function Assert-TestPlace([string]$Place, [switch]$AllowInRepo) {
         $why = 'it is the root of a drive or of a network share'
     } elseif ((-not $AllowInRepo) -and (Test-InRepo $full)) {
         $why = ('it is inside the repository. Programs that read the repository tree (an editor, an indexer, the docs server) ' +
-            'open the new files there, and then folder renames in the tests fail with "access denied" (OPEN-29)')
+            'open the new files there, and then folder renames in the tests fail with "access denied" (ISSUE-29)')
     } elseif (Test-PathBelow $RepoRoot $full) {
         $why = 'the repository is inside it'
     } elseif ($full.Length -gt $TestPlaceMaxLength) {

@@ -679,9 +679,9 @@ def t_w8(ctx):
     except PermissionError as e:
         if getattr(e, "winerror", None) != 5:
             raise
-        # OPEN-29: name the likely cause (an addition of WinUnionFs to the lab battery)
+        # ISSUE-29: name the likely cause (an addition of WinUnionFs to the lab battery)
         raise Fail(f"{e} -- likely cause: another program (an editor, an indexer, a virus scanner) had a file "
-                   "or folder open below this folder in the upper branch (see OPEN-29 and OPEN-30)")
+                   "or folder open below this folder in the upper branch (see ISSUE-29 and ISSUE-30)")
     check_union_absent(ctx, "ren_dir")
     check_union_bytes(ctx, "bt_ren_dir/r1.txt", r1)
     check_union_bytes(ctx, "bt_ren_dir/inner/r2.txt", r2)

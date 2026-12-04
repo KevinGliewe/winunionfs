@@ -22,8 +22,8 @@
 #                 RK2 fails when a round does not end at its crash point. With the 20 kills
 #                 about 35 s in all.
 #   -Seed         random seed of the suite "kill" (default: a new one each run; it is in the result)
-#   -Open23       violation (default) or expected: whether a pending delete that a copy-up or a
-#                 rename lost at the kill (OPEN-23) fails RK1 and RK2, or is only reported (not
+#   -Issue23       violation (default) or expected: whether a pending delete that a copy-up or a
+#                 rename lost at the kill (ISSUE-23) fails RK1 and RK2, or is only reported (not
 #                 in a directed round of RK2: there every violation fails)
 #   -CppExe       the exe of the earlier C++ program (WinUnionFsNative), for the suite "crosscheck";
 #                 default: the environment variable WINUNIONFS_CPP_EXE (set it in tools\local-env.ps1)
@@ -33,7 +33,7 @@
 #                 <temp folder>\winunionfs-tests. It may contain spaces. It must be outside the
 #                 repository: the script refuses a place inside it, because programs that read the
 #                 repository tree (an editor, an indexer, the docs server) open the new files there
-#                 and make folder renames fail (OPEN-29). The script removes and makes again the
+#                 and make folder renames fail (ISSUE-29). The script removes and makes again the
 #                 run folder of each suite there (<place>\battery, <place>\rust, ...), so it also
 #                 refuses a drive or share root, a folder of the system or of the user (temp,
 #                 profile, documents, ...), a folder above the repository, a path longer than 160
@@ -47,7 +47,7 @@
 #                 suite "disturb" fails there (DS1 and DS3 have teeth); never for a normal run.
 #   -NoReader     a run of all suites without the reader on the repository tree (see "all"
 #                 below). DS2 and DS3 are then reported as skipped: such a run does not prove
-#                 OPEN-29. tools\check.ps1 never uses it.
+#                 ISSUE-29. tools\check.ps1 never uses it.
 #
 # Suites:
 #   unit            cargo test (no mount)
@@ -68,7 +68,7 @@
 #   disturb         DS1: a helper (disturb.py) reads the repository tree like an editor's file
 #                   watcher, while 40 merged folders are renamed through a union whose branches are
 #                   in the test place; no rename may be refused (disturb_checks.py, own branches;
-#                   OPEN-29). DS2 and DS3 need the reader of "all"; in any other run they are
+#                   ISSUE-29). DS2 and DS3 need the reader of "all"; in any other run they are
 #                   reported as skipped.
 #   all             all of the above. Before the first suite the script starts a reader:
 #                   disturb.py on the repository tree with the settings of DS1 (--mode both
@@ -99,7 +99,7 @@
 # requirements through the @relation markers of the test functions. A report of a module that
 # did not run in this call is left as it is.
 #
-# @relation(REQ-PRJ-02, OPEN-24, OPEN-29, scope=file)
+# @relation(REQ-PRJ-02, ISSUE-24, ISSUE-29, scope=file)
 param(
     [string[]]$Suite = @('all'),
     [string]$Drive = 'T',
@@ -109,7 +109,7 @@ param(
     [ValidateRange(1, 100000)][int]$Kills = 20,
     [ValidateRange(0, 100000)][int]$KillPoints = 37,
     [int]$Seed = -1,
-    [ValidateSet('violation', 'expected')][string]$Open23 = 'violation',
+    [ValidateSet('violation', 'expected')][string]$Issue23 = 'violation',
     [string]$CppExe = $env:WINUNIONFS_CPP_EXE,
     [string]$TestRoot = '',
     [switch]$AllowTestRootInRepo,
@@ -125,10 +125,10 @@ foreach ($s in $Suite) {
         throw "unknown suite '$s' (use unit, battery, battery-folder, extra, rust, crash, crashwin, kill, watchfault, disturb, crosscheck or all)"
     }
 }
-# The reader (checks DS2 and DS3, OPEN-29) runs only in a run of all suites, and not with -NoReader.
+# The reader (checks DS2 and DS3, ISSUE-29) runs only in a run of all suites, and not with -NoReader.
 $WithReader = ($Suite -contains 'all') -and -not $NoReader
-$WhyNoReader = 'only a run of all suites (-Suite all) has the reader: this run does not prove OPEN-29'
-if ($NoReader) { $WhyNoReader = 'this run used -NoReader: without the reader it does not prove OPEN-29' }
+$WhyNoReader = 'only a run of all suites (-Suite all) has the reader: this run does not prove ISSUE-29'
+if ($NoReader) { $WhyNoReader = 'this run used -NoReader: without the reader it does not prove ISSUE-29' }
 if ($Suite -contains 'all') { $Suite = @('unit', 'battery', 'battery-folder', 'extra', 'rust', 'crash', 'crashwin', 'kill', 'watchfault', 'disturb') }
 if ($FolderMount) { $Suite = @($Suite | ForEach-Object { if ($_ -eq 'battery') { 'battery-folder' } else { $_ } } | Select-Object -Unique) }
 $Drive = $Drive.TrimEnd(':', '\').ToUpperInvariant() + ':'
@@ -147,7 +147,7 @@ $CheckTimeout = $TimeoutMinutes * 60
 New-Item -ItemType Directory -Force $Results | Out-Null
 
 # The test place (see -TestRoot): outside the repository, so that programs that read the
-# repository tree do not open the files of the test unions (OPEN-29).
+# repository tree do not open the files of the test unions (ISSUE-29).
 # The checks of the place (tools\common.ps1, Assert-TestPlace) run before anything else, also
 # for the suite "unit": a wrong -TestRoot or WINUNIONFS_TEST_ROOT stops the run at once.
 $Runs = Get-TestRoot $TestRoot
@@ -366,7 +366,7 @@ function Invoke-Kill {
     $dir = New-EmptyRun 'kill'
     $raw = Join-Path $dir 'kill-raw.json'
     $a = @((Join-Path $SysTests 'random_kill.py'), '--exe', $ExePath, '--drive', $Drive, '--work', (Join-Path $dir 'w'),
-        '--kills', "$Kills", '--point-rounds', "$KillPoints", '--point-seed', '1', '--open23', $Open23, '--json', $raw)
+        '--kills', "$Kills", '--point-rounds', "$KillPoints", '--point-seed', '1', '--issue23', $Issue23, '--json', $raw)
     if ($Seed -ge 0) { $a += @('--seed', "$Seed") }
     $null = Invoke-Python (Join-Path $dir 'kill.log') $a $CheckTimeout
     if (-not (Test-Path -LiteralPath $raw)) { throw 'random_kill.py wrote no result' }
@@ -396,7 +396,7 @@ function Invoke-Disturb {
 # ------------------------------------------------------------------------------- the reader
 # In a run of all suites (not with -NoReader) a reader reads the repository tree from before the
 # first suite to after the last one: disturb.py with the settings of DS1 (a stand-in for an
-# editor's file watcher, an indexer, the docs server; OPEN-29). It only opens, reads and closes.
+# editor's file watcher, an indexer, the docs server; ISSUE-29). It only opens, reads and closes.
 # It is a child of this script, so it is in the kill-on-close job; with --parent-pid it also
 # ends when this script ends without the job. Its statistics and the list of new names it saw
 # go to the run folder "reader" of the test place. It is ended by its PID after the last suite.

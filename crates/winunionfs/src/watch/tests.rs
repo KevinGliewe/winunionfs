@@ -1,4 +1,4 @@
-//! Unit tests of the branch watchers (OPEN-05, OPEN-10). They run real watcher threads on
+//! Unit tests of the branch watchers (ISSUE-05, ISSUE-10). They run real watcher threads on
 //! temporary branch folders, without WinFsp: a change in a branch must reach the notification
 //! queue of a mount (`NotifyHub`) again after each kind of failure.
 
@@ -88,7 +88,7 @@ fn wait_until(what: &str, f: impl Fn() -> bool) {
 
 /// The wait between tries grows from 100 ms and stops at 5 s, so a watch that fails at once
 /// again and again cannot make its thread spin.
-/// @relation(OPEN-05)
+/// @relation(ISSUE-05)
 #[test]
 fn retry_wait_grows_and_has_a_limit() {
     let waits: Vec<u32> = (1..=9).map(retry_delay_ms).collect();
@@ -99,7 +99,7 @@ fn retry_wait_grows_and_has_a_limit() {
 
 /// A failure after a long healthy run starts the count again; a watch that never started or
 /// failed soon counts on.
-/// @relation(OPEN-05)
+/// @relation(ISSUE-05)
 #[test]
 fn a_healthy_run_resets_the_wait() {
     assert_eq!(next_tries(0, false, Duration::ZERO), 1);
@@ -112,7 +112,7 @@ fn a_healthy_run_resets_the_wait() {
 /// A failed ReadDirectoryChangesW request (fault `watch.read`) ends the watch of that branch;
 /// the cached data is dropped, the watch starts again, and later changes are reported again.
 /// The changes of the failed request were lost, so only the dropped cache makes them visible.
-/// @relation(OPEN-05)
+/// @relation(ISSUE-05)
 #[test]
 fn watch_restarts_after_a_read_error() {
     let mut lab = Lab::new(&["watch.read#1"]);
@@ -132,7 +132,7 @@ fn watch_restarts_after_a_read_error() {
 
 /// A panic in a watcher thread (fault `watch.panic`) is caught; the watch starts again and
 /// later changes are reported again. The thread is the same: no new thread is needed.
-/// @relation(OPEN-10)
+/// @relation(ISSUE-10)
 #[test]
 fn watch_restarts_after_a_panic() {
     let mut lab = Lab::new(&["watch.panic#1"]);
@@ -148,7 +148,7 @@ fn watch_restarts_after_a_panic() {
 
 /// The watch of a branch that cannot be opened (fault `watch.start`) is tried again; once it
 /// runs, changes are reported.
-/// @relation(OPEN-05)
+/// @relation(ISSUE-05)
 #[test]
 fn watch_retries_when_it_cannot_start() {
     let mut lab = Lab::new(&["watch.start#1"]);
@@ -159,7 +159,7 @@ fn watch_retries_when_it_cannot_start() {
 }
 
 /// The stop ends a watcher at once while it waits for the next try.
-/// @relation(OPEN-05)
+/// @relation(ISSUE-05)
 #[test]
 fn stop_is_quick_while_the_watch_waits_to_retry() {
     let mut lab = Lab::new(&["watch.start#1+"]);
@@ -172,7 +172,7 @@ fn stop_is_quick_while_the_watch_waits_to_retry() {
 
 /// The branch folder is deleted from outside and created again: the old watch fails, the
 /// watcher tries again until the folder is back, and then reports its changes.
-/// @relation(OPEN-05)
+/// @relation(ISSUE-05)
 #[test]
 fn watch_follows_a_branch_folder_that_is_deleted_and_created_again() {
     let mut lab = Lab::new(&[]);
@@ -194,7 +194,7 @@ fn watch_follows_a_branch_folder_that_is_deleted_and_created_again() {
 /// follows the renamed folder and gets no error, so the watcher must notice by itself that the
 /// path names another folder: it ends the watch (a failure and a log line), drops the cache,
 /// starts again on the new folder and reports its changes, not those of the old folder.
-/// @relation(OPEN-05)
+/// @relation(ISSUE-05)
 #[test]
 fn watch_follows_a_branch_folder_that_is_renamed_and_replaced() {
     let mut lab = Lab::new(&[]);

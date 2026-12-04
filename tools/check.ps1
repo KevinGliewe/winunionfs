@@ -5,7 +5,7 @@
 #   pwsh -NoProfile -File tools\check.ps1 -System     the same plus release build and all system tests
 #   pwsh -NoProfile -File tools\check.ps1 -System -Drive R
 #   pwsh -NoProfile -File tools\check.ps1 -System -Kills 250   (the random-kill suite with more kills)
-#   pwsh -NoProfile -File tools\check.ps1 -System -Open23 expected   (OPEN-23 cases of RK1/RK2 reported, not failed)
+#   pwsh -NoProfile -File tools\check.ps1 -System -Issue23 expected   (ISSUE-23 cases of RK1/RK2 reported, not failed)
 #   pwsh -NoProfile -File tools\check.ps1 -System -TestRoot D:\tests   (another test place)
 #
 # Steps without -System:
@@ -29,15 +29,15 @@
 #             repository (-TestRoot, see tools\test.ps1). During the whole step a reader
 #             (tests\system\disturb.py) reads the repository tree like an editor's file watcher;
 #             DS2 fails when it died or another check failed, DS3 when something of a test union
-#             is in the repository tree after the run (OPEN-29). This script never passes
+#             is in the repository tree after the run (ISSUE-29). This script never passes
 #             -NoReader. The drive letter (-Drive, default T) must be free. -Kills sets
 #             the number of random kills of the random-kill suite (RK1, default 20); the suite also
 #             runs 37 rounds that end at named crash points from a fixed seed (RK2: 32 with random
-#             changes, 5 directed ones); together about 35 s. The teeth check of OPEN-24 (fault
+#             changes, 5 directed ones); together about 35 s. The teeth check of ISSUE-24 (fault
 #             builds that each take out one M1 fix, run by hand) lists which of them the suite
 #             finds with these defaults, and which other check of the gate finds the rest.
-#             Before a release run -Kills 250. -Open23 expected: a lost pending delete after a
-#             copy-up or rename (OPEN-23) does not fail the suite (default: it does), except in a
+#             Before a release run -Kills 250. -Issue23 expected: a lost pending delete after a
+#             copy-up or rename (ISSUE-23) does not fail the suite (default: it does), except in a
 #             directed round of RK2.
 #   progress  also --require-passing-tests: each "Verified" requirement needs a passing test
 #             result and no failed one, or (when its VERIFICATION names an automated check)
@@ -52,7 +52,7 @@ param(
     [switch]$System,
     [string]$Drive = 'T',
     [ValidateRange(1, 100000)][int]$Kills = 20,
-    [ValidateSet('violation', 'expected')][string]$Open23 = 'violation',
+    [ValidateSet('violation', 'expected')][string]$Issue23 = 'violation',
     [string]$TestRoot = ''
 )
 
@@ -99,7 +99,7 @@ if (-not $System) {
 } else {
     # test.ps1 -Suite all runs the unit tests too.
     if (Invoke-Step 'build' 'build.ps1' -FailOnWarning) {
-        $testArgs = @('-Suite', 'all', '-Drive', $Drive, '-NoBuild', '-Kills', "$Kills", '-Open23', $Open23)
+        $testArgs = @('-Suite', 'all', '-Drive', $Drive, '-NoBuild', '-Kills', "$Kills", '-Issue23', $Issue23)
         if ($TestRoot) { $testArgs += @('-TestRoot', $TestRoot) }
         $null = Invoke-Step 'system' 'test.ps1' $testArgs
     } else {

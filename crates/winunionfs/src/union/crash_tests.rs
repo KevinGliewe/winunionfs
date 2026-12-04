@@ -1,4 +1,4 @@
-//! Unit tests of the crash consistency (OPEN-01 to OPEN-04, OPEN-17).
+//! Unit tests of the crash consistency (ISSUE-01 to ISSUE-04, ISSUE-17).
 //!
 //! Each test builds real branches in a temporary folder. A "kill" is simulated in two ways:
 //!
@@ -201,8 +201,8 @@ fn delete_old_dir(u: &Union) {
     del(u, "\\d");
 }
 
-/// OPEN-01: a deleted folder created again never shows its old lower content, at any kill.
-/// @relation(OPEN-01, REQ-CRASH-02)
+/// ISSUE-01: a deleted folder created again never shows its old lower content, at any kill.
+/// @relation(ISSUE-01, REQ-CRASH-02)
 #[test]
 fn kill_while_a_deleted_folder_is_created_again() {
     let sc = Scenario {
@@ -217,7 +217,7 @@ fn kill_while_a_deleted_folder_is_created_again() {
 
 /// A file created on the name of a deleted lower folder: the old children never become
 /// reachable through the new name.
-/// @relation(OPEN-01, REQ-CRASH-02)
+/// @relation(ISSUE-01, REQ-CRASH-02)
 #[test]
 fn kill_while_a_file_takes_the_name_of_a_deleted_folder() {
     let sc = Scenario {
@@ -230,8 +230,8 @@ fn kill_while_a_file_takes_the_name_of_a_deleted_folder() {
     check(&sc, NEWENTRY_POINTS);
 }
 
-/// OPEN-01, rename part: a folder renamed onto a deleted name.
-/// @relation(OPEN-01, REQ-CRASH-01, REQ-CRASH-02)
+/// ISSUE-01, rename part: a folder renamed onto a deleted name.
+/// @relation(ISSUE-01, REQ-CRASH-01, REQ-CRASH-02)
 #[test]
 fn kill_while_a_folder_is_renamed_onto_a_deleted_name() {
     let sc = Scenario {
@@ -255,8 +255,8 @@ const FILE_RENAME_POINTS: &[(&str, u32)] = &[
     ("rename.after-old-markers", 1),
 ];
 
-/// OPEN-02: a lower-only file renamed onto a free name is never visible under both names.
-/// @relation(OPEN-02, REQ-CRASH-01, REQ-CRASH-03)
+/// ISSUE-02: a lower-only file renamed onto a free name is never visible under both names.
+/// @relation(ISSUE-02, REQ-CRASH-01, REQ-CRASH-03)
 #[test]
 fn kill_while_a_lower_file_is_renamed() {
     let sc = Scenario {
@@ -269,8 +269,8 @@ fn kill_while_a_lower_file_is_renamed() {
     check(&sc, FILE_RENAME_POINTS);
 }
 
-/// OPEN-02: a lower-only file renamed onto an existing lower file (replace).
-/// @relation(OPEN-02, REQ-CRASH-01, REQ-CRASH-03)
+/// ISSUE-02: a lower-only file renamed onto an existing lower file (replace).
+/// @relation(ISSUE-02, REQ-CRASH-01, REQ-CRASH-03)
 #[test]
 fn kill_while_a_lower_file_replaces_another() {
     let sc = Scenario {
@@ -286,8 +286,8 @@ fn kill_while_a_lower_file_replaces_another() {
     check(&sc, FILE_RENAME_POINTS);
 }
 
-/// OPEN-02: a lower-only file renamed onto a deleted name.
-/// @relation(OPEN-02, REQ-CRASH-01, REQ-CRASH-02, REQ-CRASH-03)
+/// ISSUE-02: a lower-only file renamed onto a deleted name.
+/// @relation(ISSUE-02, REQ-CRASH-01, REQ-CRASH-02, REQ-CRASH-03)
 #[test]
 fn kill_while_a_lower_file_is_renamed_onto_a_deleted_name() {
     let sc = Scenario {
@@ -306,8 +306,8 @@ fn kill_while_a_lower_file_is_renamed_onto_a_deleted_name() {
 }
 
 /// A file that is in upper and in a lower branch: a rename never shows the old lower text
-/// under the old name (a window that the open items did not list).
-/// @relation(OPEN-02, REQ-CRASH-01)
+/// under the old name (a window that the issues did not list).
+/// @relation(ISSUE-02, REQ-CRASH-01)
 #[test]
 fn kill_while_a_file_in_both_branches_is_renamed() {
     let sc = Scenario {
@@ -330,9 +330,9 @@ fn merged_dir(l: &Lab) {
     l.put("up", "m\\u.txt", "U");
 }
 
-/// OPEN-03: a merged folder is renamed; deleted children never come back and the folder is
+/// ISSUE-03: a merged folder is renamed; deleted children never come back and the folder is
 /// never visible under both names.
-/// @relation(OPEN-03, REQ-CRASH-01)
+/// @relation(ISSUE-03, REQ-CRASH-01)
 #[test]
 fn kill_while_a_merged_folder_is_renamed() {
     let sc = Scenario {
@@ -354,9 +354,9 @@ fn kill_while_a_merged_folder_is_renamed() {
     );
 }
 
-/// OPEN-03, case-only rename of a merged folder: the markers below are dropped only after the
-/// opaque marker is written (a window that the open items did not list).
-/// @relation(OPEN-03, REQ-CRASH-02)
+/// ISSUE-03, case-only rename of a merged folder: the markers below are dropped only after the
+/// opaque marker is written (a window that the issues did not list).
+/// @relation(ISSUE-03, REQ-CRASH-02)
 #[test]
 fn kill_while_a_merged_folder_changes_case() {
     let sc = Scenario {
@@ -369,8 +369,8 @@ fn kill_while_a_merged_folder_changes_case() {
     check(&sc, &[("copyup.after-temp", 1), ("rename.case.after-opaque", 1), ("rename.after-move", 1)]);
 }
 
-/// OPEN-03: an upper-only folder rename is one step.
-/// @relation(OPEN-03)
+/// ISSUE-03: an upper-only folder rename is one step.
+/// @relation(ISSUE-03)
 #[test]
 fn kill_while_an_upper_folder_is_renamed() {
     let sc = Scenario {
@@ -429,7 +429,7 @@ fn kill_in_a_delete_and_in_a_copy_up() {
 
 /// A delete was requested (SetDelete), then the process died before the Cleanup: the next mount
 /// finishes the delete. For an upper-only, a lower-only and a both-sides file and for folders.
-/// @relation(OPEN-04, REQ-CRASH-04, REQ-CRASH-06)
+/// @relation(ISSUE-04, REQ-CRASH-04, REQ-CRASH-06)
 #[test]
 fn requested_delete_is_finished_at_the_next_mount() {
     let lab = Lab::new();
@@ -462,7 +462,7 @@ fn requested_delete_is_finished_at_the_next_mount() {
 
 /// A request that was taken back (SetDelete false) and a last Close without a delete close the
 /// intent: the entry stays after a kill.
-/// @relation(OPEN-04, REQ-CRASH-04)
+/// @relation(ISSUE-04, REQ-CRASH-04)
 #[test]
 fn withdrawn_delete_requests_are_not_finished() {
     let lab = Lab::new();
@@ -487,7 +487,7 @@ fn withdrawn_delete_requests_are_not_finished() {
 /// handle of the file stays open (WinFsp deletes only at the last Cleanup): a kill then finishes
 /// the delete at the next mount. (A FILE_DELETE_ON_CLOSE handle records nothing at all; the
 /// system checks CW8, CW12, CW13 and CW14 cover that side.)
-/// @relation(OPEN-04, REQ-CRASH-04, REQ-CRASH-06)
+/// @relation(ISSUE-04, REQ-CRASH-04, REQ-CRASH-06)
 #[test]
 fn set_delete_pending_behind_a_second_handle_is_finished() {
     let lab = Lab::new();
@@ -534,7 +534,7 @@ fn a_replaced_node_closes_its_intent() {
 
 /// The intent follows the entry: after a copy-up (a write to the lower file) and after a rename
 /// it names the new upper entry.
-/// @relation(OPEN-04, REQ-CRASH-04)
+/// @relation(ISSUE-04, REQ-CRASH-04)
 #[test]
 fn intent_follows_copy_up_and_rename() {
     let lab = Lab::new();
@@ -554,7 +554,7 @@ fn intent_follows_copy_up_and_rename() {
     assert!(lab.exists("lo", "a.txt"));
 }
 
-// ------------------------------------------------------------- OPEN-23: a pending delete moves
+// ------------------------------------------------------------- ISSUE-23: a pending delete moves
 
 /// What happens before the kill to the delete that was asked for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -568,7 +568,7 @@ enum Then {
     Replaced,
 }
 
-/// One OPEN-23 case: an entry with a pending delete is copied up or renamed.
+/// One ISSUE-23 case: an entry with a pending delete is copied up or renamed.
 struct Moved {
     name: &'static str,
     setup: fn(&Lab),
@@ -800,13 +800,13 @@ fn moved_cases() -> Vec<Moved> {
     ]
 }
 
-/// OPEN-23: a delete is pending (SetDelete(true), the handle stays open) while its entry is
+/// ISSUE-23: a delete is pending (SetDelete(true), the handle stays open) while its entry is
 /// copied up (a write, an attribute change, a write to a named stream of the lower file) or
 /// renamed. A kill at each crash point of that change, and right after it: the next mount
 /// finishes the delete. Negative cases at each point: a delete taken back (SetDelete(false))
 /// before the change is not finished; an entry that was replaced by hand after the kill (a new
 /// file ID) is not deleted.
-/// @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06)
+/// @relation(ISSUE-23, REQ-CRASH-04, REQ-CRASH-06)
 #[test]
 fn a_pending_delete_survives_a_kill_while_its_entry_moves() {
     let bad: Vec<String> = moved_cases().iter().flat_map(check_moved).collect();
@@ -817,7 +817,7 @@ fn a_pending_delete_survives_a_kill_while_its_entry_moves() {
 /// one identity that is the entry on disk; when two identities are entries on disk at the same
 /// time (only a change by hand can do that), nothing is deleted; identities with another file ID
 /// delete nothing.
-/// @relation(OPEN-23, REQ-CRASH-06)
+/// @relation(ISSUE-23, REQ-CRASH-06)
 #[test]
 fn repair_with_more_identities_is_strict() {
     let journal_of = |lab: &Lab, text: &str| lab.put("up", &format!(".unionfs\\.copyup_TMP~\\{}", journal::JOURNAL_FILE), text);
@@ -850,7 +850,7 @@ fn repair_with_more_identities_is_strict() {
 /// A write to a named stream of a lower file copies the file up; the open node of the main file
 /// follows that copy. A later copy-up through the main file (a write to it) must not copy the
 /// lower file over the upper copy and so lose what was written to the stream.
-/// @relation(REQ-COW-01, OPEN-23)
+/// @relation(REQ-COW-01, ISSUE-23)
 #[test]
 fn a_stream_write_survives_a_later_write_to_the_main_file() {
     let lab = Lab::new();
@@ -904,7 +904,7 @@ fn repair_leaves_changed_entries_alone() {
 /// A repair that was itself killed half way (the whiteout is written, the upper file is still
 /// there, the journal still holds the intent) is finished by the next mount; then the journal
 /// and the copy-up temp folder are gone.
-/// @relation(REQ-CRASH-06, OPEN-17)
+/// @relation(REQ-CRASH-06, ISSUE-17)
 #[test]
 fn half_done_repair_is_finished_by_the_next_mount() {
     let lab = Lab::new();
@@ -925,7 +925,7 @@ fn half_done_repair_is_finished_by_the_next_mount() {
 
 /// The crash-state table for markers: each intermediate state on disk, built by hand, loads to
 /// the view before or after the operation.
-/// @relation(REQ-CRASH-01, REQ-CRASH-02, OPEN-17)
+/// @relation(REQ-CRASH-01, REQ-CRASH-02, ISSUE-17)
 #[test]
 fn intermediate_marker_states_load_correctly() {
     // a re-created folder with its new opaque marker and the old whiteout still there
@@ -950,15 +950,15 @@ fn intermediate_marker_states_load_correctly() {
     assert_eq!(v.keys().collect::<Vec<_>>(), ["\\m\\", "\\m\\u.txt", "\\m\\x.txt"]);
 }
 
-// ------------------------------------------------- OPEN-23 checks by the checker "open23-code"
+// ------------------------------------------------- ISSUE-23 checks by the checker "issue23-code"
 
 /// More moves of an entry with a pending delete than `a_pending_delete_survives_a_kill_while_its_entry_moves`
 /// covers: a kill in the temp-folder step of a lower folder, renames of an upper folder, of a merged
 /// (empty) folder, case-only renames of a lower folder, a merged folder and an upper file. Same
 /// checks: the delete is finished; taken back or replaced by hand, nothing is deleted.
-/// @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06)
+/// @relation(ISSUE-23, REQ-CRASH-04, REQ-CRASH-06)
 #[test]
-fn open23_more_moves_of_a_pending_delete() {
+fn issue23_more_moves_of_a_pending_delete() {
     // a lower folder goes through the temp folder only while its delete is pending, so the
     // temp step has no "taken back" run: Pending and Replaced only
     let temp_step = [
@@ -1085,9 +1085,9 @@ fn open23_more_moves_of_a_pending_delete() {
 
 /// A rename with a pending delete onto an existing lower-only target (replace): a kill at each
 /// point; the source never comes back, the target is either the old one or gone with the source.
-/// @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06)
+/// @relation(ISSUE-23, REQ-CRASH-04, REQ-CRASH-06)
 #[test]
-fn open23_pending_delete_renamed_over_a_lower_target() {
+fn issue23_pending_delete_renamed_over_a_lower_target() {
     let points: &[Option<(&'static str, u32)>] = &[
         Some(("copyup.after-temp", 1)),
         Some(("rename.after-copyup", 1)),
@@ -1127,9 +1127,9 @@ fn open23_pending_delete_renamed_over_a_lower_target() {
 /// A rename that fails after its A lines were written (the target is open without delete
 /// sharing): the A lines stay in the journal. After a kill the next mount deletes only the entry
 /// that the delete was asked for, never the other file at the new name.
-/// @relation(OPEN-23, REQ-CRASH-06)
+/// @relation(ISSUE-23, REQ-CRASH-06)
 #[test]
-fn open23_failed_rename_leaves_no_wrong_delete() {
+fn issue23_failed_rename_leaves_no_wrong_delete() {
     use std::os::windows::fs::OpenOptionsExt;
     for lower in [false, true] {
         let lab = Lab::new();
@@ -1155,9 +1155,9 @@ fn open23_failed_rename_leaves_no_wrong_delete() {
 /// Hand-made journals against prepared branches: the repair must not delete or hide an entry
 /// that the intent does not name with its exact identity (meta folder, stream syntax, a parent
 /// that is a file, a folder with children, trailing dot or space, `..`, two names of one file).
-/// @relation(OPEN-23, REQ-CRASH-06)
+/// @relation(ISSUE-23, REQ-CRASH-06)
 #[test]
-fn open23_repair_with_hand_made_identities() {
+fn issue23_repair_with_hand_made_identities() {
     let journal_of = |lab: &Lab, text: &str| lab.put("up", &format!(".unionfs\\.copyup_TMP~\\{}", journal::JOURNAL_FILE), text);
     let id_at = |p: PathBuf| win::file_index(&crate::cli::full_branch_path(p.to_str().unwrap()).unwrap()).unwrap();
     let lab = Lab::new();
@@ -1205,7 +1205,7 @@ fn open23_repair_with_hand_made_identities() {
 /// the union's own steps: a hand-made `I` line does the same.)
 #[test]
 #[ignore = "documents the behaviour for a hand-made 'A .. L -' line, which the union never writes; fails"]
-fn open23_hand_made_lower_a_line_is_not_trusted() {
+fn issue23_hand_made_lower_a_line_is_not_trusted() {
     let lab = Lab::new();
     lab.put("lo", "other.txt", "O");
     lab.put("up", &format!(".unionfs\\.copyup_TMP~\\{}", journal::JOURNAL_FILE), "I 1 U 7777 u:\\gone.txt\nA 1 L - u:\\other.txt\n");
@@ -1213,14 +1213,14 @@ fn open23_hand_made_lower_a_line_is_not_trusted() {
     assert_eq!(v.get("\\other.txt").map(String::as_str), Some("O"), "{v:?}");
 }
 
-/// OPEN-27 (in the "not guaranteed" list): a new child in a lower-only folder whose delete is
+/// ISSUE-27 (in the "not guaranteed" list): a new child in a lower-only folder whose delete is
 /// pending, removed again before the Close. The delete of the folder succeeds at run time, but a
 /// kill before the Cleanup loses it (the create copied the folder up in place, so the "lower
 /// only" identity no longer matches and no A line names it). Ignored: it shows that gap.
-/// @relation(OPEN-27)
+/// @relation(ISSUE-27)
 #[test]
-#[ignore = "a known gap (OPEN-27, not guaranteed): the delete of the emptied folder is lost after a kill"]
-fn open23_pending_folder_delete_after_a_child_came_and_went() {
+#[ignore = "a known gap (ISSUE-27, not guaranteed): the delete of the emptied folder is lost after a kill"]
+fn issue23_pending_folder_delete_after_a_child_came_and_went() {
     // run time, no kill: the delete of the emptied folder succeeds
     let lab = Lab::new();
     lab.mkdir("lo", "p");
@@ -1253,9 +1253,9 @@ fn open23_pending_folder_delete_after_a_child_came_and_went() {
 /// and registers its node after it, gets a node on the lower file (fs.rs `open`: `memo::lookup`,
 /// then `acquire_node`, without the structural lock). A write through that node must use the
 /// upper copy, not copy the lower file over it: else the stream data is lost. Failed on 32b8acc.
-/// @relation(REQ-COW-01, OPEN-23)
+/// @relation(REQ-COW-01, ISSUE-23)
 #[test]
-fn open23_stream_write_survives_an_open_that_raced_with_the_copy_up() {
+fn issue23_stream_write_survives_an_open_that_raced_with_the_copy_up() {
     let lab = Lab::new();
     lab.put("lo", "a.txt", "A");
     std::fs::write(lab.path("lo", "a.txt:s"), "S").unwrap();
@@ -1277,9 +1277,9 @@ fn open23_stream_write_survives_an_open_that_raced_with_the_copy_up() {
 
 /// C4: threads copy files up through named streams, open and close the main files with
 /// SetDelete on and off, write to them and rename them, all at once. Nothing may hang.
-/// @relation(OPEN-23)
+/// @relation(ISSUE-23)
 #[test]
-fn open23_lock_order_stress() {
+fn issue23_lock_order_stress() {
     const N: usize = 300;
     let lab = Lab::new();
     for i in 0..N {
@@ -1415,7 +1415,7 @@ fn a_damaged_journal_does_not_stop_the_mount() {
 /// only refuse the delete. The `A` line of a moved entry is written here in a form that no build
 /// knows (`Z`): the mount sees only the `I` line of the old name, finds no entry with that
 /// identity, and deletes nothing. With the `A` line the same journal deletes the moved entry.
-/// @relation(REQ-FMT-05, OPEN-23)
+/// @relation(REQ-FMT-05, ISSUE-23)
 #[test]
 fn an_unknown_line_form_can_only_refuse_the_delete() {
     for known in [false, true] {

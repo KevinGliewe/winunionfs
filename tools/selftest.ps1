@@ -3,7 +3,7 @@
 # Usage:
 #   pwsh -NoProfile -File tools\selftest.ps1 [-Drive T]
 #
-# What it checks (OPEN-29, the review of it and the re-check of 2026-12-04):
+# What it checks (ISSUE-29, the review of it and the re-check of 2026-12-04):
 #   P1  a test place of blanks only is refused (-TestRoot and WINUNIONFS_TEST_ROOT)
 #   P2  places that test.ps1 must not use are refused: a drive root, the temp folder, the user
 #       profile, a folder inside the repository, a folder above the repository, a too long path,
@@ -54,7 +54,7 @@
 #       before the end; for a failed or old result of another suite, for a failed DS1 or DS3;
 #       DS3 fails when the reader's events file is missing or shorter than its count of new
 #       names; without the reader DS2 and DS3 are skipped
-#   Not in the self-test (they need a full run; done by hand, see OPEN-29): DS3 with a real test
+#   Not in the self-test (they need a full run; done by hand, see ISSUE-29): DS3 with a real test
 #   place inside a repository, and DS2 with the real reader ended by its PID during a run.
 #
 # The scratch folder is <temp folder>\winunionfs-selftest-<pid>; it is removed at the end. A
@@ -63,7 +63,7 @@
 # job object that ends its child processes when it is killed.
 # -Drive is passed to disturb_checks.py and test.ps1; only P9 mounts on it.
 #
-# @relation(OPEN-29, scope=file)
+# @relation(ISSUE-29, scope=file)
 param([string]$Drive = 'T')
 
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -149,7 +149,7 @@ try {
         Check 'P2' "refused: $k" ($null -ne $msg) $(if ($msg) { '' } else { "accepted $p" })
     }
     # Cases that only one rule refuses (the places above are also refused by the non-empty rule,
-    # so they would not show a missing rule; OPEN-29 re-check F4).
+    # so they would not show a missing rule; ISSUE-29 re-check F4).
     $aFile = Join-Path $Scratch 'a-file.txt'
     Set-Content -LiteralPath $aFile 'user data'
     Check 'P2' 'refused (only by its rule): a file' ($null -ne (Get-Refusal { Assert-TestPlace $aFile }))
@@ -206,7 +206,7 @@ try {
     Set-Content -LiteralPath (Join-Path $noMark "kill\$TestRunMarker") 'marker'
     Set-Content -LiteralPath $noMarkFile 'user data'
     Check 'P4' 'a run folder in a place without marker is refused' (($null -ne (Get-Refusal { Remove-RunDir $noMark 'kill' })) -and (Test-Path -LiteralPath $noMarkFile))
-    # a run folder that is a junction to a folder that has a run marker (OPEN-29 re-check F5)
+    # a run folder that is a junction to a folder that has a run marker (ISSUE-29 re-check F5)
     $runTarget = Join-Path $Scratch 'run-target'
     New-Item -ItemType Directory -Force $runTarget | Out-Null
     Set-Content -LiteralPath (Join-Path $runTarget $TestRunMarker) 'marker'
@@ -719,9 +719,9 @@ try {
     Check 'P16' 'DS3 fails when the change events of the reader are missing' ("$($v.DS3)" -match '^FAIL: .*change events are missing') "$($v.DS3)"
     $v = & $verdict @{} -Stats @{ new_names = 5 }
     Check 'P16' 'DS3 fails when the events file has fewer lines than new names' ("$($v.DS3)" -match '^FAIL: .*2 lines, but the reader counted 5') "$($v.DS3)"
-    $v = & $verdict @{ reader = $false; why_off = 'this run used -NoReader: without the reader it does not prove OPEN-29' }
-    Check 'P16' 'without the reader DS2 and DS3 are skipped and say that the run does not prove OPEN-29' (
-        "$($v.DS2)" -match '^SKIP: .*does not prove OPEN-29' -and "$($v.DS3)" -match '^SKIP: ') "DS2 $($v.DS2) | DS3 $($v.DS3)"
+    $v = & $verdict @{ reader = $false; why_off = 'this run used -NoReader: without the reader it does not prove ISSUE-29' }
+    Check 'P16' 'without the reader DS2 and DS3 are skipped and say that the run does not prove ISSUE-29' (
+        "$($v.DS2)" -match '^SKIP: .*does not prove ISSUE-29' -and "$($v.DS3)" -match '^SKIP: ') "DS2 $($v.DS2) | DS3 $($v.DS3)"
 }
 catch { Check 'ERR' "the self-test stopped: $($_.Exception.Message)" $false }
 finally {

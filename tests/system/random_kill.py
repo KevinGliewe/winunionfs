@@ -3,7 +3,7 @@ file system process dies at random moments (RK1) or at named crash points (RK2);
 mount the merged view is compared with a model.
 
     python -I random_kill.py --exe <winunionfs.exe> --drive T: --work <dir> [--kills N] [--seed S]
-        [--threads N] [--point-rounds N] [--point-seed S] [--open23 violation|expected]
+        [--threads N] [--point-rounds N] [--point-seed S] [--issue23 violation|expected]
         [--stop-on-violation] [--json <out.json>]
 
 RK1 (--kills N, default 20): each round mounts, compares the view with the model, starts the
@@ -22,11 +22,11 @@ right after the copy moved into place), and a pending delete of a file in upper 
 in its Cleanup after the whiteout). More rounds repeat this schedule. RK2 fails when a round does
 not end at its crash point (in the round or in the mount-time repair before it), and a violation
 in a directed round always fails. The random kills alone hit the short windows of the M1 fixes too
-rarely (see OPEN-24); the teeth check of OPEN-24 lists which round finds which fault build.
+rarely (see ISSUE-24); the teeth check of ISSUE-24 lists which round finds which fault build.
 An exe without that option (the exe built before M1) gets SKIP for RK2.
 
 Each thread works only in its own zone folder (z0, z1, ...; in upper and lower), so the threads
-never change the same names (OPEN-11) and each zone has its own model. Operations: create, append,
+never change the same names (ISSUE-11) and each zone has its own model. Operations: create, append,
 delete (DeleteFile), rename and replace of files, folder create, delete, rename, rename onto a
 deleted lower folder and case-only rename, create of a deleted lower folder again, delete of a
 folder with all its content (folders that hold whiteout or opaque markers first), truncate, and
@@ -59,17 +59,17 @@ it is unknown after a write). Folder attributes and times are not compared ("not
   - A FILE_DELETE_ON_CLOSE delete is done only when the CloseHandle of the last handle returned
     before the kill started (RK1: before the script called TerminateProcess; RK2: the process was
     still alive 20 ms after the return). A CloseHandle that returned later, or a kill before it,
-    may show the old view (OPEN-21 (b): this accepted gap is allowed, both outcomes count).
-  - Named streams are never deleted (OPEN-21 (a) is kept out of the operations).
+    may show the old view (ISSUE-21 (b): this accepted gap is allowed, both outcomes count).
+  - Named streams are never deleted (ISSUE-21 (a) is kept out of the operations).
   - The lower branch never changes; no file ID ("L7|") is visible under two names.
 
 Violation classes:
   hidden      lower text is visible where no allowed view has it (hidden lower content back)
   two-names   the same file ID under two names
   lost        a name whose delete is done (see above) is back
-  open23      a name whose pending SetDelete was followed by a copy-up (write, truncate, attribute
+  issue23      a name whose pending SetDelete was followed by a copy-up (write, truncate, attribute
               or time change of a lower-only file, write to a named stream of a lower file) or a
-              rename is back (OPEN-23; --open23 expected: reported, not a failure, except in a
+              rename is back (ISSUE-23; --issue23 expected: reported, not a failure, except in a
               directed round of RK2)
   missing     an entry that every allowed view has is gone (the mount deleted what nobody deleted)
   attrs       names and content are right, attributes or the last write time are not
@@ -113,8 +113,8 @@ ap.add_argument("--seed", type=int, default=None)
 ap.add_argument("--threads", type=int, default=4)
 ap.add_argument("--point-rounds", type=int, default=0, help="RK2: rounds that end at a named crash point")
 ap.add_argument("--point-seed", type=int, default=1)
-ap.add_argument("--open23", choices=("violation", "expected"), default="violation",
-                help="is a lost pending delete after a copy-up or rename (OPEN-23) a violation")
+ap.add_argument("--issue23", choices=("violation", "expected"), default="violation",
+                help="is a lost pending delete after a copy-up or rename (ISSUE-23) a violation")
 ap.add_argument("--repair-kills", type=float, default=0.5,
                 help="probability of a kill during the mount-time repair when the journal holds open intents")
 ap.add_argument("--epoch", type=int, default=5, help="rounds per set of fresh branches")
@@ -130,7 +130,7 @@ POINTS = ["delete.after-whiteout", "cleanup.before-delete", "setdelete.after-int
           "create.after-entry", "newentry.after-opaque", "newentry.after-unhide", "rename.after-copyup",
           "rename.after-whiteout", "rename.after-move", "rename.after-old-markers", "rename.case.after-opaque",
           "copyup.after-temp",
-          # OPEN-23: the entry of a pending delete moves (copy-up of a node, copy-up through a
+          # ISSUE-23: the entry of a pending delete moves (copy-up of a node, copy-up through a
           # named stream, the end of a rename before the open nodes are re-keyed)
           "copyup.after-move", "copyup.stream.after-move", "rename.before-rekey"]
 # RK2: for each crash point the operations (index in Worker.pick_op's table) that reach it
@@ -138,7 +138,7 @@ FOCUS = {
     # copyup.after-move: the pending-delete session on a lower-only file, which then always
     # changes it through its handle (see op_pending), and no plain copy-ups (see pick_op): the
     # crash point then ends the copy-up of an entry whose delete is pending (the A line before
-    # that copy-up, OPEN-23).
+    # that copy-up, ISSUE-23).
     "copyup.after-move": [13], "copyup.stream.after-move": [13],
     "rename.before-rekey": [3, 8, 9, 13],
     "delete.after-whiteout": [2, 5], "cleanup.before-delete": [2, 5, 13, 14], "setdelete.after-intent": [2, 13],
@@ -150,12 +150,12 @@ FOCUS = {
 # RK2 directed rounds, after the 32 rounds above (2 x 16 points): each starts on fresh branches,
 # one thread runs fixed changes in its zone and the round ends at a fixed crash point, so these
 # rounds are the same in every run. Each one reaches a short window that random choices hit too
-# rarely. A violation in a directed round always fails (also with --open23 expected).
+# rarely. A violation in a directed round always fails (also with --issue23 expected).
 #   op ("pending", file, force) = op_pending with that change; ("delete", file) = op_delete.
 SCENARIOS = [
     # A pending delete on a lower-only file that is renamed through its handle: the kill after
     # the copy-up under the old name (and after the whiteout of the old name), before the move.
-    # Only the A line that names the copy keeps the delete (OPEN-23, REQ-CRASH-04).
+    # Only the A line that names the copy keeps the delete (ISSUE-23, REQ-CRASH-04).
     {"point": "rename.after-copyup#1", "zone": 0, "ops": [("pending", "l01.txt", {"x": "rename"})]},
     {"point": "rename.after-whiteout#1", "zone": 1, "ops": [("pending", "l04.txt", {"x": "rename"})]},
     # A pending delete on a file in upper and lower that is renamed with replace over another
@@ -165,7 +165,7 @@ SCENARIOS = [
      "ops": [("pending", "l00.txt", {"x": "replace", "target": "l03.txt"})]},
     # A pending delete on a lower-only file that a write through its handle copies up: the kill
     # right after the copy moved into place (copyup.after-place is inside the move step). Only an
-    # A line written BEFORE the move keeps the delete (OPEN-23, REQ-CRASH-04).
+    # A line written BEFORE the move keeps the delete (ISSUE-23, REQ-CRASH-04).
     {"point": "copyup.after-place#1", "zone": 3, "ops": [("pending", "l01.txt", {"x": "write"})]},
     # A pending delete (no change) on a file in upper and lower; the close runs the delete, and the
     # kill comes after its whiteout, before the upper entry is removed. The SetDelete returned, so
@@ -395,8 +395,8 @@ class Zone:
         self.alts = [view]
         self.counter = 0
         self.deleted = set()          # names whose delete is done (certain)
-        self.open23 = set()           # names of pending deletes that met a copy-up or rename (this round)
-        self.open23_kind = {}
+        self.issue23 = set()           # names of pending deletes that met a copy-up or rename (this round)
+        self.issue23_kind = {}
         self.lower_dirs = lower_dirs  # z<N>\dir<k> (top level of the zone)
         self.history = collections.deque(maxlen=10)
 
@@ -819,7 +819,7 @@ class Worker(threading.Thread):
         requested = (lambda s: s == 2 or (not takeback and 3 <= s <= 5))
         # The close of a session with a copy-up or rename can return because the process died
         # (the driver completes the Cleanup); then the delete still hangs on the intent, which
-        # OPEN-23 can have lost. So that close counts as in flight when the process died around it.
+        # ISSUE-23 can have lost. So that close counts as in flight when the process died around it.
         return Op(desc, run, allowed, xv if takeback else D_end,
                   pending={"names": keys, "tag": tag, "requested": requested},
                   deletes=[] if takeback else [keys[-1]], close_sensitive=(6,) if tag and not takeback else ())
@@ -1053,8 +1053,8 @@ def journal_open_intents(upper):
 def classify(zone, actual, alts, lower_cids):
     kinds = set()
     for k, e in actual.items():
-        if k in zone.open23 and all(k not in a for a in alts):
-            kinds.add("open23")
+        if k in zone.issue23 and all(k not in a for a in alts):
+            kinds.add("issue23")
         elif k in zone.deleted and all(k not in a for a in alts):
             kinds.add("lost")
         elif all(k not in a for a in alts):
@@ -1104,9 +1104,9 @@ class Epoch:
 
 
 def is_fail(vs):
-    """A violation fails the part. Only with --open23 expected, a violation of the class open23
+    """A violation fails the part. Only with --issue23 expected, a violation of the class issue23
     alone in a random round does not; in a directed round every violation fails."""
-    return any(v.get("directed") or not (v["kinds"] == ["open23"] and ARGS.open23 == "expected") for v in vs)
+    return any(v.get("directed") or not (v["kinds"] == ["issue23"] and ARGS.issue23 == "expected") for v in vs)
 
 
 def main():
@@ -1169,7 +1169,7 @@ def main():
             if not any(same_view(a, act) for a in zn.alts):
                 bad.append((zn, classify(zn, act, zn.alts, ep.lower_cids), closest_diff(zn.alts, act)))
             zn.v = act       # the actual values also fill what the model left open (times)
-            zn.open23 = set()
+            zn.issue23 = set()
         st_act = {kk: e for kk, e in actual.items() if kk in ep.static or not any(kk.startswith(z.prefix) for z in ep.zones)}
         if not same_view(ep.static, st_act):
             bad.append((None, {"other"}, diff(ep.static, st_act)))
@@ -1301,8 +1301,8 @@ def main():
                     if pend:
                         pending_now = True
                         if pend["tag"]:
-                            zn.open23 = set(pend["names"])
-                            zn.deleted -= zn.open23
+                            zn.issue23 = set(pend["names"])
+                            zn.deleted -= zn.issue23
                             met_now = True
                         else:
                             zn.deleted |= set(pend["names"])
@@ -1350,7 +1350,7 @@ def main():
         return dict(c)
 
     def part_text(p):
-        o23 = [v["kill"] for v in results[p]["viol"] if "open23" in v["kinds"]]
+        o23 = [v["kill"] for v in results[p]["viol"] if "issue23" in v["kinds"]]
         busy = f" ({stats[p + ' thread requests busy at the kill']} thread requests busy at the kill)" if p == "RK1" else ""
         return (f"{stats[p + ' kills that ended a request in flight']} of {stats[p + ' kills']} kills ended a request "
                 f"in flight{busy}; "
@@ -1358,14 +1358,14 @@ def main():
                 f"({stats[p + ' kills while a pending SetDelete met a copy-up or rename']} of them in a copy-up or "
                 f"rename of that entry); {stats[p + ' repair kills']} kills during the mount-time repair "
                 f"({stats[p + ' repair kills inside the repair']} before its last intent was finished); "
-                f"open23 at kills {o23} (--open23 {ARGS.open23})")
+                f"issue23 at kills {o23} (--issue23 {ARGS.issue23})")
     common = (f"{T} threads, fresh branches every {E} rounds; {stats['changes']} changes returned success "
               f"({stats['deletes']} deletes; {stats['pending delete']} pending-SetDelete sessions, "
               f"{stats['delete-on-close']} delete-on-close, {stats['no share-delete']} no-share-delete, "
               f"{stats['truncate']} truncates, {stats['attributes']} attribute and {stats['time']} time changes, "
               f"{stats['rmtree']} folder trees, {stats['case rename']} case renames, in both parts); "
               f"{len(errors_before_kill)} errors before a kill")
-    open23_kills = [v["kill"] for v in violations if "open23" in v["kinds"]]
+    issue23_kills = [v["kill"] for v in violations if "issue23" in v["kinds"]]
     checks = []
     r1 = results["RK1"]
     # A change that failed before the kill (a refused rename, a delete that was not refused, ...)
@@ -1399,7 +1399,7 @@ def main():
         print("errors before a kill:", errors_before_kill[:20], flush=True)
     if ARGS.json:
         doc = {"checks": checks, "seed": seed, "kills": ARGS.kills, "point_rounds": ARGS.point_rounds,
-               "stats": dict(stats), "open23_kills": open23_kills, "errors_before_kill": errors_before_kill[:100],
+               "stats": dict(stats), "issue23_kills": issue23_kills, "errors_before_kill": errors_before_kill[:100],
                "violations": violations[:50], "rounds": rounds_log}
         with open(ARGS.json, "w", encoding="utf-8") as f:
             json.dump(doc, f, ensure_ascii=False, indent=1, default=str)
@@ -1413,7 +1413,7 @@ def random_kill_rounds():
     during the mount-time repair; after each new mount the view (names, content, file attributes
     and times) must be an allowed one.
 
-    @relation(OPEN-01, OPEN-02, OPEN-03, OPEN-04, OPEN-23, OPEN-24, REQ-CRASH-04, REQ-CRASH-06, scope=function)
+    @relation(ISSUE-01, ISSUE-02, ISSUE-03, ISSUE-04, ISSUE-23, ISSUE-24, REQ-CRASH-04, REQ-CRASH-06, scope=function)
     """
     return main()
 
@@ -1423,7 +1423,7 @@ def crash_point_rounds():
     from a fixed seed, and directed rounds with fixed changes end at fixed points; after each new
     mount the view must be an allowed one.
 
-    @relation(OPEN-23, OPEN-24, REQ-CRASH-01, REQ-CRASH-02, REQ-CRASH-03, REQ-CRASH-04, REQ-CRASH-06, scope=function)
+    @relation(ISSUE-23, ISSUE-24, REQ-CRASH-01, REQ-CRASH-02, REQ-CRASH-03, REQ-CRASH-04, REQ-CRASH-06, scope=function)
     """
     return main()
 

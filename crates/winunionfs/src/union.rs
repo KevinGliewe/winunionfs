@@ -459,12 +459,12 @@ impl Union {
     /// or `Changed` the second time.
     ///
     /// An intent can name more than one identity (`A` lines, written before a copy-up or a
-    /// rename moved the entry, OPEN-23). Each one is checked in the same strict way; the delete
+    /// rename moved the entry, ISSUE-23). Each one is checked in the same strict way; the delete
     /// is finished only when exactly one of them is the entry on disk. Two at once cannot come
     /// from the union's own steps (an upper file ID is at one name only, and a lower-only
     /// identity needs a name without an upper entry); only a change by hand can make them, and
     /// then nothing is deleted.
-    /// @relation(REQ-CRASH-06, OPEN-23)
+    /// @relation(REQ-CRASH-06, ISSUE-23)
     pub fn finish_intent(&self, g: &MetaGuard, it: &journal::Intent) -> Repair {
         let mut found: Option<(&[u16], Hit)> = None;
         let mut seen: Vec<(Ident, W)> = Vec::new();
@@ -583,10 +583,10 @@ impl Union {
     }
 
     /// Adds one more identity to the open delete intent of a node (an `A` line of the journal),
-    /// before a copy-up or a rename moves the node's entry to it (OPEN-23). The caller holds a
+    /// before a copy-up or a rename moves the node's entry to it (ISSUE-23). The caller holds a
     /// lock of the node while the line is written. A copy-up holds it until the move is done;
     /// a rename takes it only to write the line, so a SetDelete(false) during the rename can
-    /// close the intent meanwhile (the OPEN-11 case). Nothing to do without an
+    /// close the intent meanwhile (the ISSUE-11 case). Nothing to do without an
     /// intent. When the line cannot be written, a kill during the move can lose the delete, as
     /// for any journal write that fails (logged).
     fn intent_also(&self, s: &NodeState, ident: Ident, path: &[u16]) {
@@ -805,7 +805,7 @@ impl Union {
     /// (like a listing), so further lookups in the same folder cost no system call while the
     /// cache is fresh. A cached `File` means "a file at this prefix or above it", a cached
     /// `Missing` "this prefix is missing, and no file is above it".
-    /// @relation(OPEN-31, REQ-MRG-02, REQ-PERF-01)
+    /// @relation(ISSUE-31, REQ-MRG-02, REQ-PERF-01)
     fn file_on_path(&self, b: usize, upath: &[u16], self_too: bool) -> bool {
         if wstr::is_root(upath) {
             return false;
@@ -893,7 +893,7 @@ impl Union {
     /// unless a whiteout hides the lower branches, or a higher branch has a file at an ancestor
     /// of `upath` (that file hides everything below its name). Names match without regard to
     /// case.
-    /// @relation(REQ-MRG-02, REQ-MRG-04, REQ-DEL-01, OPEN-31)
+    /// @relation(REQ-MRG-02, REQ-MRG-04, REQ-DEL-01, ISSUE-31)
     pub fn lookup(&self, upath: &[u16]) -> Option<Hit> {
         if wstr::is_root(upath) {
             let real = self.real_of(0, upath);
@@ -935,7 +935,7 @@ impl Union {
 
     /// Like `lookup`, but probes with a READ_CONTROL handle and also reads the security
     /// descriptor into `sd` (one CreateFile on the winning branch instead of two calls).
-    /// @relation(REQ-MRG-02, OPEN-31)
+    /// @relation(REQ-MRG-02, ISSUE-31)
     pub fn lookup_with_sd(&self, upath: &[u16], sd: &mut [u8]) -> Option<(Hit, SdOut)> {
         let r = rel(upath);
         let root = wstr::is_root(upath);
@@ -1020,7 +1020,7 @@ impl Union {
     /// Enumerate the merged directory; `cb(entry, branch)` returns false to stop. A branch that
     /// has a file at the folder's name or above it ends the listing: the branches below it do
     /// not count for that folder, as in `lookup`.
-    /// @relation(REQ-MRG-01, REQ-MRG-03, REQ-MRG-04, REQ-FMT-01, REQ-DEL-01, REQ-FMT-03, OPEN-31)
+    /// @relation(REQ-MRG-01, REQ-MRG-03, REQ-MRG-04, REQ-FMT-01, REQ-DEL-01, REQ-FMT-03, ISSUE-31)
     pub fn list_dir(&self, upath: &[u16], pattern: &[u16], mut cb: impl FnMut(&win::FindEntry, usize) -> bool) {
         let r = rel(upath);
         let urel = upper(r);
@@ -1072,7 +1072,7 @@ impl Union {
             });
             if res.is_err() {
                 if self.file_on_path(i, upath, true) {
-                    break; // a file at this name or above it hides the branches below (OPEN-31)
+                    break; // a file at this name or above it hides the branches below (ISSUE-31)
                 }
                 continue;
             }
@@ -1498,12 +1498,12 @@ impl Union {
     /// The copy-up itself. The new upper handle is in place before the old lower handle closes, so
     /// open views of the file keep working.
     ///
-    /// A pending delete (OPEN-23): before the copy moves into place, its file ID is written as
+    /// A pending delete (ISSUE-23): before the copy moves into place, its file ID is written as
     /// one more identity of the node's delete intent (`intent_also_copy`); after the move the
     /// intent is written again with only the new identity. A named stream copies its main file
     /// up: the node of the main file, when one is open, then switches to the upper copy too, and
     /// its intent follows in the same way.
-    /// @relation(REQ-COW-01, REQ-COW-04, REQ-COW-06, OPEN-23)
+    /// @relation(REQ-COW-01, REQ-COW-04, REQ-COW-06, ISSUE-23)
     fn ensure_upper_locked(&self, g: &MetaGuard, n: &Node, with_data: bool) -> R<()> {
         if !self.has_rw {
             return Err(nt(st::MEDIA_WRITE_PROTECTED));
@@ -1607,7 +1607,7 @@ impl Union {
         self.relog_intent(m);
     }
 
-    /// Copy-up of a lower-only folder whose node has an open delete intent (OPEN-23): the folder
+    /// Copy-up of a lower-only folder whose node has an open delete intent (ISSUE-23): the folder
     /// is made in the temp folder with the attributes and times of the lower one, its file ID is
     /// written as one more identity of the intent (for each name in `names`), and then it moves
     /// into place in one step. Without an intent, `ensure_upper_dir` makes the folder in place
@@ -1836,7 +1836,7 @@ impl Union {
 
     /// Renames through the union: lower entries are copied up (under the old name), the old name
     /// gets a whiteout, and one move gives the entry its new name.
-    /// @relation(REQ-COW-02, REQ-COW-03, REQ-COW-07, REQ-CRASH-01, REQ-CRASH-02, REQ-CRASH-03, OPEN-23)
+    /// @relation(REQ-COW-02, REQ-COW-03, REQ-COW-07, REQ-CRASH-01, REQ-CRASH-02, REQ-CRASH-03, ISSUE-23)
     pub fn rename(&self, from: &[u16], to: &[u16], replace_if_exists: bool) -> R<()> {
         if !self.has_rw {
             return Err(nt(st::MEDIA_WRITE_PROTECTED));
@@ -1879,7 +1879,7 @@ impl Union {
         // then ONE move takes the entry to the new name. A kill before the move shows the old
         // state, a kill after it the new state.
         //
-        // A pending delete on the entry (OPEN-23): before each move (of the copy into place, of
+        // A pending delete on the entry (ISSUE-23): before each move (of the copy into place, of
         // the entry to the new name) its intent gets the identity of the entry after that move
         // (an `A` line); the re-key below writes the intent again with only the new identity. So
         // the next mount after a kill finds the entry under one of the identities.

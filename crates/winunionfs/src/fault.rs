@@ -1,4 +1,4 @@
-//! Named fault points for the tests of the branch watchers (OPEN-05, OPEN-10).
+//! Named fault points for the tests of the branch watchers (ISSUE-05, ISSUE-10).
 //!
 //! A fault point is a place in a watcher thread where the test option `--test-fault SPEC` can
 //! make something go wrong on purpose. SPEC is `NAME`, `NAME#N` or `NAME#N+`:
@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use parking_lot::Mutex;
 
 /// Every fault point. The option parser accepts only these names.
-/// @relation(OPEN-05, OPEN-10)
+/// @relation(ISSUE-05, ISSUE-10)
 pub const POINTS: &[&str] = &["watch.start", "watch.read", "watch.panic"];
 
 /// One `--test-fault` option.
@@ -44,7 +44,7 @@ pub struct Spec {
 
 /// Splits `NAME`, `NAME#N` or `NAME#N+` and checks the name. Returns None for an unknown name or
 /// a bad N.
-/// @relation(OPEN-05, OPEN-10)
+/// @relation(ISSUE-05, ISSUE-10)
 pub fn parse(spec: &str) -> Option<Spec> {
     let (name, nth, repeat) = match spec.split_once('#') {
         Some((a, b)) => {
@@ -106,7 +106,7 @@ mod tests {
     use super::*;
 
     /// The option names a known fault point, optionally with the hit number and "+".
-    /// @relation(OPEN-05, OPEN-10)
+    /// @relation(ISSUE-05, ISSUE-10)
     #[test]
     fn fault_specs() {
         assert_eq!(parse("watch.read"), Some(Spec { name: "watch.read", nth: 1, repeat: false }));
@@ -120,7 +120,7 @@ mod tests {
     }
 
     /// A fault happens on the N-th hit of each branch, once, or from then on with "+".
-    /// @relation(OPEN-05, OPEN-10)
+    /// @relation(ISSUE-05, ISSUE-10)
     #[test]
     fn faults_count_each_branch_on_its_own() {
         let f = Faults::new(vec![parse("watch.read#2").unwrap(), parse("watch.start#1+").unwrap()]);

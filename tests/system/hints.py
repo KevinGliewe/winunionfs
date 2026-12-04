@@ -1,4 +1,4 @@
-r"""Short explanations for failures whose cause is usually outside the union (OPEN-29, OPEN-30).
+r"""Short explanations for failures whose cause is usually outside the union (ISSUE-29, ISSUE-30).
 
     from hints import rename_folder
     rename_folder(src, dst)     # os.rename; on "access denied" the error text names the likely cause
@@ -8,12 +8,12 @@ Standard library only.
 import os
 
 FOLDER_RENAME_REFUSED = ("likely cause: another program (an editor, an indexer, a virus scanner) had a file or "
-                         "folder open below this folder in the upper branch (see OPEN-29 and OPEN-30)")
+                         "folder open below this folder in the upper branch (see ISSUE-29 and ISSUE-30)")
 
 # For "access denied" of a union operation that need not be a folder rename (a create, a delete,
 # a copy-up): the crash-window checks get it for each operation.
 OPERATION_REFUSED = ("possible cause: another program (an editor, an indexer, a virus scanner) had a file or "
-                     "folder open in a branch at this name or below it (see OPEN-29 and OPEN-30)")
+                     "folder open in a branch at this name or below it (see ISSUE-29 and ISSUE-30)")
 
 
 def explain(err):

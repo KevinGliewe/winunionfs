@@ -1,4 +1,4 @@
-//! Unit tests for code paths that the OPEN-17 tests leave open (found by hand-made mutations of
+//! Unit tests for code paths that the ISSUE-17 tests leave open (found by hand-made mutations of
 //! union.rs and journal.rs: each test fails for one mutation that all 103 tests let pass).
 
 use super::*;
@@ -147,9 +147,9 @@ fn folder_renamed_over_a_lower_file_hides_a_deeper_lower_folder() {
 /// not only from the folder of that name: upper folder `y\z`, first lower file `y`, second lower
 /// `y\z\k.txt`. `list_dir("\y")` already leaves the second lower branch out; `lookup` and the
 /// listing of `\y\z` must do the same. FAILS on 32b8acc: `lookup("\y\z\k.txt")` finds branch 2
-/// and `list_dir("\y\z")` shows `k.txt`. This case is outside the text of OPEN-31 (the winner of
+/// and `list_dir("\y\z")` shows `k.txt`. This case is outside the text of ISSUE-31 (the winner of
 /// `y` is a folder, and lookup and listing agree with each other).
-/// @relation(OPEN-31)
+/// @relation(ISSUE-31)
 #[test]
 fn a_higher_file_hides_the_lower_tree_below_its_name_at_every_depth() {
     let l = Lab::new();
@@ -193,7 +193,7 @@ fn journal_without_open_intents_is_cut_to_zero_bytes_on_disk() {
 }
 
 /// A repair whose delete fails (the file is held open without delete sharing) leaves the file in
-/// place, and the failure path runs without the WinFsp DLL (checker finding open17-tests/F7: the
+/// place, and the failure path runs without the WinFsp DLL (checker finding issue17-tests/F7: the
 /// log line called `to_ntstatus`, which loads the DLL and stopped the whole test program).
 /// @relation(REQ-CRASH-06)
 #[test]

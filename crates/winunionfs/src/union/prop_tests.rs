@@ -1,4 +1,4 @@
-//! Property test of the merged view (OPEN-17 check, also for OPEN-31): random small branch
+//! Property test of the merged view (ISSUE-17 check, also for ISSUE-31): random small branch
 //! layouts are made on disk from fixed seeds, and `lookup`, `lookup_with_sd` and `list_dir` are
 //! compared with a small model of the unionfs-fuse rules:
 //!
@@ -278,8 +278,8 @@ impl Tally {
     }
 }
 
-const K1: &str = "K1 lookup below a name whose winner is a file (OPEN-31, first example)";
-const K2P: &str = "K2 lookup in a branch cut off by a file of a higher branch at the parent (OPEN-31, second example)";
+const K1: &str = "K1 lookup below a name whose winner is a file (ISSUE-31, first example)";
+const K2P: &str = "K2 lookup in a branch cut off by a file of a higher branch at the parent (ISSUE-31, second example)";
 const K2D: &str = "K2 lookup in a branch cut off by a file of a higher branch at a folder further up";
 const K3: &str = "K3 listing shows a child of a branch cut off by a file of a higher branch further up";
 const OTHER_LOOKUP: &str = "OTHER lookup";
@@ -384,7 +384,7 @@ impl Drop for Root {
 
 /// 2000 random layouts of three branches (files, folders, whiteouts, opaque markers, names that
 /// differ in case): `lookup`, `lookup_with_sd` and `list_dir` agree with the model.
-/// @relation(REQ-MRG-02, REQ-MRG-03, REQ-MRG-04, REQ-DEL-01, REQ-FMT-03, OPEN-31)
+/// @relation(REQ-MRG-02, REQ-MRG-03, REQ-MRG-04, REQ-DEL-01, REQ-FMT-03, ISSUE-31)
 #[test]
 fn random_layouts_match_the_model_of_the_merged_view() {
     let n: u64 = std::env::var("WINUNIONFS_PROP_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(2000);

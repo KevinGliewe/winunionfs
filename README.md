@@ -19,23 +19,23 @@ Version 0.1.0 is the baseline. It is the Rust port from an earlier lab, imported
 in behaviour. On this baseline, the shared test battery gives 47 of 48 checks passed. The one
 failure (C8, hard links) is a known limit of WinFsp. The extra checks (9 of 9), the Rust port
 checks (6 of 6) and the crash-delete check pass. Milestone M1 (crash consistency) is not done:
-15 of its 17 items are Verified; OPEN-24 (the teeth of the random-kill gate) and OPEN-29 (the
+15 of its 17 items are Verified; ISSUE-24 (the teeth of the random-kill gate) and ISSUE-29 (the
 reader in the gate) are Implemented until their fixes of the last confirmation have been
 proven by teeth runs and the gate. A kill of the process no longer makes hidden lower
 content visible, shows an entry under two names, or loses a delete through DeleteFile,
 RemoveDirectory or a delete disposition that returned success. A pending delete (SetDelete
 while a handle stays open) survives a kill also when its entry was copied up or renamed
-meanwhile (OPEN-23). A delete through FILE_FLAG_DELETE_ON_CLOSE is done when its Cleanup has
+meanwhile (ISSUE-23). A delete through FILE_FLAG_DELETE_ON_CLOSE is done when its Cleanup has
 run; a kill before that leaves the file in place (see "Known limits" and the change log). The
 gate runs the random-kill suite (RK1, and RK2 at named crash points) and 130 unit tests. Which M1
-fixes, taken out one at a time, the gate finds is listed in OPEN-24; that check is not
+fixes, taken out one at a time, the gate finds is listed in ISSUE-24; that check is not
 complete for the latest version of the suite. The whole gate runs while a reader reads the
 repository tree like an editor, and checks that no test union leaves anything in that tree
-(DS2, DS3, OPEN-29). Every part of
+(DS2, DS3, ISSUE-29). Every part of
 the journal format has a test in the gate (REQ-FMT-05). Open outside M1: a power loss
-(OPEN-20), the delete of a named stream and a journal that cannot be written (OPEN-21), a
-pending delete of a folder whose new child came and went (OPEN-27), a program that reads the
-test place itself (OPEN-30), and the checks with the earlier C++ program (REQ-FMT-04,
+(ISSUE-20), the delete of a named stream and a journal that cannot be written (ISSUE-21), a
+pending delete of a folder whose new child came and went (ISSUE-27), a program that reads the
+test place itself (ISSUE-30), and the checks with the earlier C++ program (REQ-FMT-04,
 REQ-FMT-06), which the gate cannot run. The status of every
 requirement is in `docs\`;
 `tools\progress.py` prints the current counts (see "Requirements and progress").
@@ -115,7 +115,7 @@ folder mount), `extra` (X1-X10), `rust` (R1-R6), `crash` (CD1), `crashwin` (cras
 CW1-CW18), `kill` (random kills RK1 by 4 threads, `-Kills N`, default 20, the M1 acceptance run
 uses 200 or more; and RK2, 37 rounds that end at named crash points, 5 of them directed rounds
 with fixed changes, `-KillPoints N`; RK2 fails when a round does not end at its crash point;
-about 35 s; `-Open23 expected` reports OPEN-23 cases of the random rounds without a failure),
+about 35 s; `-Issue23 expected` reports ISSUE-23 cases of the random rounds without a failure),
 `watchfault` (watcher faults
 WF1-WF6), `disturb` (DS1: 40 merged-folder renames while a helper reads the repository tree like
 an editor's file watcher, about 5 s; DS2 and DS3, see below), and, not in `all`,
@@ -137,8 +137,8 @@ reader ran from before the first mount suite to after the last one, still wrote 
 and still walked the tree near the end, opened names and saw change events, and every other
 check of the run passed; DS3 passes when nothing of a test union (branches, folder mount points,
 mount logs and state files, markers) is below the repository. This is the automated proof of
-OPEN-29. `test.ps1 -NoReader` runs all suites without the reader; DS2 and DS3 are then skipped,
-and such a run does not prove OPEN-29. `check.ps1` never uses `-NoReader`. A run of single
+ISSUE-29. `test.ps1 -NoReader` runs all suites without the reader; DS2 and DS3 are then skipped,
+and such a run does not prove ISSUE-29. `check.ps1` never uses `-NoReader`. A run of single
 suites has no reader.
 
 Each mount suite removes its old run folder, makes a fresh test fixture in a new one, mounts it,
@@ -148,7 +148,7 @@ the user. `-TestRoot PATH` (also for `check.ps1`) or the environment variable
 `WINUNIONFS_TEST_ROOT` (for example in `tools\local-env.ps1`) choose another folder; spaces in
 the path are fine. `test.ps1` prints the place once per run. It refuses a place inside the
 repository, because an editor, an indexer or the docs server reads the repository tree and opens
-the new files there, which makes folder renames in the tests fail (OPEN-29). When an old run
+the new files there, which makes folder renames in the tests fail (ISSUE-29). When an old run
 folder cannot be removed because another program holds a file in it, the suite stops with a
 message that says so. The results stay in the repository (see below).
 
@@ -191,7 +191,7 @@ The exit code is not 0 when a check fails that is not on the list of expected fa
 
 [StrictDoc](https://strictdoc.readthedocs.io) is a tool that keeps requirements in text files and
 links them to code and tests. The documents are in `docs\`: goals (`01_goals.sdoc`), requirements
-(`02_requirements.sdoc`), open items (`03_open_items.sdoc`) and milestones
+(`02_requirements.sdoc`), issues (`03_issues.sdoc`) and milestones
 (`04_milestones.sdoc`). Each requirement has a STATUS and a MILESTONE:
 
 - **Verified**: a linked test proves it and passed in the last full run, or an automated check
@@ -224,19 +224,19 @@ pwsh -NoProfile -File tools\docs.ps1 -Serve                       # web server o
   in place (the old view), also when the program's CloseHandle of the last handle had already
   returned. The mount never deletes a file because of such an open. A delete that is pending
   (SetDelete while a handle stays open) is finished at the next mount also when its entry was
-  copied up or renamed meanwhile, or at the moment of the kill (OPEN-23). Not covered (see
-  OPEN-21 and OPEN-27 in `docs/03_open_items.sdoc`): the delete of a named stream; a pending
+  copied up or renamed meanwhile, or at the moment of the kill (ISSUE-23). Not covered (see
+  ISSUE-21 and ISSUE-27 in `docs/03_issues.sdoc`): the delete of a named stream; a pending
   delete of a lower-only folder in which a new entry is created and removed again before the
   close (if the entry stays, the delete fails anyway: the folder is not empty); a journal file that cannot be
   made or written, or an upper entry without a readable file ID; and a next mount by the earlier
   C++ program, which removes the journal. A power loss is not covered
-  (OPEN-20).
+  (ISSUE-20).
 - A folder cannot be renamed while another program has a file or folder open below it in the
   upper branch (an editor, an indexer, a virus scanner). The rename fails with "access denied",
   the view stays as it was, and a new try works once the other program lets go. Plain NTFS
-  folders behave the same way (OPEN-30). The system tests keep their branches outside the
+  folders behave the same way (ISSUE-30). The system tests keep their branches outside the
   repository (in the temp folder by default), so a program that reads the repository tree does
-  not see their files (OPEN-29); such a program was the likely cause of one failed check run. A
+  not see their files (ISSUE-29); such a program was the likely cause of one failed check run. A
   program that reads the test place itself,
   for example a virus scanner, still can; a refused folder rename in a check says so in its
   failure text.

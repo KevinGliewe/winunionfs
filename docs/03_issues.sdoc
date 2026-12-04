@@ -1,15 +1,22 @@
 [DOCUMENT]
-TITLE: WinUnionFs open items
-UID: DOC-OPEN
+TITLE: WinUnionFs issues
+UID: DOC-ISSUES
 
 [GRAMMAR]
 IMPORT_FROM_FILE: winunionfs.sgra
 
 [TEXT]
 STATEMENT: >>>
-Each open item is written as a requirement: the STATEMENT says what shall be
-true when the item is done. The COMMENT describes the present gap and its
-evidence. New items start with STATUS Backlog.
+An issue is a defect, a gap or a piece of work that was found after the
+requirements were written. Each issue is written as a requirement: the
+STATEMENT says what shall be true when the issue is done. The COMMENT describes
+the gap and its evidence. New issues start with STATUS Backlog.
+
+An issue keeps its ID (``ISSUE-NN``) for good, also after it is done. The
+STATUS field says whether it is still open: Backlog and In progress are open,
+Implemented means that the proof is not complete, Verified and Not planned are
+closed. Until 2026-12-04 the IDs were written ``OPEN-NN``, with the same
+numbers; older commit messages use that form.
 
 A *crash window* is a short time between two steps of one operation. If the
 process is killed inside this window, the branches are left in a state that no
@@ -21,7 +28,7 @@ was seen in the code but has not been reproduced by a test.
 TITLE: M1 Crash consistency
 
 [REQUIREMENT]
-UID: OPEN-01
+UID: ISSUE-01
 STATUS: Verified
 MILESTONE: M1
 TITLE: No crash window when a deleted folder is created again
@@ -55,7 +62,7 @@ RELATIONS:
   VALUE: REQ-DEL-03
 
 [REQUIREMENT]
-UID: OPEN-02
+UID: ISSUE-02
 STATUS: Verified
 MILESTONE: M1
 TITLE: No crash window when a lower-only file is renamed
@@ -90,7 +97,7 @@ RELATIONS:
   VALUE: REQ-COW-03
 
 [REQUIREMENT]
-UID: OPEN-03
+UID: ISSUE-03
 STATUS: Verified
 MILESTONE: M1
 TITLE: No crash window when a folder is renamed
@@ -120,7 +127,7 @@ the unit tests.
 While testing CW6, another fault showed (not a crash window): a case-only
 rename to the all-upper-case name (``md`` to ``MD``) does nothing and reports
 success, because WinFsp keeps the open name in upper case and skips the
-rename. See OPEN-22.
+rename. See ISSUE-22.
 
 The gap before M1, for the record: for a folder that also exists in a lower branch, ``Union::rename`` in
 union.rs copies the folder tree up (``copy_up_tree``), moves the upper folder
@@ -137,7 +144,7 @@ RELATIONS:
   VALUE: REQ-COW-03
 
 [REQUIREMENT]
-UID: OPEN-04
+UID: ISSUE-04
 STATUS: Verified
 MILESTONE: M1
 TITLE: A delete that was reported as done is never lost
@@ -151,8 +158,8 @@ REQ-CRASH-04); a kill before that leaves the old view and is not covered
 here. Exceptions: the delete of a named stream, and a kill between the
 CloseHandle of the last handle of a file whose delete-on-close is pending
 (the FILE_DELETE_ON_CLOSE handle itself or a later handle) and the end of the
-Cleanup that deletes it (OPEN-21); a kill while the entry of a pending delete
-is copied up or renamed (OPEN-23); a journal file that cannot be made or
+Cleanup that deletes it (ISSUE-21); a kill while the entry of a pending delete
+is copied up or renamed (ISSUE-23); a journal file that cannot be made or
 written, or an upper entry without a readable file ID; a next mount by the
 C++ program.
 <<<
@@ -200,7 +207,7 @@ RELATIONS:
   VALUE: REQ-DEL-05
 
 [REQUIREMENT]
-UID: OPEN-05
+UID: ISSUE-05
 STATUS: Verified
 MILESTONE: M1
 TITLE: The branch watcher restarts after an error
@@ -283,13 +290,13 @@ RELATIONS:
   VALUE: REQ-LIVE-01
 
 [REQUIREMENT]
-UID: OPEN-10
+UID: ISSUE-10
 STATUS: Verified
 MILESTONE: M1
 TITLE: Panic guard for the watcher threads
 STATEMENT: >>>
 A panic in a watcher thread shall be caught, logged, and followed by a restart
-of the watcher, in the same way as after a watch error (OPEN-05).
+of the watcher, in the same way as after a watch error (ISSUE-05).
 <<<
 VERIFICATION: >>>
 Test: unit test watch_restarts_after_a_panic. System check WF3 (fault
@@ -311,14 +318,14 @@ system callback.
 
 Not covered: a panic while a panic unwinds, and any other cause of an abort.
 Rust then ends the process; the panic hook still writes the first panic. The
-notification timer inside the winfsp crate is OPEN-08.
+notification timer inside the winfsp crate is ISSUE-08.
 <<<
 RELATIONS:
 - TYPE: Parent
   VALUE: REQ-CODE-03
 
 [REQUIREMENT]
-UID: OPEN-17
+UID: ISSUE-17
 STATUS: Verified
 MILESTONE: M1
 TITLE: Unit tests for the union logic
@@ -332,12 +339,12 @@ Test: ``cargo test``; a coverage report of the core module.
 <<<
 RATIONALE: >>>
 Unit tests find errors faster than the system tests, and they are needed to
-change the crash order of OPEN-01 to OPEN-04 safely. This item runs alongside
+change the crash order of ISSUE-01 to ISSUE-04 safely. This item runs alongside
 the other milestones; it is placed in M1 because the crash fixes need it first.
 <<<
 COMMENT: >>>
 State on 2026-12-04, after the first check round of M1: 125 unit tests pass,
-2 more are ignored on purpose (one shows the gap of OPEN-27, one a hand-made
+2 more are ignored on purpose (one shows the gap of ISSUE-27, one a hand-made
 journal line that the union never writes). Coverage (``tools\coverage.ps1``,
 unit tests only): ``src\union.rs`` lines 93.3 % (1399 of 1500), functions
 97.2 % (140 of 144); ``src\journal.rs`` lines 96.1 % (149 of 155), functions
@@ -361,18 +368,18 @@ file without the opaque marker; the repair guard against a stream path. The
 failure path of the repair called ``to_ntstatus``, which loads the WinFsp
 DLL: a test that reached it stopped the whole test program. It now logs
 without that call, and a test reaches the path. A property test
-(``union::prop_tests``, 2000 random layouts) found the deeper case of OPEN-31.
+(``union::prop_tests``, 2000 random layouts) found the deeper case of ISSUE-31.
 Some ``@relation`` markers named requirements that a unit test cannot prove
 (REQ-PERF-01, REQ-MEM-01, REQ-CLI-01) or proves only in part (REQ-CRASH-02
 and REQ-CRASH-03 by the end state only, REQ-FMT-02, REQ-COW-07); they were
 removed from those tests.
 
-State on 2026-12-04, after the integration with OPEN-23: 103 unit tests
-(``cargo test``: the 98 below plus the 5 of OPEN-23), all passing. Coverage
+State on 2026-12-04, after the integration with ISSUE-23: 103 unit tests
+(``cargo test``: the 98 below plus the 5 of ISSUE-23), all passing. Coverage
 measured again with ``tools\coverage.ps1`` on the integrated code (unit tests
 only): ``src\union.rs`` lines 92.2 % (1281 of 1390), functions 96.3 % (131 of
 136); ``src\journal.rs`` lines 96.5 % (279 of 289), functions 100 % (32 of
-32). OPEN-23 added 145 counted lines to ``src\union.rs`` (1245 before); the new lines that no unit
+32). ISSUE-23 added 145 counted lines to ``src\union.rs`` (1245 before); the new lines that no unit
 test runs are mostly the error paths of the new journal lines
 (``intent_also``, ``intent_also_copy``) and of the folder copy-up for a
 pending delete (``copy_up_dir_for_intent``). The numbers below are those of
@@ -394,7 +401,7 @@ node, by path with an open node, a read-only upper file, a missing temp
 folder, a missing parent) and rename planning (a lower file, refused
 targets, a replaced open target, the roll-back when the move fails, a merged
 folder with open nodes below it, a target on a deleted lower folder,
-case-only renames). Each area has at least one test linked to OPEN-17. The
+case-only renames). Each area has at least one test linked to ISSUE-17. The
 tests do not call into the WinFsp DLL: a first version that did (through
 ``FspError::to_ntstatus``) stopped with the delay-load error 0xC06D007E,
 because the test program cannot load the DLL.
@@ -449,8 +456,8 @@ lookup finds a lower entry below a name that a higher branch has as a file
 (upper file ``x``, lower ``x\below.txt``: ``lookup("\x\below.txt")`` finds
 it), and below a lower file that hides a folder of a later branch, although
 the listing shows no such child (see the hand-over of 2026-12-04). Filed as
-OPEN-31; it does not change the status of this item, which asks for the tests,
-not for the defects they find. OPEN-31 was fixed later on the same day, with
+ISSUE-31; it does not change the status of this item, which asks for the tests,
+not for the defects they find. ISSUE-31 was fixed later on the same day, with
 its own unit tests.
 <<<
 RELATIONS:
@@ -458,7 +465,7 @@ RELATIONS:
   VALUE: PG2
 
 [REQUIREMENT]
-UID: OPEN-21
+UID: ISSUE-21
 STATUS: Backlog
 MILESTONE: M4
 TITLE: Deletes that the delete intents do not cover
@@ -481,7 +488,7 @@ later second handle (the CW12 case without the kill), plus a kill of the process
 request; CW13 must still pass.
 <<<
 COMMENT: >>>
-Split from OPEN-04 on 2026-12-03. Both cases are accepted for M1 (decision of
+Split from ISSUE-04 on 2026-12-03. Both cases are accepted for M1 (decision of
 2026-12-03, REQ-CRASH-04): (b) leaves the old view, which the crash rule
 allows, and plain NTFS shows the same after a system crash at that moment.
 (a) stream deletes get no intent (``sync_intent`` skips stream nodes); the
@@ -504,7 +511,7 @@ RELATIONS:
   VALUE: REQ-CRASH-04
 
 [REQUIREMENT]
-UID: OPEN-23
+UID: ISSUE-23
 STATUS: Verified
 MILESTONE: M1
 TITLE: A pending delete survives a kill while its entry is moved
@@ -533,8 +540,8 @@ crash-window checks CW15 (copy-up of a lower file and a lower folder), CW16
 (copy-up through a named stream, also a hard kill after the write) and CW17
 (rename of a lower-only file, an upper-only file and a lower-only folder
 through the open handle), each with the negative cases. The random-kill
-checks RK1 and RK2 (suite ``kill``, OPEN-24) count a lost pending delete after
-a copy-up or a rename of its entry as a violation (class ``open23``).
+checks RK1 and RK2 (suite ``kill``, ISSUE-24) count a lost pending delete after
+a copy-up or a rename of its entry as a violation (class ``issue23``).
 "A kill at any moment" is tested at the crash points of each change (in the
 unit test, CW15 to CW17 and RK2) and at random moments (RK1), not at every
 instruction. A copy-up move and the move of a rename to a new name each have a
@@ -544,12 +551,12 @@ checked at a point that a wrong order cannot pass. Not so for the case-only
 rename of an upper file (one move, then ``rename.before-rekey``).
 <<<
 COMMENT: >>>
-Integration on 2026-12-04: with this fix, RK1 and RK2 found no open23 case in
+Integration on 2026-12-04: with this fix, RK1 and RK2 found no issue23 case in
 6 runs of 250 kills (seeds 1001, 2002 and 3003, which found 19, 19 and 14
-open23 rounds on the code before the fix, and 4111, 5222, 6333; 147 to 166
+issue23 rounds on the code before the fix, and 4111, 5222, 6333; 147 to 166
 kills per run hit a pending delete during a copy-up or rename of its entry).
 RK2 now also ends rounds at the three crash points of this item; against the
-exe with these points and without the fix it found 4 open23 rounds in 32.
+exe with these points and without the fix it found 4 issue23 rounds in 32.
 
 Found by code reading in the M1 checks (2026-12-03). Reproduced on
 2026-12-04 before the fix, with the new crash points added to the code of
@@ -588,22 +595,22 @@ fixing this item; unit test
 
 Not covered: a pending delete on a lower-only folder in which a new entry is
 created (the parent copy-up makes the upper folder in place, without a
-record; OPEN-27). If the entry stays, the delete fails anyway because the
+record; ISSUE-27). If the entry stays, the delete fails anyway because the
 folder is not empty. If the entry goes again before the close, a kill before
 the Cleanup loses the delete (unit test
-``open23_pending_folder_delete_after_a_child_came_and_went``, ignored: it
+``issue23_pending_folder_delete_after_a_child_came_and_went``, ignored: it
 shows this gap). A
 SetDelete(false) and a new SetDelete(true) on the same entry during its
-rename (several changes at the same time on the same names, OPEN-11). A
+rename (several changes at the same time on the same names, ISSUE-11). A
 journal line that cannot be written (logged, as for every intent). The
-random-kill suite does not make these sequences (OPEN-24).
+random-kill suite does not make these sequences (ISSUE-24).
 <<<
 RELATIONS:
 - TYPE: Parent
   VALUE: REQ-CRASH-04
 
 [REQUIREMENT]
-UID: OPEN-24
+UID: ISSUE-24
 STATUS: Implemented
 MILESTONE: M1
 TITLE: The random-kill test reaches more kinds of change
@@ -640,7 +647,7 @@ caught it).
 
 Done on 2026-12-04. ``random_kill.py`` now runs 4 worker threads, each in its
 own zone folder (in upper and lower), so no two threads change the same names
-(OPEN-11). Besides the old changes they do: truncates, attribute changes
+(ISSUE-11). Besides the old changes they do: truncates, attribute changes
 (read-only, hidden, system) and time changes, mostly of lower-only files;
 deletes of whole folders, first of folders that hold whiteout or opaque
 markers; case-only folder renames; SetDelete(true) on a handle that stays open,
@@ -657,14 +664,14 @@ every 5 rounds, because the workers use up the lower-only files.
 The model follows the lists "guaranteed" and "not guaranteed": a
 FILE_DELETE_ON_CLOSE delete counts as done only when the CloseHandle of the
 last handle returned before the kill started; a later return may show the old
-view (OPEN-21 (b), both outcomes allowed); named streams are never deleted
-(OPEN-21 (a) kept out). The view now includes the read-only, hidden and system
+view (ISSUE-21 (b), both outcomes allowed); named streams are never deleted
+(ISSUE-21 (a) kept out). The view now includes the read-only, hidden and system
 attributes and the last write time of each file (folder attributes and times
 are not compared, they are not guaranteed). Classes: hidden, two-names, lost,
-open23, missing (the mount deleted what nobody deleted), attrs, other,
-lower-changed. ``open23``: a pending SetDelete whose entry was copied up or
-renamed is lost; ``--open23 expected`` reports it without a failure, the
-default fails (``tools\test.ps1 -Open23``, ``tools\check.ps1 -Open23``).
+issue23, missing (the mount deleted what nobody deleted), attrs, other,
+lower-changed. ``issue23``: a pending SetDelete whose entry was copied up or
+renamed is lost; ``--issue23 expected`` reports it without a failure, the
+default fails (``tools\test.ps1 -Issue23``, ``tools\check.ps1 -Issue23``).
 
 Random kills alone are too coarse for the short windows of three M1 fixes, so
 the gate got RK2, a fixed-seed part: 26 rounds, each mounted with
@@ -673,7 +680,7 @@ seed 1), the operations that reach that point weighted 8 times. The suite
 ``kill`` with its defaults (20 random kills and RK2) took 26 s.
 
 Teeth check on 2026-12-04, kills or rounds until the first violation that is
-not of the class open23 (3 runs each; RK1 at most 60 kills, seeds 101, 202,
+not of the class issue23 (3 runs each; RK1 at most 60 kills, seeds 101, 202,
 303; RK2 its 26 rounds with point seed 1, repeated 3 times):
 
 - exe built from main: RK1 1, 4, 1 (lost deletes); RK2 SKIP (no crash points).
@@ -686,18 +693,18 @@ not of the class open23 (3 runs each; RK1 at most 60 kills, seeds 101, 202,
   the new name, then the whiteout): RK1 none in 60 in 3 runs; RK2 8, 8, 8.
 - the mount-time repair switched off: RK1 2, 3, 3; RK2 2, 2, 2.
 - this code (control): RK1 none in 60 (3 runs), RK2 none in 26 (3 runs); only
-  open23 cases.
+  issue23 cases.
 
 RK1 alone with 20 kills finds the exe from main, the missing journal write and
 the missing repair, not the three ordering fixes; RK2 finds all five.
 
 Final runs on 2026-12-04 with this code (``tools\test.ps1 -Suite kill -Kills
 250``, seeds 1001, 2002, 3003; about 3 min each): RK1 had 19, 19 and 14 rounds
-with a violation, all of the class open23, and none of any other class; 225,
+with a violation, all of the class issue23, and none of any other class; 225,
 214 and 212 of 250 kills ended a request in flight; 101 to 104 kills per run
 during the mount-time repair, 17 to 19 of them before its last intent was
 finished; 0 errors before a kill. RK2 passed 3 times (26 of 26 rounds ended
-at their crash point). The 52 open23 cases: 44 after a write to a named
+at their crash point). The 52 issue23 cases: 44 after a write to a named
 stream of a lower-only file (the delete is lost at any later kill while the
 handle is open: the stream copy-up never rewrites the intent of the main
 file), 8 with a rename (2), an attribute change (2) or a time change (4) in
@@ -705,8 +712,8 @@ flight at the kill. A truncate case was seen in an earlier run. No case came
 from a copy-up or rename that had finished. Not checked: kills on other
 upper file systems, more than 4 threads, and a power loss.
 
-Integration with the OPEN-23 fix (2026-12-04, main checkout): RK2 knows the
-three crash points of OPEN-23 (``copyup.after-move``,
+Integration with the ISSUE-23 fix (2026-12-04, main checkout): RK2 knows the
+three crash points of ISSUE-23 (``copyup.after-move``,
 ``copyup.stream.after-move``, ``rename.before-rekey``), so it has 16 points;
 the gate runs 32 rounds (each point twice, point seed 1). The text here said
 that the first 13 rounds are the same as before, so that the rounds that found
@@ -716,11 +723,11 @@ choices of the workers depend on the model, and the model depends on timing
 rebuilds V1 and V5 were found in RK2 round 1, V2 in round 8 (3 of 3 runs), and
 its V4 in round 15 or 25, not 8. V3 was built again
 and checked: RK2 found it in round 7, 23 and 23 (3 runs). The exe with only
-the OPEN-23 crash points and without the fix: RK1 (40 kills, seed 101) found
-1 open23 round, RK2 4 of 32 rounds (all at the new points
+the ISSUE-23 crash points and without the fix: RK1 (40 kills, seed 101) found
+1 issue23 round, RK2 4 of 32 rounds (all at the new points
 ``copyup.stream.after-move`` and ``rename.before-rekey``). With the fix, 6
 runs of ``tools\test.ps1 -Suite kill -Kills 250`` (seeds 1001, 2002 and 3003,
-which found the OPEN-23 cases before, and 4111, 5222, 6333): 0 violations of
+which found the ISSUE-23 cases before, and 4111, 5222, 6333): 0 violations of
 any class in RK1 and RK2; per run 14577 to 15181 changes, 5504 to 5805
 deletes, 150 to 169 kills while a SetDelete was pending (147 to 166 of them
 in a copy-up or rename of that entry), 92 to 105 kills during the mount-time
@@ -732,7 +739,7 @@ suite ``kill`` with the gate defaults (20 kills, 32 rounds) took 30 s.
 First check round of M1 (2026-12-04, a checker with 22 fault builds of
 32b8acc, 3 gate runs each and one run of 250 kills): the suite found V1, V2,
 V4 and V5, but not every M1 fix that is taken out. (F1) Without the ``A``
-line before the copy-up of a node (part of OPEN-23) it passed 3 gate runs and
+line before the copy-up of a node (part of ISSUE-23) it passed 3 gate runs and
 250 kills: in the RK2 rounds at ``copyup.after-move`` the copy-up that
 reached the point was mostly a plain one, and the pending session in flight
 did no copy-up. CW15 catches F1. (F18) A build that refused every rename of a
@@ -783,7 +790,7 @@ another upper file, killed at ``rename.after-whiteout#1`` (the intent then
 names the target too, where another file is). Round 36: two deletes, killed at
 ``cleanup.before-delete#2``. The model of the replace allows both views of a
 rename in flight: the target with its old content, or gone; the entry with the
-pending delete is deleted in both (the "guaranteed" list, OPEN-23).
+pending delete is deleted in both (the "guaranteed" list, ISSUE-23).
 
 Teeth check, gate defaults, 3 runs per exe. Before (the suite of 0d3f8ba, 32
 RK2 rounds) and after (36 rounds); "RK2 n" is the first RK2 round with a
@@ -816,7 +823,7 @@ RELATIONS:
   VALUE: REQ-CRASH-04
 
 [REQUIREMENT]
-UID: OPEN-25
+UID: ISSUE-25
 STATUS: Backlog
 MILESTONE: M3
 TITLE: Journal writes outside the global node lock
@@ -844,7 +851,7 @@ RELATIONS:
   VALUE: REQ-CRASH-04
 
 [REQUIREMENT]
-UID: OPEN-26
+UID: ISSUE-26
 STATUS: Backlog
 MILESTONE: M4
 TITLE: Delete intents on upper branches without stable file IDs
@@ -867,7 +874,7 @@ RELATIONS:
   VALUE: REQ-CRASH-06
 
 [REQUIREMENT]
-UID: OPEN-27
+UID: ISSUE-27
 STATUS: Backlog
 MILESTONE: M4
 TITLE: No new entries in a folder with a pending delete
@@ -887,7 +894,7 @@ create succeeds and the Cleanup then logs "delete skipped, directory not
 empty". Older than M1. After a kill the repair correctly keeps the folder.
 
 Found on 2026-12-04 by a checker of M1 (unit test
-``open23_pending_folder_delete_after_a_child_came_and_went``, ignored because
+``issue23_pending_folder_delete_after_a_child_came_and_went``, ignored because
 it fails): when the new entry goes again before the close, the Cleanup
 deletes the folder at run time, but a kill before the Cleanup loses the
 delete. The create copied the lower-only folder up in place, so its "lower
@@ -900,7 +907,7 @@ RELATIONS:
   VALUE: REQ-DEL-02
 
 [REQUIREMENT]
-UID: OPEN-29
+UID: ISSUE-29
 STATUS: Implemented
 MILESTONE: M1
 TITLE: The full check passes while other programs read the repository
@@ -960,14 +967,14 @@ a run.
 
 Limit, not part of this item: a program that reads the test place itself (a
 virus scanner on the temp folder) can still make a folder rename fail
-(OPEN-30).
+(ISSUE-30).
 <<<
 COMMENT: >>>
 Seen on 2026-12-03: one of four full check runs failed. X7 and CW5, both
 renames of a merged folder, got "access denied" (error 5). An editor and the
 StrictDoc server had been started on the repository a few minutes before; no
 run before that showed this failure. Which program held the handle was not
-found. The mechanism is measured (see OPEN-30): any handle below the folder in
+found. The mechanism is measured (see ISSUE-30): any handle below the folder in
 the upper branch makes the rename fail. The test branches were in
 ``.work\runs``, inside the repository. The likely cause is a program that read
 the repository tree and opened the new files of the tests; this is not proven.
@@ -1130,7 +1137,7 @@ PASSED (DS1, DS2 and DS3 passed, and ``progress.py
 --require-passing-tests`` passed with this item Verified).
 
 Not covered: a program that reads the test place itself (a virus scanner on
-the temp folder) can still refuse a folder rename; that is OPEN-30. A subst
+the temp folder) can still refuse a folder rename; that is ISSUE-30. A subst
 drive is resolved by the code, but no test checks it (the test would change
 the drive mappings of the machine).
 <<<
@@ -1139,7 +1146,7 @@ RELATIONS:
   VALUE: PG2
 
 [REQUIREMENT]
-UID: OPEN-30
+UID: ISSUE-30
 STATUS: Backlog
 MILESTONE: M4
 TITLE: Decision about a folder rename that another program blocks
@@ -1169,7 +1176,7 @@ RELATIONS:
   VALUE: PG1
 
 [REQUIREMENT]
-UID: OPEN-31
+UID: ISSUE-31
 STATUS: Verified
 MILESTONE: M4
 TITLE: Lookup finds a lower entry below a name that a higher branch has as a file
@@ -1203,7 +1210,7 @@ listed, and a stat, an open or an attribute change of a name in it fails with
 "file not found"; nothing is written to the upper branch.
 <<<
 COMMENT: >>>
-Found on 2026-12-04 by a probe test of OPEN-17. Through a mount, the build
+Found on 2026-12-04 by a probe test of ISSUE-17. Through a mount, the build
 of commit 32b8acc read the hidden lower files (``x\below.txt``,
 ``x\sub\deep.txt``, ``y\in-lo2.txt``), listed ``x\sub``, and copied hidden
 files into the upper branch: an attribute change or a write of
@@ -1272,7 +1279,7 @@ of 1000 entries 1.007 (0.860 to 1.071). So the first stat in a folder that
 the upper branch does not have is about 6 percent slower (two more calls for
 each such folder, until the cache has the answer); the goal of 1.03 was
 missed for this one case. The lead kept the fix, because it stops reads and
-changes of hidden lower files, and filed the cost as OPEN-32. The benchmark of
+changes of hidden lower files, and filed the cost as ISSUE-32. The benchmark of
 REQ-PERF-01 works on files of the upper branch and does not reach this path.
 
 Verified on 2026-12-04: the linked unit tests and X10 passed in the two full
@@ -1283,12 +1290,12 @@ RELATIONS:
   VALUE: REQ-MRG-02
 
 [REQUIREMENT]
-UID: OPEN-32
+UID: ISSUE-32
 STATUS: Backlog
 MILESTONE: M3
 TITLE: First lookup in a folder that the upper branch does not have
 STATEMENT: >>>
-The check for a file above a path (OPEN-31) shall add at most 3 percent to the
+The check for a file above a path (ISSUE-31) shall add at most 3 percent to the
 first stat of lower-only files in folders that a higher branch does not have,
 in paired benchmark runs against a build without the check.
 <<<
@@ -1298,7 +1305,7 @@ Measurement: paired, interleaved rounds on a quiet machine, first stat of
 ratios.
 <<<
 COMMENT: >>>
-Measured on 2026-12-04 on a quiet machine: 1.059 (see OPEN-31). Cause: after a
+Measured on 2026-12-04 on a quiet machine: 1.059 (see ISSUE-31). Cause: after a
 miss with "path not found" in a higher branch, the lookup asks that branch
 for the parent folder, and when that is missing too, for the names from the
 top down; the answers are cached. Ideas, not tried: ask the cache for the
@@ -1306,7 +1313,7 @@ names above the parent first, so that a new folder below a name that is
 known to be missing costs no call; or keep, for each folder, the list of
 branches that have it, so that a lookup skips the other branches (this could
 make repeated lookups faster than before the check). Needs the benchmark of
-OPEN-18 first.
+ISSUE-18 first.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1318,7 +1325,7 @@ RELATIONS:
 TITLE: M2 WinFsp crate gaps
 
 [REQUIREMENT]
-UID: OPEN-06
+UID: ISSUE-06
 STATUS: Backlog
 MILESTONE: M2
 TITLE: Large security descriptors
@@ -1342,7 +1349,7 @@ RELATIONS:
   VALUE: G6
 
 [REQUIREMENT]
-UID: OPEN-07
+UID: ISSUE-07
 STATUS: Backlog
 MILESTONE: M2
 TITLE: Cache timeouts without an unsafe cast
@@ -1366,7 +1373,7 @@ RELATIONS:
   VALUE: REQ-CLI-04
 
 [REQUIREMENT]
-UID: OPEN-08
+UID: ISSUE-08
 STATUS: Backlog
 MILESTONE: M2
 TITLE: Direct change notifications
@@ -1388,7 +1395,7 @@ RELATIONS:
   VALUE: REQ-LIVE-03
 
 [REQUIREMENT]
-UID: OPEN-19
+UID: ISSUE-19
 STATUS: Backlog
 MILESTONE: M2
 TITLE: Request data without unsafe code
@@ -1406,7 +1413,7 @@ part, and the file name lies behind that part. Reading it through the
 reference would be undefined behaviour. So ``with_create_request`` in memo.rs
 reads it through the raw pointer from ``FspFileSystemGetOperationContext``,
 in two documented unsafe blocks. This is gap 5 of the lab README. Added by the
-verification of 2026-12-03: the other crate gaps had open items, this one had
+verification of 2026-12-03: the other crate gaps had issues, this one had
 none.
 <<<
 RELATIONS:
@@ -1419,7 +1426,7 @@ RELATIONS:
 TITLE: M3 Speed and benchmarks
 
 [REQUIREMENT]
-UID: OPEN-09
+UID: ISSUE-09
 STATUS: Backlog
 MILESTONE: M3
 TITLE: Folder listing as fast as the C++ version
@@ -1443,7 +1450,7 @@ RELATIONS:
   VALUE: REQ-PERF-01
 
 [REQUIREMENT]
-UID: OPEN-18
+UID: ISSUE-18
 STATUS: Backlog
 MILESTONE: M3
 TITLE: Benchmark harness in the repository
@@ -1463,7 +1470,7 @@ RELATIONS:
   VALUE: REQ-PERF-01
 
 [REQUIREMENT]
-UID: OPEN-28
+UID: ISSUE-28
 STATUS: Not planned
 MILESTONE: M3
 TITLE: Delete-on-close intents without a Cleanup for every handle
@@ -1508,7 +1515,7 @@ RELATIONS:
 TITLE: M4 Features
 
 [REQUIREMENT]
-UID: OPEN-11
+UID: ISSUE-11
 STATUS: Backlog
 MILESTONE: M4
 TITLE: Operations on one path do not interleave
@@ -1530,7 +1537,7 @@ RELATIONS:
   VALUE: PG1
 
 [REQUIREMENT]
-UID: OPEN-12
+UID: ISSUE-12
 STATUS: Not planned
 MILESTONE: M4
 TITLE: Hard links
@@ -1550,7 +1557,7 @@ RELATIONS:
   VALUE: G6
 
 [REQUIREMENT]
-UID: OPEN-13
+UID: ISSUE-13
 STATUS: Backlog
 MILESTONE: M4
 TITLE: Start at logon
@@ -1572,7 +1579,7 @@ RELATIONS:
   VALUE: G7
 
 [REQUIREMENT]
-UID: OPEN-14
+UID: ISSUE-14
 STATUS: Backlog
 MILESTONE: M4
 TITLE: Option parity with unionfs-fuse is analysed
@@ -1592,7 +1599,7 @@ RELATIONS:
   VALUE: REQ-CLI-04
 
 [REQUIREMENT]
-UID: OPEN-20
+UID: ISSUE-20
 STATUS: Backlog
 MILESTONE: M4
 TITLE: Consistency after a power loss
@@ -1621,7 +1628,7 @@ RELATIONS:
   VALUE: PG1
 
 [REQUIREMENT]
-UID: OPEN-22
+UID: ISSUE-22
 STATUS: Backlog
 MILESTONE: M4
 TITLE: Case-only rename to the upper-case name
@@ -1651,7 +1658,7 @@ RELATIONS:
 TITLE: M5 Release
 
 [REQUIREMENT]
-UID: OPEN-15
+UID: ISSUE-15
 STATUS: Backlog
 MILESTONE: M5
 TITLE: Release process
@@ -1670,7 +1677,7 @@ RELATIONS:
   VALUE: PG2
 
 [REQUIREMENT]
-UID: OPEN-16
+UID: ISSUE-16
 STATUS: Backlog
 MILESTONE: M5
 TITLE: Continuous integration

@@ -1,4 +1,4 @@
-//! Unit tests of the union logic on real branch folders (OPEN-17): lookup, branch priority,
+//! Unit tests of the union logic on real branch folders (ISSUE-17): lookup, branch priority,
 //! whiteouts, opaque markers, copy-up and rename planning. They need no WinFsp and no mount.
 //!
 //! Each test makes its own branches in a new folder below the temp folder: `up` (the writable
@@ -151,7 +151,7 @@ fn hold(p: &std::path::Path) -> File {
 // ==================================================================== lookup
 
 /// A name is found without regard to case, and the listing shows the case stored on disk.
-/// @relation(REQ-MRG-04, OPEN-17)
+/// @relation(REQ-MRG-04, ISSUE-17)
 #[test]
 fn lookup_ignores_case_and_the_listing_keeps_the_stored_case() {
     let l = Lab::new();
@@ -168,7 +168,7 @@ fn lookup_ignores_case_and_the_listing_keeps_the_stored_case() {
 }
 
 /// The root is always the root of the upper branch; the marker folder is not part of the view.
-/// @relation(REQ-FMT-01, OPEN-17)
+/// @relation(REQ-FMT-01, ISSUE-17)
 #[test]
 fn lookup_hides_the_marker_folder_and_finds_the_root() {
     let l = Lab::new();
@@ -183,7 +183,7 @@ fn lookup_hides_the_marker_folder_and_finds_the_root() {
 }
 
 /// `not_found` tells a missing name from a missing (or not a folder) parent.
-/// @relation(OPEN-17)
+/// @relation(ISSUE-17)
 #[test]
 fn not_found_tells_a_missing_name_from_a_missing_path() {
     let l = Lab::new();
@@ -198,7 +198,7 @@ fn not_found_tells_a_missing_name_from_a_missing_path() {
 
 /// A file in a higher branch hides a folder of the same name in the branches below, and
 /// everything in it: lookup finds nothing below it, and lookup and listing agree.
-/// @relation(OPEN-31, REQ-MRG-02)
+/// @relation(ISSUE-31, REQ-MRG-02)
 #[test]
 fn a_higher_file_hides_everything_below_its_name() {
     let l = Lab::new();
@@ -225,7 +225,7 @@ fn both_lookups(u: &Union, p: &str) -> Option<(usize, bool)> {
 
 /// With three branches, a file hides the branches below it at any depth and in any branch;
 /// names match without regard to case; `lookup_with_sd` and the listing agree with `lookup`.
-/// @relation(OPEN-31, REQ-MRG-02, REQ-MRG-04)
+/// @relation(ISSUE-31, REQ-MRG-02, REQ-MRG-04)
 #[test]
 fn a_file_hides_the_lower_branches_at_any_depth() {
     let l = Lab::new();
@@ -282,7 +282,7 @@ fn a_file_hides_the_lower_branches_at_any_depth() {
 
 /// The walk of `file_on_path` is cached like a listing: the second lookup in a folder that the
 /// upper branch does not have finds the cached answer, and a change makes the cache stale.
-/// @relation(OPEN-31, REQ-MRG-06)
+/// @relation(ISSUE-31, REQ-MRG-06)
 #[test]
 fn the_file_check_is_cached_until_the_cache_is_made_stale() {
     let l = Lab::new();
@@ -321,7 +321,7 @@ fn the_file_check_is_cached_until_the_cache_is_made_stale() {
 /// A whiteout of the hiding file hides the lower folder too; a folder made again on that name
 /// is opaque, so the old lower content stays hidden. An opaque folder above a file hides the
 /// lower branches anyway.
-/// @relation(OPEN-31, REQ-DEL-01, REQ-DEL-03)
+/// @relation(ISSUE-31, REQ-DEL-01, REQ-DEL-03)
 #[test]
 fn a_deleted_hiding_file_does_not_bring_back_the_folder_below() {
     let l = Lab::new();
@@ -350,7 +350,7 @@ fn a_deleted_hiding_file_does_not_bring_back_the_folder_below() {
 
 /// Changes through a path below a hiding file fail and write nothing: no create, no copy-up,
 /// no rename; a new entry in the folder that the higher branch has wins over the hidden one.
-/// @relation(OPEN-31, REQ-COW-01)
+/// @relation(ISSUE-31, REQ-COW-01)
 #[test]
 fn nothing_is_changed_through_a_path_below_a_hiding_file() {
     let l = Lab::new();
@@ -458,7 +458,7 @@ fn model(dirs: &[(usize, &BTreeMap<String, Ent>)], path: &str, out: &mut BTreeMa
 /// Property test: on random small layouts of three branches (a fixed seed), `lookup`,
 /// `lookup_with_sd` and `list_dir` agree with the model, for every path of up to four names
 /// (also paths that do not exist), in random letter case, with and without the cache.
-/// @relation(OPEN-31, REQ-MRG-01, REQ-MRG-02, REQ-MRG-04)
+/// @relation(ISSUE-31, REQ-MRG-01, REQ-MRG-02, REQ-MRG-04)
 #[test]
 fn lookup_and_listing_agree_with_the_model_on_random_layouts() {
     let mut r = Rng(0x5eed_0031_u64);
@@ -504,7 +504,7 @@ fn lookup_and_listing_agree_with_the_model_on_random_layouts() {
 }
 
 /// Folders of the same name in several branches are merged at every depth, each name once.
-/// @relation(REQ-MRG-01, REQ-MRG-03, OPEN-17)
+/// @relation(REQ-MRG-01, REQ-MRG-03, ISSUE-17)
 #[test]
 fn listing_merges_folders_at_every_depth_and_shows_each_name_once() {
     let l = Lab::new();
@@ -558,7 +558,7 @@ fn listing_takes_a_pattern_and_can_be_stopped() {
 
 /// The lookup cache answers from a stored listing until the cache is made stale; a name that
 /// the listing does not hold is known to be absent. The cache is bounded.
-/// @relation(REQ-MRG-06, OPEN-17)
+/// @relation(REQ-MRG-06, ISSUE-17)
 #[test]
 fn lookup_cache_answers_until_it_is_made_stale() {
     let l = Lab::new();
@@ -596,7 +596,7 @@ fn lookup_cache_answers_until_it_is_made_stale() {
 /// `lookup_with_sd` finds the same branch as `lookup` and reads the security descriptor of the
 /// winning entry; a buffer that is too small gets the needed size. With a cached listing, the
 /// descriptor is cached too.
-/// @relation(REQ-MRG-02, OPEN-17)
+/// @relation(REQ-MRG-02, ISSUE-17)
 #[test]
 fn lookup_with_sd_reads_the_descriptor_of_the_winning_branch() {
     let l = Lab::new();
@@ -657,7 +657,7 @@ fn lookup_with_sd_reads_the_descriptor_of_the_winning_branch() {
 
 /// The file information of a node: from the path, from its handle, for a folder from the
 /// merged view, and FILE_DELETED for a deleted file whose name is gone.
-/// @relation(REQ-MRG-02, OPEN-17)
+/// @relation(REQ-MRG-02, ISSUE-17)
 #[test]
 fn node_info_follows_the_winning_entry() {
     let l = Lab::new();
@@ -702,7 +702,7 @@ fn node_info_follows_the_winning_entry() {
 // ==================================================================== branch priority
 
 /// The upper branch wins over the lower ones, and a lower branch over the ones after it.
-/// @relation(REQ-MRG-02, REQ-MRG-05, OPEN-17)
+/// @relation(REQ-MRG-02, REQ-MRG-05, ISSUE-17)
 #[test]
 fn branch_priority_is_the_command_line_order() {
     let l = Lab::new();
@@ -725,7 +725,7 @@ fn branch_priority_is_the_command_line_order() {
 
 /// An entry hides the entries of the same name in the branches after it, also when the type
 /// differs: an upper file hides a lower folder, an upper folder hides a lower file.
-/// @relation(REQ-MRG-02, OPEN-17)
+/// @relation(REQ-MRG-02, ISSUE-17)
 #[test]
 fn a_higher_entry_hides_a_lower_entry_of_another_type() {
     let l = Lab::new();
@@ -745,7 +745,7 @@ fn a_higher_entry_hides_a_lower_entry_of_another_type() {
 }
 
 /// Without a writable branch nothing is changed, and whiteouts play no part.
-/// @relation(REQ-BR-01, OPEN-17)
+/// @relation(REQ-BR-01, ISSUE-17)
 #[test]
 fn a_union_without_a_writable_branch_changes_nothing() {
     let l = Lab::new();
@@ -773,7 +773,7 @@ fn a_union_without_a_writable_branch_changes_nothing() {
 
 /// Deleting a lower file writes its whiteout; the lower file stays, the name is gone, also after
 /// a new mount.
-/// @relation(REQ-DEL-01, REQ-DEL-04, REQ-BR-01, OPEN-17)
+/// @relation(REQ-DEL-01, REQ-DEL-04, REQ-BR-01, ISSUE-17)
 #[test]
 fn deleting_a_lower_file_writes_a_whiteout() {
     let l = Lab::new();
@@ -794,7 +794,7 @@ fn deleting_a_lower_file_writes_a_whiteout() {
 
 /// Deleting a name that only the upper branch has writes no marker; deleting a name in both
 /// removes the upper entry and writes the whiteout.
-/// @relation(REQ-DEL-01, REQ-DEL-05, OPEN-17)
+/// @relation(REQ-DEL-01, REQ-DEL-05, ISSUE-17)
 #[test]
 fn a_whiteout_is_written_only_when_a_lower_branch_shows_the_name() {
     let l = Lab::new();
@@ -814,7 +814,7 @@ fn a_whiteout_is_written_only_when_a_lower_branch_shows_the_name() {
 
 /// A whiteout of a folder hides everything below it; the markers below it are not needed any
 /// more and are removed. A folder that still shows children is not deleted.
-/// @relation(REQ-DEL-02, REQ-DEL-05, OPEN-17)
+/// @relation(REQ-DEL-02, REQ-DEL-05, ISSUE-17)
 #[test]
 fn a_folder_whiteout_hides_everything_below_it() {
     let l = Lab::new();
@@ -839,7 +839,7 @@ fn a_folder_whiteout_hides_everything_below_it() {
 }
 
 /// When the upper entry cannot be removed, the whiteout is taken back: nothing was deleted.
-/// @relation(REQ-DEL-05, REQ-CRASH-01, OPEN-17)
+/// @relation(REQ-DEL-05, REQ-CRASH-01, ISSUE-17)
 #[test]
 fn a_failed_delete_takes_its_whiteout_back() {
     let l = Lab::new();
@@ -878,7 +878,7 @@ fn read_only_upper_entries_are_deleted() {
 }
 
 /// A new entry on a deleted name shows only the new content; the whiteout goes away.
-/// @relation(REQ-DEL-03, REQ-BR-02, OPEN-17)
+/// @relation(REQ-DEL-03, REQ-BR-02, ISSUE-17)
 #[test]
 fn a_new_file_on_a_deleted_name_shows_only_the_new_content() {
     let l = Lab::new();
@@ -925,7 +925,7 @@ fn deleting_a_named_stream_copies_the_file_up_first() {
 
 /// A folder made again on the name of a deleted lower folder gets an opaque marker: the old
 /// lower children stay hidden, the new ones are shown, also after a new mount.
-/// @relation(REQ-FMT-03, REQ-DEL-03, OPEN-17)
+/// @relation(REQ-FMT-03, REQ-DEL-03, ISSUE-17)
 #[test]
 fn a_folder_made_again_over_a_deleted_lower_folder_is_opaque() {
     let l = Lab::new();
@@ -968,7 +968,7 @@ fn a_file_over_a_deleted_lower_folder_also_gets_the_opaque_marker() {
 }
 
 /// Deleting an opaque folder again replaces its opaque marker by a whiteout.
-/// @relation(REQ-FMT-03, REQ-DEL-05, OPEN-17)
+/// @relation(REQ-FMT-03, REQ-DEL-05, ISSUE-17)
 #[test]
 fn deleting_an_opaque_folder_writes_a_whiteout_and_drops_the_opaque_marker() {
     let l = Lab::new();
@@ -1006,7 +1006,7 @@ fn deleting_an_upper_only_folder_drops_its_markers() {
 
 /// Copy-up copies the whole lower file (data, streams, attributes, times) to the upper branch
 /// under the name case on disk, with its parent folders; the lower file stays as it was.
-/// @relation(REQ-COW-01, REQ-COW-04, REQ-BR-01, REQ-BR-02, OPEN-17)
+/// @relation(REQ-COW-01, REQ-COW-04, REQ-BR-01, REQ-BR-02, ISSUE-17)
 #[test]
 fn copy_up_copies_the_whole_file_in_the_case_on_disk() {
     let l = Lab::new();
@@ -1052,7 +1052,7 @@ fn copy_up_copies_the_whole_file_in_the_case_on_disk() {
 
 /// A copy-up without data (the program opens the file to overwrite it) makes an empty upper
 /// file; the attributes are copied.
-/// @relation(REQ-COW-01, OPEN-17)
+/// @relation(REQ-COW-01, ISSUE-17)
 #[test]
 fn copy_up_without_data_makes_an_empty_upper_file() {
     let l = Lab::new();
@@ -1090,7 +1090,7 @@ fn copy_up_of_a_stream_copies_the_main_file() {
 }
 
 /// `ensure_upper_path_locked` copies a file up and switches the node that is open on it.
-/// @relation(REQ-COW-01, REQ-COW-06, OPEN-17)
+/// @relation(REQ-COW-01, REQ-COW-06, ISSUE-17)
 #[test]
 fn copy_up_by_path_switches_the_open_node() {
     let l = Lab::new();
@@ -1132,7 +1132,7 @@ fn a_read_only_upper_file_is_not_writable() {
 
 /// A folder node is copied up as a folder (no data); a node opened without a handle gets a
 /// writable handle on its upper entry when it needs one; a second delete of a node is a no-op.
-/// @relation(REQ-COW-01, REQ-BR-02, OPEN-17)
+/// @relation(REQ-COW-01, REQ-BR-02, ISSUE-17)
 #[test]
 fn copy_up_of_a_folder_node_and_a_late_writable_handle() {
     let l = Lab::new();
@@ -1174,7 +1174,7 @@ fn copy_up_makes_the_temp_folder_again() {
 
 /// A new entry needs a parent folder in the view; an upper file in the way of a parent is an
 /// error, and nothing is created.
-/// @relation(REQ-BR-02, OPEN-17)
+/// @relation(REQ-BR-02, ISSUE-17)
 #[test]
 fn a_new_entry_needs_a_parent_folder() {
     let l = Lab::new();
@@ -1195,7 +1195,7 @@ fn a_new_entry_needs_a_parent_folder() {
 
 /// A lower-only file is renamed in three steps: copy-up under the old name, the whiteout of the
 /// old name, one move to the new name. The lower file stays.
-/// @relation(REQ-COW-03, REQ-BR-01, OPEN-17)
+/// @relation(REQ-COW-03, REQ-BR-01, ISSUE-17)
 #[test]
 fn rename_of_a_lower_file_copies_up_hides_and_moves() {
     let l = Lab::new();
@@ -1211,7 +1211,7 @@ fn rename_of_a_lower_file_copies_up_hides_and_moves() {
 }
 
 /// A rename that would break the view is refused, and nothing changes.
-/// @relation(REQ-COW-03, OPEN-17)
+/// @relation(REQ-COW-03, ISSUE-17)
 #[test]
 fn rename_refuses_bad_targets() {
     let l = Lab::new();
@@ -1236,7 +1236,7 @@ fn rename_refuses_bad_targets() {
 
 /// A rename that replaces a file: the target goes, an open node of the target is retired, and an
 /// open target is replaced like NTFS does for a POSIX rename.
-/// @relation(REQ-COW-02, OPEN-17)
+/// @relation(REQ-COW-02, ISSUE-17)
 #[test]
 fn rename_replaces_an_open_target() {
     let l = Lab::new();
@@ -1257,7 +1257,7 @@ fn rename_replaces_an_open_target() {
 
 /// When the move to the new name fails, the whiteout of the old name is taken back: the view is
 /// the old one (the file is in upper now, with the same content).
-/// @relation(REQ-CRASH-01, OPEN-17)
+/// @relation(REQ-CRASH-01, ISSUE-17)
 #[test]
 fn a_failed_rename_takes_its_whiteout_back() {
     let l = Lab::new();
@@ -1276,7 +1276,7 @@ fn a_failed_rename_takes_its_whiteout_back() {
 
 /// A merged folder is renamed with all its content: the visible tree is copied up under the old
 /// name, then moved; the old name gets a whiteout. Open nodes below it follow the new name.
-/// @relation(REQ-COW-03, REQ-CRASH-01, REQ-MRG-03, OPEN-17)
+/// @relation(REQ-COW-03, REQ-CRASH-01, REQ-MRG-03, ISSUE-17)
 #[test]
 fn rename_of_a_merged_folder_moves_the_whole_view_and_rekeys_open_nodes() {
     let l = Lab::new();
@@ -1307,7 +1307,7 @@ fn rename_of_a_merged_folder_moves_the_whole_view_and_rekeys_open_nodes() {
 
 /// A folder renamed to a name where a lower branch has a folder gets an opaque marker, so the
 /// lower content of the new name does not mix in.
-/// @relation(REQ-FMT-03, REQ-COW-03, OPEN-17)
+/// @relation(REQ-FMT-03, REQ-COW-03, ISSUE-17)
 #[test]
 fn rename_onto_a_lower_folder_name_makes_the_target_opaque() {
     let l = Lab::new();
@@ -1326,7 +1326,7 @@ fn rename_onto_a_lower_folder_name_makes_the_target_opaque() {
 }
 
 /// Case-only renames: a file in one step, a merged folder with its opaque marker first.
-/// @relation(REQ-COW-03, OPEN-17)
+/// @relation(REQ-COW-03, ISSUE-17)
 #[test]
 fn case_only_renames() {
     let l = Lab::new();

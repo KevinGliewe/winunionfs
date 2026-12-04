@@ -22,7 +22,7 @@
 # a few minutes the first time).
 # -Keep keeps the raw profiles (.work\coverage\profraw); by default they are removed at the end.
 #
-# @relation(OPEN-17, scope=file)
+# @relation(ISSUE-17, scope=file)
 param([switch]$Html, [switch]$Keep)
 
 . (Join-Path $PSScriptRoot 'common.ps1')

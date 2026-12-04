@@ -316,7 +316,7 @@ Test: W7 (file), W8 (folder with a sub-folder), X7 (folder with a nested
 tree).
 <<<
 COMMENT: >>>
-Passed in the system test run in this repository on 2026-12-03: W7, W8 (both mounts) and X7. The crash windows of rename (OPEN-02, OPEN-03) are closed by the step order of REQ-CRASH-01 to REQ-CRASH-03.
+Passed in the system test run in this repository on 2026-12-03: W7, W8 (both mounts) and X7. The crash windows of rename (ISSUE-02, ISSUE-03) are closed by the step order of REQ-CRASH-01 to REQ-CRASH-03.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -468,7 +468,7 @@ VERIFICATION: >>>
 Test: D3 (file), D4 (folder), X6 (created again in another case).
 <<<
 COMMENT: >>>
-Passed in the system test run in this repository on 2026-12-03: D3, D4 (both mounts) and X6. The crash window of OPEN-01 is closed by REQ-CRASH-02.
+Passed in the system test run in this repository on 2026-12-03: D3, D4 (both mounts) and X6. The crash window of ISSUE-01 is closed by REQ-CRASH-02.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -518,7 +518,7 @@ ends the process right after the whiteout is written. Since M1 the delete that
 was under way is finished at the next mount (REQ-CRASH-04, REQ-CRASH-06), so
 CD1 now also checks that a delete which returned success stays done; before
 M1 it accepted the upper version coming back, which was the lost delete of
-OPEN-04.
+ISSUE-04.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -565,7 +565,7 @@ Terms:
   operating system, which writes them to the disk later.
 - *Power loss* is not covered. Nothing here flushes data to the disk, so after
   a power loss or an operating system crash the upper branch can be in a
-  state that no kill leaves. See OPEN-20.
+  state that no kill leaves. See ISSUE-20.
 - *View*: the names that the merged view shows, the type of each (file or
   folder) and the bytes of each file. Attributes, times and security
   descriptors are not part of the view in this section.
@@ -583,7 +583,7 @@ The rule for every change: after a kill at any point, the next mount shows
 the next mount recognises for sure and repairs to (a) or (b). The step order
 (REQ-CRASH-01 to REQ-CRASH-03) gives (a) or (b) for all changes; only the
 delete needs a repair at mount time (REQ-CRASH-04, REQ-CRASH-06), because
-WinFsp reports a delete as done before the file system did it (OPEN-04).
+WinFsp reports a delete as done before the file system did it (ISSUE-04).
 
 What is guaranteed after a kill, when the next mount is made by WinUnionFs
 of this version or later:
@@ -599,7 +599,7 @@ of this version or later:
   back. This holds also when the entry was copied up (a write, a size or
   attribute change, a write to a named stream of a lower file) or renamed
   while the delete was pending, and when the kill came during that copy-up or
-  rename (OPEN-23).
+  rename (ISSUE-23).
 - A handle opened with FILE_DELETE_ON_CLOSE never makes the next mount delete
   anything: such a handle writes no delete intent, in no callback. Its delete
   is done when the Cleanup with the delete flag has run (at the close of the
@@ -612,15 +612,15 @@ of this version or later:
 
 What is not guaranteed:
 
-- Power loss and operating system crashes (OPEN-20).
-- The gaps of the delete-intent journal (OPEN-21): the delete of a named
+- Power loss and operating system crashes (ISSUE-20).
+- The gaps of the delete-intent journal (ISSUE-21): the delete of a named
   stream; and a kill between the CloseHandle of the last handle of a file
   whose delete-on-close is pending (the FILE_DELETE_ON_CLOSE handle itself or
   a later handle) and the end of the Cleanup that deletes it: the program's
   CloseHandle returns success, but the file is back after the next mount (the
   old view).
 - A pending SetDelete on a lower-only folder in which a new entry is created
-  (OPEN-27). The new entry copies the folder up in place, without a journal
+  (ISSUE-27). The new entry copies the folder up in place, without a journal
   record. If the entry stays, the delete fails anyway (the folder is not
   empty). If the entry goes again before the close, the delete works at run
   time, but a kill before the Cleanup loses it.
@@ -634,7 +634,7 @@ What is not guaranteed:
 - When the earlier C++ program mounts the branches after a kill, open delete
   intents are lost (it does not know the journal and removes it), so such a
   delete can come back, as before M1. It never deletes anything wrong.
-- Several changes at the same time on the same names (OPEN-11).
+- Several changes at the same time on the same names (ISSUE-11).
 <<<
 
 [TEXT]
@@ -679,7 +679,7 @@ step always shows "old", a kill after the last step "new".
       - before the Cleanup with the delete flag has run (also at
         ``[cleanup.before-delete]``, and while a second handle keeps the
         delete pending): old, although CloseHandle may have returned
-        (OPEN-21); during the delete steps: as in the rows above, except
+        (ISSUE-21); during the delete steps: as in the rows above, except
         that no intent makes the next mount finish the delete, so a kill at
         ``[delete.after-whiteout]`` stays old for an entry in upper and lower
         (the upper entry wins) and is new for an entry only in lower (the
@@ -783,8 +783,8 @@ the move or the removal, the whiteout is already there, so the old lower
 version can never show for a moment, and never after a kill.
 <<<
 COMMENT: >>>
-New in M1. Before, a rename wrote the whiteout last (OPEN-02, OPEN-03, and the
-same window for a file that is in upper and lower, which no open item named).
+New in M1. Before, a rename wrote the whiteout last (ISSUE-02, ISSUE-03, and the
+same window for a file that is in upper and lower, which no issue named).
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -809,8 +809,8 @@ Test: CW1, CW2, CW6; the unit tests ``union::crash_tests`` (kills at
 ``rename.case.after-opaque``).
 <<<
 COMMENT: >>>
-New in M1 (OPEN-01). The case-only rename window was found during M1; no
-open item named it.
+New in M1 (ISSUE-01). The case-only rename window was found during M1; no
+issue named it.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -841,7 +841,7 @@ more rename in the upper branch (see REQ-PERF-01 and the M1 entry of the
 change log for the measurement).
 <<<
 COMMENT: >>>
-New in M1 (OPEN-02). Decision on 2026-12-03: the measured cost is above the
+New in M1 (ISSUE-02). Decision on 2026-12-03: the measured cost is above the
 10 percent aim for M1 and is accepted. Measured last on 2026-12-03 with the
 final M1 code (8 paired alternating rounds against the exe built from main,
 see the change log): renames of 500 lower-only files of 100 bytes 1.031 s ->
@@ -884,13 +884,13 @@ delete steps shall leave the old or the new view (crash-state table). The
 next mount shall delete nothing because of such an open.
 
 Not covered by the journal: the delete of a named stream gets no intent
-(OPEN-21); no intent is written, and no identity added, when the journal
+(ISSUE-21); no intent is written, and no identity added, when the journal
 file cannot be made or written, or when the upper entry has no readable file
 ID (each logged). Note: after a kill between the CloseHandle
 of the last handle of a file whose delete-on-close is pending (the
 FILE_DELETE_ON_CLOSE handle itself or a later handle) and the end of the
 Cleanup that deletes it, the file is back although CloseHandle returned; by
-the rule above this is the old view (OPEN-21, CW8).
+the rule above this is the old view (ISSUE-21, CW8).
 <<<
 VERIFICATION: >>>
 Test: CW7, CW9, CW10 (SetDelete); CW8, CW12, CW13, CW14 (FILE_DELETE_ON_CLOSE:
@@ -907,12 +907,12 @@ deletes); the unit tests ``union::crash_tests``
 ``a_pending_delete_survives_a_kill_while_its_entry_moves``)
 and ``journal::tests::journal_is_cut_back_while_an_intent_stays_open``;
 CW15, CW16, CW17 (a kill during a copy-up, a copy-up through a named stream
-and a rename of an entry whose delete is pending; OPEN-23).
+and a rename of an entry whose delete is pending; ISSUE-23).
 <<<
 RATIONALE: >>>
 WinFsp runs a delete only in Cleanup. When the process dies, the WinFsp
 driver completes a pending Cleanup without the file system, so the program is
-told that the delete worked although nothing was done (OPEN-04). For
+told that the delete worked although nothing was done (ISSUE-04). For
 SetDelete the intent is written before that can happen.
 
 Why FILE_DELETE_ON_CLOSE writes no intent: on Windows the delete of such a
@@ -1025,7 +1025,7 @@ name only, and the old name of a moved entry is hidden or gone), so two
 matches mean a change by hand, and then nothing is deleted.
 <<<
 COMMENT: >>>
-New in M1. More identities per intent: 2026-12-04 (OPEN-23).
+New in M1. More identities per intent: 2026-12-04 (ISSUE-23).
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1051,7 +1051,7 @@ Test: L1 (create), L2 (change), L3 (delete), L5 (create in a sub-folder), X2
 (create, grow, delete).
 <<<
 COMMENT: >>>
-Passed in the system test run in this repository on 2026-12-03: L1, L2, L3, L5 (both mounts) and X2. Since M1 the watcher starts again after an error, a failed start or a panic (OPEN-05, OPEN-10).
+Passed in the system test run in this repository on 2026-12-03: L1, L2, L3, L5 (both mounts) and X2. Since M1 the watcher starts again after an error, a failed start or a panic (ISSUE-05, ISSUE-10).
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1090,7 +1090,7 @@ VERIFICATION: >>>
 Test: L6 (direct change in a lower branch), C4 (change through the union).
 <<<
 COMMENT: >>>
-Passed in the system test run in this repository on 2026-12-03: L6 and C4, on both mounts. The notifications go through a 10 ms timer of the winfsp crate: see OPEN-08.
+Passed in the system test run in this repository on 2026-12-03: L6 and C4, on both mounts. The notifications go through a 10 ms timer of the winfsp crate: see ISSUE-08.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1265,7 +1265,7 @@ COMMENT: >>>
 Passed in the system test run in this repository on 2026-12-03: C11 (both mounts) and R6. In that
 run, only 1 of the 40 renames of R6 succeeded (39 were refused because a
 reader had a file open, as NTFS also does), so R6 is a weak check. Operations
-on the same path at the same time are not covered: see OPEN-11.
+on the same path at the same time are not covered: see ISSUE-11.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1288,7 +1288,7 @@ with the one of the lower file.
 COMMENT: >>>
 Code exists (``get_security_by_name`` and ``get_security`` in fs.rs). WinFsp
 uses this descriptor for its access checks. A descriptor larger than 1024
-bytes is refused: see OPEN-06. Added by the verification of 2026-12-03,
+bytes is refused: see ISSUE-06. Added by the verification of 2026-12-03,
 which found these callbacks without any requirement.
 <<<
 RELATIONS:
@@ -1358,7 +1358,7 @@ order of the options shall set the branch priority.
 VERIFICATION: >>>
 Test: M2 checks the priority (every system test mounts upper, lowerA and
 lowerB in this order). The unit test ``cli::tests::errors`` checks that
-``--rw`` after ``--ro`` is refused; its result is not linked yet (OPEN-17).
+``--rw`` after ``--ro`` is refused; its result is not linked yet (ISSUE-17).
 <<<
 COMMENT: >>>
 M2 passed in the system test run in this repository on 2026-12-03, and the unit test passed in the same run.
@@ -1435,7 +1435,7 @@ its effect.
 <<<
 COMMENT: >>>
 Code exists. The battery runs only with the default options. Four of the five
-timeouts depend on a workaround: see OPEN-07.
+timeouts depend on a workaround: see ISSUE-07.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1453,7 +1453,7 @@ shall print the usage text and end with exit code 2.
 VERIFICATION: >>>
 Test: the unit test ``cli::tests::errors`` checks that the parser refuses
 unknown options, missing values and bad numbers; its result is not linked
-yet (OPEN-17). Not tested: the printed usage text and the exit code 2
+yet (ISSUE-17). Not tested: the printed usage text and the exit code 2
 (``app::usage``).
 <<<
 COMMENT: >>>
@@ -1543,7 +1543,7 @@ Needed: a check of the opaque marker file name.
 COMMENT: >>>
 D4 passed in the system test run in this repository on 2026-12-03 on both mounts. No test checks the
 name of the opaque marker, so the status is Implemented. The crash window of
-OPEN-01 is closed: the opaque marker is now written before the whiteout is
+ISSUE-01 is closed: the opaque marker is now written before the whiteout is
 removed (REQ-CRASH-02). The cross-checks FX1 and FX2 list the markers on disk,
 among them ``redo_OPAQUE~``, but do not check the name.
 <<<
@@ -1630,7 +1630,7 @@ Each part of the statement and the linked tests of the gate that prove it
   ``journal_without_open_intents_is_cut_to_zero_bytes_on_disk`` (the writer
   writes none).
 - A last line without its newline is ignored: ``parse_keeps_only_open_intents``,
-  ``open23_also_lines_byte_accounting_through_cut_backs``,
+  ``issue23_also_lines_byte_accounting_through_cut_backs``,
   ``a_damaged_journal_does_not_stop_the_mount``.
 - A line that does not parse, or that names a path with a control character
   or one that does not start with ``\``, is ignored:
@@ -1649,7 +1649,7 @@ Each part of the statement and the linked tests of the gate that prove it
   ``journal_file_round_trip_and_compaction``,
   ``journal_without_open_intents_is_cut_to_zero_bytes_on_disk``,
   ``journal_is_cut_back_while_an_intent_stays_open``,
-  ``open23_also_lines_byte_accounting_through_cut_backs``,
+  ``issue23_also_lines_byte_accounting_through_cut_backs``,
   ``cut_back_with_open_intents_replaces_the_file_by_a_rename`` (a new file ID
   after the cut-back, no ``.new`` file left).
 - Open without delete sharing while the union is mounted:
@@ -1694,7 +1694,7 @@ delete sharing of the mounted union had no linked test. All linked tests
 passed in five runs in a row of ``tools\check.ps1 -System`` on 2026-12-04, so
 the status is Verified.
 
-The ``A`` line is new on 2026-12-04 (OPEN-23). By hand, once: a journal with
+The ``A`` line is new on 2026-12-04 (ISSUE-23). By hand, once: a journal with
 ``I 1 L - u:\a.txt``, two ``A`` lines that name the file ID of the upper file
 ``b.txt`` (the moved entry) and an ``A`` line for a number that is not open,
 with ``a.txt`` hidden by a whiteout. The exe built from 0cce605 (before the
@@ -1768,8 +1768,8 @@ version reached 2.21, so 2.5 leaves room but catches real slowdowns.
 <<<
 COMMENT: >>>
 Lab: measured 2.22 (C++ 2.21); on a folder mount 2.46. The benchmark harness
-is not in this repository yet (OPEN-18), so the status stays Implemented. One
-listing benchmark is slower than C++: see OPEN-09.
+is not in this repository yet (ISSUE-18), so the status stays Implemented. One
+listing benchmark is slower than C++: see ISSUE-09.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1795,7 +1795,7 @@ COMMENT: >>>
 Lab: working set 13.6 to 13.8 MB, private bytes 8.8 to 9.1 MB, 177 handles, 41
 threads (C++: 15.1 to 15.4 MB, 10.5 to 10.6 MB). The limit of 32 MB is a
 proposal of the agent that set up this tracking. The project owner has not
-confirmed it. Nothing is measured in this repository yet (OPEN-18).
+confirmed it. Nothing is measured in this repository yet (ISSUE-18).
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1869,7 +1869,7 @@ Unwinding a Rust panic through C code is undefined behaviour.
 <<<
 COMMENT: >>>
 Code exists; inspection only. The watcher threads catch their own panics
-since M1 (OPEN-10). The crate's notification timer has no guard: see OPEN-08.
+since M1 (ISSUE-10). The crate's notification timer has no guard: see ISSUE-08.
 <<<
 RELATIONS:
 - TYPE: Parent

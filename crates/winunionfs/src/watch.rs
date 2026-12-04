@@ -83,7 +83,7 @@ pub const HEALTHY_RUN: Duration = Duration::from_secs(10);
 /// The wait before the next try after `tries` failures in a row (`tries` >= 1): 100 ms, then
 /// twice as long each time, at most 5 s. A watch that fails at once again and again therefore
 /// cannot make the thread spin, and a branch that comes back is watched again within 5 s.
-/// @relation(OPEN-05)
+/// @relation(ISSUE-05)
 pub fn retry_delay_ms(tries: u32) -> u32 {
     let shift = tries.saturating_sub(1).min(16);
     RETRY_FIRST_MS.saturating_mul(1 << shift).min(RETRY_MAX_MS)
@@ -92,7 +92,7 @@ pub fn retry_delay_ms(tries: u32) -> u32 {
 /// The count of failures in a row after one more failure. `started` says whether the watch was
 /// running before it failed, `ran_for` how long. A healthy run (at least [`HEALTHY_RUN`]) starts
 /// the count again at 1.
-/// @relation(OPEN-05)
+/// @relation(ISSUE-05)
 pub fn next_tries(tries: u32, started: bool, ran_for: Duration) -> u32 {
     if started && ran_for >= HEALTHY_RUN { 1 } else { tries.saturating_add(1) }
 }
@@ -128,7 +128,7 @@ impl Watchers {
 
 /// Starts one watcher thread per branch (the upper branch included). Each thread runs
 /// [`supervise`] until `stop` is set.
-/// @relation(REQ-LIVE-01, REQ-LIVE-02, OPEN-05, OPEN-10)
+/// @relation(REQ-LIVE-01, REQ-LIVE-02, ISSUE-05, ISSUE-10)
 pub fn spawn(u: Arc<Union>, stop: Arc<Event>, faults: Arc<Faults>) -> Watchers {
     let status: Arc<Vec<BranchStatus>> = Arc::new((0..u.br.len()).map(|_| BranchStatus::default()).collect());
     let mut threads = Vec::new();
@@ -171,7 +171,7 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
 ///
 /// The caches are shared by all branches (one generation counter), so "drop the cached data of
 /// the branch" drops all cached lookups, listings and security descriptors.
-/// @relation(OPEN-05, OPEN-10, REQ-LIVE-01, REQ-LIVE-02)
+/// @relation(ISSUE-05, ISSUE-10, REQ-LIVE-01, REQ-LIVE-02)
 fn supervise(u: &Union, b: usize, stop: &Event, faults: &Faults, st: &BranchStatus) {
     let root = wstr::s(&u.br[b].root);
     let mut tries = 0u32; // failures in a row
@@ -227,7 +227,7 @@ fn run(u: &Union, b: usize, stop: &Event, faults: &Faults, st: &BranchStatus, tr
 /// the old folder and none of the new one. A waiting watch checks every
 /// [`win::WATCH_CHECK_MS`](crate::win::WATCH_CHECK_MS); a busy one after a batch, at the same
 /// rate.
-/// @relation(REQ-LIVE-01, REQ-LIVE-02, REQ-LIVE-03, OPEN-05)
+/// @relation(REQ-LIVE-01, REQ-LIVE-02, REQ-LIVE-03, ISSUE-05)
 fn watch_loop(u: &Union, b: usize, dw: &mut DirWatch, stop: &Event, faults: &Faults) -> End {
     let mut evs: Vec<(u32, u32, W)> = Vec::new();
     let mut checked = Instant::now();

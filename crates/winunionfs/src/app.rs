@@ -88,7 +88,7 @@ fn set_v1_params(vp: &mut VolumeParams) {
 /// POSIX unlink and rename, starts the branch watchers (or not, with `--no-watch`) and waits
 /// for the stop event (`--stop` or Ctrl+C). The volume parameters make the union look like NTFS
 /// to programs (case-insensitive, case-preserving, named streams, persistent ACLs).
-/// @relation(REQ-APP-01, REQ-APP-04, REQ-CLI-02, REQ-CLI-03, REQ-DEL-06, REQ-LIVE-01, REQ-LIVE-04, REQ-SYS-01, REQ-SYS-02, OPEN-10)
+/// @relation(REQ-APP-01, REQ-APP-04, REQ-CLI-02, REQ-CLI-03, REQ-DEL-06, REQ-LIVE-01, REQ-LIVE-04, REQ-SYS-01, REQ-SYS-02, ISSUE-10)
 pub fn run() -> ! {
     let args: Vec<String> = std::env::args().collect();
     let is_dir = |f: &[u16]| win::get_attributes(f).is_some_and(|at| at & win::FILE_ATTRIBUTE_DIRECTORY != 0);

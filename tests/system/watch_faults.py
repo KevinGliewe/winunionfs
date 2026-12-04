@@ -1,4 +1,4 @@
-r"""Watcher fault checks WF1-WF6: the branch watchers survive errors and panics (OPEN-05, OPEN-10).
+r"""Watcher fault checks WF1-WF6: the branch watchers survive errors and panics (ISSUE-05, ISSUE-10).
 
     python -I watch_faults.py --exe <winunionfs.exe> --drive T: --work <dir> [--json <out.json>] [--only WF1,WF3]
 
@@ -213,7 +213,7 @@ def wf1_read_error():
     shows the failure and the new start, the changes of the failed request are visible because
     the cached data was dropped, and later direct changes show up (L1-L5).
 
-    @relation(OPEN-05, scope=function)
+    @relation(ISSUE-05, scope=function)
     """
     def body(lab):
         a = lost_changes(lab, "ReadDirectoryChangesW failed with error 64")
@@ -225,7 +225,7 @@ def wf2_start_error():
     """WF2: the watch of each branch cannot start at first (fault watch.start): the log shows it
     and the new start, and direct changes show up (L1-L5).
 
-    @relation(OPEN-05, scope=function)
+    @relation(ISSUE-05, scope=function)
     """
     def body(lab):
         el = failed_and_restarted(lab, BRANCHES.keys(), "cannot start the watch")
@@ -238,7 +238,7 @@ def wf3_panic():
     caught and logged with the thread and the place, the watch starts again, the process keeps
     running, and direct changes show up (L1-L5).
 
-    @relation(OPEN-10, scope=function)
+    @relation(ISSUE-10, scope=function)
     """
     def body(lab):
         a = lost_changes(lab, "the watcher thread panicked: test fault watch.panic")
@@ -255,7 +255,7 @@ def wf4_branch_folder_deleted_and_created_again():
     watch of lowerB fails, starts again when the folder is back, the merged view shows the new
     content and not the old one, and direct changes show up (L1-L5).
 
-    @relation(OPEN-05, scope=function)
+    @relation(ISSUE-05, scope=function)
     """
     def body(lab):
         assert os.path.exists(lab.u("b_old.txt"))
@@ -282,7 +282,7 @@ def wf5_no_spin_and_quick_stop():
     """WF5: the watch never starts (fault watch.start#1+). The waits between tries grow from
     100 ms, so the watcher does not spin; a stop while the watchers wait ends the process fast.
 
-    @relation(OPEN-05, scope=function)
+    @relation(ISSUE-05, scope=function)
     """
     lab = Lab("WF5", ["--test-fault", "watch.start#1+"])
     lab.mount.start()
@@ -316,7 +316,7 @@ def wf6_no_watch():
     show after the cache timeouts: L1-L5, each with a limit of 2.5 s (the timeouts are 1 s; the
     rest is room for the polling and a busy machine).
 
-    @relation(OPEN-05, REQ-LIVE-04, scope=function)
+    @relation(ISSUE-05, REQ-LIVE-04, scope=function)
     """
     def body(lab):
         log = lab.mount.log_text()

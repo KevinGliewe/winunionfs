@@ -30,10 +30,10 @@ fn parse_keeps_only_open_intents() {
     assert!(parse_open("I 1 L - u:\\no-newline").is_empty());
 }
 
-/// `A` lines (OPEN-23): an `A` line adds an identity to the open intent with its number; it
+/// `A` lines (ISSUE-23): an `A` line adds an identity to the open intent with its number; it
 /// is ignored for a closed or unknown number and when it does not parse; a later `I` line of
 /// the number drops the `A` lines before it; the `I` line stays the first candidate.
-/// @relation(REQ-FMT-05, OPEN-23)
+/// @relation(REQ-FMT-05, ISSUE-23)
 #[test]
 fn also_lines_add_identities_to_an_open_intent() {
     let text = "A 1 U 5 u:\\before-its-intent\n\
@@ -60,7 +60,7 @@ fn also_lines_add_identities_to_an_open_intent() {
 /// The writer: `also` writes an `A` line only for an open intent, a new `I` line of the
 /// number drops the `A` lines, and a cut-back of the file keeps the `A` lines of an intent
 /// that stays open.
-/// @relation(REQ-FMT-05, OPEN-23)
+/// @relation(REQ-FMT-05, ISSUE-23)
 #[test]
 fn also_lines_on_disk_and_through_a_cut_back() {
     let dir = std::env::temp_dir().join(format!("winunionfs-journal-also-{}", std::process::id()));
@@ -255,13 +255,13 @@ fn cut_back_with_open_intents_replaces_the_file_by_a_rename() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Checker "open23-code" (C6): many `A` lines on intents that stay open, `I` lines that
+/// Checker "issue23-code" (C6): many `A` lines on intents that stay open, `I` lines that
 /// replace records with `A` lines, and many cut-backs. After each step the live count is the
 /// size of the open records; after each cut-back the file is exactly the open records in
 /// number order; the parsed intents equal a model; a torn `A` line at the end is ignored.
-/// @relation(REQ-FMT-05, OPEN-23)
+/// @relation(REQ-FMT-05, ISSUE-23)
 #[test]
-fn open23_also_lines_byte_accounting_through_cut_backs() {
+fn issue23_also_lines_byte_accounting_through_cut_backs() {
     let dir = std::env::temp_dir().join(format!("winunionfs-journal-acct-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

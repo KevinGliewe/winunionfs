@@ -3,7 +3,7 @@
 //!
 //! Why: WinFsp runs a delete only in the Cleanup callback, when the file is closed. When the
 //! file system process dies, the WinFsp driver completes a pending Cleanup without the file
-//! system, so the program is told that the delete worked although nothing was done (OPEN-04).
+//! system, so the program is told that the delete worked although nothing was done (ISSUE-04).
 //! The journal closes this gap: the intent is written when the delete is requested with
 //! SetDelete(true) (DeleteFile, RemoveDirectory, SetFileInformationByHandle), before the callback
 //! returns. The next mount finishes every intent that is still open. The file is cut back when it
@@ -34,7 +34,7 @@
 //! the last line of a process that was killed while it wrote it, and that intent was not
 //! acknowledged yet.
 //!
-//! The `A` line (OPEN-23): a copy-up or a rename moves the entry of a pending delete to another
+//! The `A` line (ISSUE-23): a copy-up or a rename moves the entry of a pending delete to another
 //! file ID or another name. Before that move, the `A` line names the entry as it will be after
 //! the move (the file ID of the copy, which a rename keeps, and the new name). So at every moment
 //! one of the identities of the intent is the entry on disk, and the next mount can finish the
@@ -186,7 +186,7 @@ impl Journal {
     /// Adds one more identity to the open intent `seq` (an `A` line): the entry as it will be
     /// after a copy-up or a rename that is about to move it. Does nothing for a closed number.
     /// The record is on disk when this returns, so the caller can move the entry next.
-    /// @relation(REQ-FMT-05, OPEN-23)
+    /// @relation(REQ-FMT-05, ISSUE-23)
     pub fn also(&mut self, seq: u64, ident: Ident, path: &[u16]) -> io::Result<()> {
         if !self.open.contains_key(&seq) {
             return Ok(());
@@ -263,7 +263,7 @@ fn path_is_plausible(p: &[u16]) -> bool {
 
 /// Reads the intents that are still open from the text of a journal, in the order of their
 /// numbers. Broken lines and a last line without newline are ignored (see the module text).
-/// @relation(REQ-CRASH-06, REQ-FMT-05, OPEN-23)
+/// @relation(REQ-CRASH-06, REQ-FMT-05, ISSUE-23)
 pub fn parse_open(text: &str) -> Vec<Intent> {
     let mut open: HashMap<u64, Intent> = HashMap::new();
     let complete = match text.rfind('\n') {

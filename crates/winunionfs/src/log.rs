@@ -32,7 +32,7 @@ pub fn line(msg: &str) {
 /// default hook runs (it prints to stderr, which a mount started without a console does not
 /// show). The log lock is only waited for 200 ms, so a panic while the log lock is held cannot
 /// hang the thread.
-/// @relation(OPEN-10)
+/// @relation(ISSUE-10)
 pub fn install_panic_hook() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

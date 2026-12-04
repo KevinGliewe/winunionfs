@@ -16,17 +16,17 @@ ends all threads at once). CW10, CW12 and CW16 kill the process from outside (Te
 by PID).
 
 The checks and the windows (see the crash-state table in docs\02_requirements.sdoc):
-  CW1   a deleted folder is created again (OPEN-01)
-  CW2   a folder is renamed onto a deleted folder name (OPEN-01)
-  CW3   a lower-only file is renamed (OPEN-02)
+  CW1   a deleted folder is created again (ISSUE-01)
+  CW2   a folder is renamed onto a deleted folder name (ISSUE-01)
+  CW3   a lower-only file is renamed (ISSUE-02)
   CW4   a file that is in upper and lower is renamed (new window)
-  CW5   a merged folder is renamed (OPEN-03)
+  CW5   a merged folder is renamed (ISSUE-03)
   CW6   a merged folder is renamed to another case only (new window)
-  CW7   a delete that DeleteFile/RemoveDirectory reported as done (OPEN-04)
+  CW7   a delete that DeleteFile/RemoveDirectory reported as done (ISSUE-04)
   CW8   a delete through FILE_FLAG_DELETE_ON_CLOSE, kill in the Cleanup: old view before the
-        delete starts (files and folders in one or both branches; OPEN-21)
-  CW9   a kill inside SetDelete, after the intent is recorded (OPEN-04)
-  CW10  a delete request that was taken back, and one that was not, then a hard kill (OPEN-04)
+        delete starts (files and folders in one or both branches; ISSUE-21)
+  CW9   a kill inside SetDelete, after the intent is recorded (ISSUE-04)
+  CW10  a delete request that was taken back, and one that was not, then a hard kill (ISSUE-04)
   CW11  a copy-up (the copy is complete in the temp folder, not moved yet); the temp folder is
         empty after the new mount
   CW12  a FILE_FLAG_DELETE_ON_CLOSE handle closed while a second handle stays open, then a hard
@@ -37,9 +37,9 @@ The checks and the windows (see the crash-state table in docs\02_requirements.sd
   CW14  no FILE_FLAG_DELETE_ON_CLOSE sequence writes a line to the delete-intent journal
   CW15  a delete is pending (SetDelete, the handle stays open) while the entry is copied up (a
         write to a lower file, an attribute change of a lower folder); the next mount finishes
-        it, and deletes nothing when it was taken back or the entry was replaced (OPEN-23)
-  CW16  the same while a write to a named stream copies the lower file up (OPEN-23)
-  CW17  the same while the entry is renamed through its handle (OPEN-23)
+        it, and deletes nothing when it was taken back or the entry was replaced (ISSUE-23)
+  CW16  the same while a write to a named stream copies the lower file up (ISSUE-23)
+  CW17  the same while the entry is renamed through its handle (ISSUE-23)
   CW18  --test-crash-at NAME#N (N = 2 and 3): the first N-1 hits of the point pass, the N-th
         ends the process with exit code 99 (REQ-CRASH-05)
 
@@ -210,7 +210,7 @@ def delete_d(lab):
 def cw1_folder_created_again():
     """CW1: kill while a deleted folder is created again; its old lower content never shows.
 
-    @relation(OPEN-01, REQ-CRASH-02, REQ-CRASH-05, scope=function)
+    @relation(ISSUE-01, REQ-CRASH-02, REQ-CRASH-05, scope=function)
     """
     return windows("CW1", ["create.after-entry", "newentry.after-opaque", "newentry.after-unhide"],
                    lower_dir_with_old_file, delete_d, lambda lab: os.mkdir(lab.u("d")),
@@ -220,7 +220,7 @@ def cw1_folder_created_again():
 def cw2_folder_renamed_onto_deleted_name():
     """CW2: kill while a folder is renamed onto the name of a deleted lower folder.
 
-    @relation(OPEN-01, REQ-CRASH-01, REQ-CRASH-02, REQ-CRASH-05, scope=function)
+    @relation(ISSUE-01, REQ-CRASH-01, REQ-CRASH-02, REQ-CRASH-05, scope=function)
     """
     def setup(lab):
         lower_dir_with_old_file(lab)
@@ -233,7 +233,7 @@ def cw2_folder_renamed_onto_deleted_name():
 def cw3_lower_file_renamed():
     """CW3: kill while a lower-only file is renamed; it is never visible under both names.
 
-    @relation(OPEN-02, REQ-CRASH-01, REQ-CRASH-03, REQ-CRASH-05, scope=function)
+    @relation(ISSUE-02, REQ-CRASH-01, REQ-CRASH-03, REQ-CRASH-05, scope=function)
     """
     return windows("CW3", ["copyup.after-temp", "rename.after-copyup", "rename.after-whiteout", "rename.after-move"],
                    lambda lab: lab.put("lo", "a.txt", "A"), None, lambda lab: os.rename(lab.u("a.txt"), lab.u("b.txt")),
@@ -244,7 +244,7 @@ def cw4_file_in_both_branches_renamed():
     """CW4: kill while a file that is in upper and lower is renamed; the old lower text never
     shows under the old name.
 
-    @relation(OPEN-02, REQ-CRASH-01, REQ-CRASH-05, scope=function)
+    @relation(ISSUE-02, REQ-CRASH-01, REQ-CRASH-05, scope=function)
     """
     def setup(lab):
         lab.put("lo", "a.txt", "LOWER")
@@ -264,7 +264,7 @@ def cw5_merged_folder_renamed():
     """CW5: kill while a merged folder is renamed; deleted children never come back and the
     folder is never visible under both names.
 
-    @relation(OPEN-03, REQ-CRASH-01, REQ-CRASH-05, scope=function)
+    @relation(ISSUE-03, REQ-CRASH-01, REQ-CRASH-05, scope=function)
     """
     return windows("CW5", ["rename.after-whiteout", "rename.after-move", "rename.after-old-markers"], merged_dir,
                    lambda lab: os.remove(lab.u("m\\gone.txt")), lambda lab: os.rename(lab.u("m"), lab.u("n")),
@@ -276,7 +276,7 @@ def cw6_merged_folder_case_rename():
     come back. (The folder is "md" -> "Md": WinFsp keeps the open name in upper case and does
     not pass a rename to the all-upper-case name to the file system at all.)
 
-    @relation(OPEN-03, REQ-CRASH-02, REQ-CRASH-05, scope=function)
+    @relation(ISSUE-03, REQ-CRASH-02, REQ-CRASH-05, scope=function)
     """
     def setup(lab):
         lab.put("lo", "md\\x.txt", "X")
@@ -296,7 +296,7 @@ def cw7_reported_delete_survives_a_kill():
     as done. After the next mount the name is gone: upper-only, lower-only and both-sides files,
     and a lower-only folder.
 
-    @relation(OPEN-04, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
+    @relation(ISSUE-04, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
     """
     def setup(lab):
         lab.put("up", "u.txt", "U")
@@ -337,13 +337,13 @@ def cw8_delete_on_close_kill_before_the_delete():
       view shows exactly, for a file only in upper, a file only in lower, a file in both
       branches, and an empty folder only in upper, only in lower and in both branches. The
       CloseHandle of the program returned success (checked): this is the accepted gap of
-      OPEN-21, and the check proves that it leaves the old view and no half state.
+      ISSUE-21, and the check proves that it leaves the old view and no half state.
     - kill at delete.after-whiteout (the whiteout is written, the upper entry not yet removed):
       OLD for a file and a folder in both branches (the upper entry wins); NEW for a file and a
       folder only in lower (the whiteout is the whole delete). No intent makes the next mount
       finish anything.
 
-    @relation(OPEN-21, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
+    @relation(ISSUE-21, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
     """
     def setup(lab):
         lab.put("up", "u.tmp", "U")
@@ -376,7 +376,7 @@ def cw9_kill_inside_set_delete():
     was not reported as done, so the view may be the old or the new one; the recorded intent
     makes it the new one.
 
-    @relation(OPEN-04, REQ-CRASH-04, REQ-CRASH-05, scope=function)
+    @relation(ISSUE-04, REQ-CRASH-04, REQ-CRASH-05, scope=function)
     """
     def setup(lab):
         lab.put("lo", "b.txt", "LOWER")
@@ -392,7 +392,7 @@ def cw10_withdrawn_request_and_hard_kill():
     other it was not. After the next mount the first file is there with its content, the second
     one is gone.
 
-    @relation(OPEN-04, REQ-CRASH-04, REQ-CRASH-06, scope=function)
+    @relation(ISSUE-04, REQ-CRASH-04, REQ-CRASH-06, scope=function)
     """
     lab = Lab("CW10")
     lab.put("up", "stay.txt", "STAY")
@@ -589,7 +589,7 @@ def cw12_delete_on_close_with_a_second_handle():
     - control without a kill: when the second handle closes, the last Cleanup deletes the file;
       it is gone and stays gone after two new mounts.
 
-    @relation(OPEN-21, REQ-CRASH-04, REQ-CRASH-06, scope=function)
+    @relation(ISSUE-21, REQ-CRASH-04, REQ-CRASH-06, scope=function)
     """
     return "; ".join([cw12_run(True, False), cw12_run(True, True), cw12_run(False, False)])
 
@@ -600,7 +600,7 @@ def cw13_refused_delete_on_close_open():
     in the Close that WinFsp sends for the refused open. After the next mount the file must still
     be there with its content (upper-only and lower-only file): a refused open requested nothing.
 
-    @relation(OPEN-21, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
+    @relation(ISSUE-21, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
     """
     out = []
     for name, branch in (("u.txt", "up"), ("l.txt", "lo")):
@@ -758,7 +758,7 @@ def cw14_delete_on_close_writes_no_journal_line():
             "1 open intent; view correct after a new mount")
 
 
-# ------------------------------------------------------- OPEN-23: a pending delete while the entry moves
+# ------------------------------------------------------- ISSUE-23: a pending delete while the entry moves
 
 FILE_WRITE_ATTRIBUTES = 0x100
 FILE_BASIC_INFO, FILE_RENAME_INFO = 0, 3
@@ -793,7 +793,7 @@ def rename_by_handle(h, new_path):
 
 
 def pending_window(cid, point, setup, target, then, op, names, is_dir=False, early=None):
-    """One OPEN-23 run. A handle of `target` stays open; SetDelete(true) through it (for `then` ==
+    """One ISSUE-23 run. A handle of `target` stays open; SetDelete(true) through it (for `then` ==
     "taken back" followed by SetDelete(false)); then `op(lab, h, early_handles)` copies the entry
     up or renames it. With a crash `point` the process must end there (exit code 99); with point
     None, `op` completes and the process is killed from outside (TerminateProcess by PID) while
@@ -895,7 +895,7 @@ def cw15_pending_delete_and_copy_up():
     next mount the entry is gone. Negative cases: the delete taken back before the copy-up
     (SetDelete(false)): the entry stays; the upper copy replaced by hand after the kill: it stays.
 
-    @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
+    @relation(ISSUE-23, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
     """
     def file_setup(lab):
         lab.put("lo", "a.txt", "L")
@@ -922,7 +922,7 @@ def cw16_pending_delete_and_stream_copy_up():
     next mount the file is gone. Negative cases: the delete taken back before the write; the upper
     copy replaced by hand after the kill.
 
-    @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
+    @relation(ISSUE-23, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
     """
     def setup(lab):
         lab.put("lo", "a.txt", "L")
@@ -949,7 +949,7 @@ def cw17_pending_delete_and_rename():
     next mount the entry is gone under both names. Negative cases at rename.after-move: the delete
     taken back before the rename; the moved upper entry replaced by hand after the kill.
 
-    @relation(OPEN-23, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
+    @relation(ISSUE-23, REQ-CRASH-04, REQ-CRASH-06, REQ-CRASH-05, scope=function)
     """
     def setup_lower(lab):
         lab.put("lo", "a.txt", "A")
@@ -1030,16 +1030,16 @@ CHECKS = [
     ("CW5", "a merged folder renamed: no deleted child back, never under both names", cw5_merged_folder_renamed),
     ("CW6", "a merged folder renamed to another case: no deleted child back", cw6_merged_folder_case_rename),
     ("CW7", "a delete reported as done before the kill does not come back", cw7_reported_delete_survives_a_kill),
-    ("CW8", "a kill in the Cleanup of a delete-on-close leaves the old view (OPEN-21)", cw8_delete_on_close_kill_before_the_delete),
+    ("CW8", "a kill in the Cleanup of a delete-on-close leaves the old view (ISSUE-21)", cw8_delete_on_close_kill_before_the_delete),
     ("CW9", "a kill inside SetDelete leaves the old or the new view", cw9_kill_inside_set_delete),
     ("CW10", "a delete request taken back is not finished after a hard kill; an open one is", cw10_withdrawn_request_and_hard_kill),
     ("CW11", "a kill during a copy-up leaves the old content and no temp copy", cw11_copy_up),
     ("CW12", "a delete-on-close pending behind a second handle: old view after a hard kill, gone without one", cw12_delete_on_close_with_a_second_handle),
     ("CW13", "a delete-on-close open that WinFsp refused deletes nothing after a kill", cw13_refused_delete_on_close_open),
     ("CW14", "no delete-on-close sequence writes a line to the delete-intent journal", cw14_delete_on_close_writes_no_journal_line),
-    ("CW15", "a pending delete survives a kill during a copy-up of its entry (OPEN-23)", cw15_pending_delete_and_copy_up),
-    ("CW16", "a pending delete survives a kill during a copy-up through a named stream (OPEN-23)", cw16_pending_delete_and_stream_copy_up),
-    ("CW17", "a pending delete survives a kill during a rename of its entry (OPEN-23)", cw17_pending_delete_and_rename),
+    ("CW15", "a pending delete survives a kill during a copy-up of its entry (ISSUE-23)", cw15_pending_delete_and_copy_up),
+    ("CW16", "a pending delete survives a kill during a copy-up through a named stream (ISSUE-23)", cw16_pending_delete_and_stream_copy_up),
+    ("CW17", "a pending delete survives a kill during a rename of its entry (ISSUE-23)", cw17_pending_delete_and_rename),
     ("CW18", "a crash point armed with NAME#N ends the process at the N-th hit, not before", cw18_crash_point_at_the_nth_hit),
 ]
 

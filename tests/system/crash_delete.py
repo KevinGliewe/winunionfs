@@ -1,4 +1,4 @@
-r"""Crash-delete check CD1 (verifier finding (b) of the C++ version, and OPEN-04).
+r"""Crash-delete check CD1 (verifier finding (b) of the C++ version, and ISSUE-04).
 
 A crash in the middle of a delete must not bring back the lower version of the file. The mount
 for phase 1 uses the crash point delete.after-whiteout (--test-crash-at, formerly
@@ -10,7 +10,7 @@ What phase 2 accepts (changed with the delete-intent journal of M1):
 - When DeleteFile reported success in phase 1 (WinFsp completes the Cleanup of a dead file system
   as done), the name must be gone after the new mount: the mount-time repair finishes the
   recorded delete. Before M1, the upper version came back in this case, and this check accepted
-  that; that was the lost delete of OPEN-04.
+  that; that was the lost delete of ISSUE-04.
 - When DeleteFile reported an error, the upper version may also still be visible; then a second
   delete must hide the name for good.
 
@@ -60,7 +60,7 @@ def check_after_remount():
     returned success stays done; otherwise the upper version may stay, and a second delete hides
     it for good.
 
-    @relation(REQ-DEL-05, OPEN-04, scope=function)
+    @relation(REQ-DEL-05, ISSUE-04, scope=function)
     """
     with open(phase1, encoding="utf-8") as f:
         reported = json.load(f)["delete_reported_done"]

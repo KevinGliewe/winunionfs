@@ -56,7 +56,7 @@ pub enum CliError {
 /// Parses the command line. `args[0]` is the program name. `is_dir` gets the full branch path
 /// (see [`full_branch_path`]). `open_log` gets the argument of `--log` and returns false when the
 /// file cannot be opened. `--stop` ends the parsing at once, as before.
-/// @relation(REQ-CLI-01, REQ-CLI-02, REQ-CLI-03, REQ-CLI-04, REQ-CLI-05, REQ-LIVE-04, REQ-CRASH-05, OPEN-05, OPEN-10)
+/// @relation(REQ-CLI-01, REQ-CLI-02, REQ-CLI-03, REQ-CLI-04, REQ-CLI-05, REQ-LIVE-04, REQ-CRASH-05, ISSUE-05, ISSUE-10)
 pub fn parse(args: &[String], is_dir: impl Fn(&[u16]) -> bool, mut open_log: impl FnMut(&str) -> bool) -> Result<Command, CliError> {
     let mut mounts: Vec<String> = Vec::new();
     let mut branches: Vec<Branch> = Vec::new();
@@ -278,7 +278,7 @@ mod tests {
     }
 
     /// The test option names a known fault point of the watchers; it can be given more than once.
-    /// @relation(OPEN-05, OPEN-10)
+    /// @relation(ISSUE-05, ISSUE-10)
     #[test]
     fn watcher_faults() {
         let o = mount(&["-m", "T:", "--ro", "C:\\lo", "--test-fault", "watch.read", "--test-fault", "watch.start#2+"]);

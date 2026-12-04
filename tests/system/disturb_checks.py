@@ -1,4 +1,4 @@
-r"""Checks DS1, DS2 and DS3 of the suite "disturb" (OPEN-29): the system tests pass while a program
+r"""Checks DS1, DS2 and DS3 of the suite "disturb" (ISSUE-29): the system tests pass while a program
 reads the repository tree, and they leave nothing of a test union in that tree.
 
 DS1 (a check script of its own, run by tools\test.ps1 as the suite "disturb"):
@@ -146,7 +146,7 @@ _k32.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER
 def join_job(job):
     """Puts this script itself in the job. Each process it starts afterwards is in the job from its
     creation on, so there is no moment in which a kill of this script leaves a child running (a
-    union that was assigned only after its mount answered stayed mounted, OPEN-29 re-check F1)."""
+    union that was assigned only after its mount answered stayed mounted, ISSUE-29 re-check F1)."""
     if not _k32.AssignProcessToJobObject(job, _k32.GetCurrentProcess()):
         raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject failed for this script")
 
@@ -347,7 +347,7 @@ def ds1_merged_folder_renames_while_the_repository_is_read():
     """DS1: merged-folder renames through a union whose branches are in the test place succeed
     while a program walks the repository tree and opens each new file in it.
 
-    @relation(OPEN-29, scope=function)
+    @relation(ISSUE-29, scope=function)
     """
     work, repo = os.path.abspath(ARGS.work), os.path.abspath(ARGS.repo)
     fresh_work(work)
@@ -438,7 +438,7 @@ def ds3_nothing_of_a_test_union_in_the_repository():
     mount, metadata folder, journal, whiteout or opaque marker, run or place marker. Sources: the
     reader's change events during the run and a walk of the tree after it.
 
-    @relation(OPEN-29, scope=function)
+    @relation(ISSUE-29, scope=function)
     """
     rec = _record()
     if not rec.get("reader"):
@@ -474,7 +474,7 @@ def ds2_the_reader_ran_through_the_whole_run(ds1_status, ds3_status):
     the last one, finished at least one full walk, opened names, saw changes, still wrote its
     statistics and still walked near the end of the run, and every other check of the run passed.
 
-    @relation(OPEN-29, scope=function)
+    @relation(ISSUE-29, scope=function)
     """
     rec = _record()
     if not rec.get("reader"):

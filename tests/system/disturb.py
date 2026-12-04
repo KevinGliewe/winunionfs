@@ -1,5 +1,5 @@
 r"""disturb.py - a stand-in for the programs that read a folder tree while tests run: the file
-watcher of an editor, an indexer, a docs server, a virus scanner (OPEN-29). It only opens, reads
+watcher of an editor, an indexer, a docs server, a virus scanner (ISSUE-29). It only opens, reads
 and closes; it changes nothing.
 
     python -I disturb.py ROOT [ROOT ...] [--mode both] [--hold-ms 20] [--threads 4] [--seconds S]
