@@ -89,9 +89,10 @@ irm https://github.com/KevinGliewe/winunionfs/releases/latest/download/install.p
    licence of WinFsp (GPLv3, see "License").
 3. Downloads `winunionfs-<version>-windows-x64.zip` and `SHA256SUMS.txt` of the release. It
    stops when the SHA-256 of the zip is not the one in `SHA256SUMS.txt`.
-4. Copies the files to `%LOCALAPPDATA%\Programs\WinUnionFs`. This needs no administrator
-   rights. A second run replaces the files (upgrade). If WinUnionFs runs from that folder, the
-   script stops and changes nothing.
+4. Copies the files of the zip (the program, `LICENSE`, `THIRD-PARTY-LICENSES.txt`,
+   `README.md`, `CHANGELOG.md` and the two scripts) to `%LOCALAPPDATA%\Programs\WinUnionFs`.
+   This needs no administrator rights. A second run replaces the files (upgrade). If
+   WinUnionFs runs from that folder, the script stops and changes nothing.
 5. Adds that folder to the PATH of your user. New terminals see it.
 6. Runs `winunionfs` once to show that it starts, and prints a mount example.
 
@@ -190,6 +191,10 @@ remove it in "Apps and features" of the Windows settings.
 
 To make the release files yourself: `pwsh -NoProfile -File tools\package.ps1` (after
 `tools\build.ps1`) writes the zip, `install.ps1` and `SHA256SUMS.txt` to `dist\`.
+The zip has `THIRD-PARTY-LICENSES.txt`, the licence notices of the code of other projects in
+the program. `pwsh -NoProfile -File tools\licenses.ps1` makes that file again after a change
+of `Cargo.lock`; git tracks it, and `tools\licenses.ps1 -Check` (in `tools\check.ps1` and in
+CI) fails when it is not up to date.
 `pwsh -NoProfile -File tests\install\run.ps1` tests the package and the installer locally
 (about 2 minutes; no administrator rights, no change of the machine); `tools\check.ps1 -System`
 runs it as its step `install`. It does not test the
@@ -426,5 +431,6 @@ WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,
 under a commercial licence. Parts of the design of WinUnionFs follow the passthrough sample of
 WinFsp.
 
-The program also contains Rust crates under the MIT, Apache-2.0 and similar licences (see
-`Cargo.lock`). The release zip does not have their licence notices yet (ISSUE-15).
+The program also contains the Rust standard library and Rust crates under the MIT, Apache-2.0
+and similar licences (see `Cargo.lock`). `THIRD-PARTY-LICENSES.txt` has their copyright and
+licence notices; it is in the repository and in the release zip.

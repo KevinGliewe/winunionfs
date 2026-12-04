@@ -11,9 +11,9 @@ All notable changes to this project are listed here. The format follows
 #### Added
 
 - `tools\package.ps1`: makes `dist\winunionfs-<version>-windows-x64.zip` (the program,
-  LICENSE, README.md, CHANGELOG.md, install.ps1, uninstall.ps1) and `SHA256SUMS.txt`. The
-  version comes from `Cargo.toml`; `-VersionSuffix` marks builds that are not a release,
-  `-ExpectTag` checks a release tag. The zip has a fixed file order and fixed time stamps.
+  LICENSE, README.md, CHANGELOG.md, install.ps1, uninstall.ps1, THIRD-PARTY-LICENSES.txt) and
+  `SHA256SUMS.txt`. The version comes from `Cargo.toml`; `-VersionSuffix` marks builds that
+  are not a release, `-ExpectTag` checks a release tag. The zip has a fixed file order and fixed time stamps.
   The program is always `winunionfs.exe` in the zip. An output folder that holds a source
   file (such as the repository root) is refused.
 - `install.ps1`: installs a release for the current user with one line
@@ -38,7 +38,21 @@ All notable changes to this project are listed here. The format follows
   WinFsp.
 - `tests\install\run.ps1` and `unit.ps1`: test the package and the installer locally against a
   web server on 127.0.0.1, in both PowerShell versions, without administrator rights and
-  without a change of the machine (110 checks, about 2 minutes).
+  without a change of the machine (117 checks, about 2 minutes).
+- `THIRD-PARTY-LICENSES.txt` and `tools\licenses.ps1`: the copyright and licence notices of
+  the Rust standard library and of the 34 crates that the program reaches through normal
+  dependencies (MIT, Apache-2.0 and similar; `winfsp` and `winfsp-sys` are GPL-3.0 and point
+  to `LICENSE`). The script makes the file from `cargo metadata` and the licence files of the
+  crates, and stores each text once. A linked crate without a licence file stops it, unless the
+  script has a note for that crate. The file has no path and no date, so it is the same on
+  every machine. Git tracks it, and the release zip has it as its seventh file.
+  `tools\licenses.ps1 -Check` fails when the file is missing or not up to date. `tools\check.ps1`
+  runs it as the new step `licenses` (`tools\progress.py` knows it as an automated check), and
+  CI runs it before the package step.
+- `tests\install\run.ps1`: P6 (the file in the zip equals the tracked file), P7 to P10 (the
+  licence check passes on the tree, and fails on changed copies of the file and on a fake crate
+  without a licence file) and I23 (an upgrade from a release without the file to one with it,
+  then the uninstall).
 - CI: every push and pull request also packages and runs the installer tests, and keeps the
   zip, `SHA256SUMS.txt` and `install.ps1` as the workflow artifact `release-files`. A tag
   `v<version>` makes a GitHub release with these files. The actions are on their current major

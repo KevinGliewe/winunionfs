@@ -2047,9 +2047,15 @@ TITLE: Release package with checksums
 STATEMENT: >>>
 ``tools\package.ps1`` shall make ``winunionfs-<version>-windows-x64.zip``
 (winunionfs.exe, LICENSE, README.md, CHANGELOG.md, install.ps1,
-uninstall.ps1) and ``SHA256SUMS.txt`` in the form of ``sha256sum``. The
-version shall come from ``Cargo.toml``. ``-VersionSuffix`` shall add a suffix
-after the version; the CI workflow shall use it (``dev.<commit>``) for every
+uninstall.ps1, THIRD-PARTY-LICENSES.txt) and ``SHA256SUMS.txt`` in the form of
+``sha256sum``. ``THIRD-PARTY-LICENSES.txt`` holds the copyright and licence
+notices of the Rust standard library and of every crate that the program
+reaches through normal dependencies (``tools\licenses.ps1`` makes it from
+``Cargo.lock`` and the licence files of the crates). Git tracks it, and
+``tools\licenses.ps1 -Check`` shall fail when it is missing or not the same as
+a new one, and when a linked crate has no licence file and no note in the
+script. The version shall come from ``Cargo.toml``. ``-VersionSuffix`` shall
+add a suffix after the version; the CI workflow shall use it (``dev.<commit>``) for every
 build that is not for a tag. The program shall always be ``winunionfs.exe``
 in the zip. The zip shall have a fixed file order and fixed time stamps, so
 that the same files give the same zip. The script shall stop with a clear
@@ -2060,15 +2066,23 @@ VERIFICATION: >>>
 Test: ``tests\install\run.ps1`` P1 (content, order, form of
 SHA256SUMS.txt), P2 (two runs give the same zip), P3 (missing program, wrong
 tag), P4 (output folder with the source install.ps1), P5 (another name of
-the program); the gate runs it (``tools\check.ps1 -System``, step ``install``).
+the program), P6 (THIRD-PARTY-LICENSES.txt in the zip equals the tracked
+file), P7 to P10 (``tools\licenses.ps1 -Check`` passes on the tree, and fails
+on a changed copy, on a missing file, on a copy without one crate, and on a
+fake crate without a licence file); the gate runs it
+(``tools\check.ps1 -System``, step ``install``). The gate also runs
+``tools\licenses.ps1 -Check`` as its own step ``licenses`` (with and without ``-System``), and the CI
+workflow runs it before the package.
 Inspection for the CI suffix: the first run on GitHub (run 47400756549 of 2026-12-04 on commit d667c78)
 made ``winunionfs-0.1.0-dev.d667c78a-windows-x64.zip``; its SHA-256 was the one
 in ``SHA256SUMS.txt`` of the same artifact.
 
-Automated check: install
+Automated check: install, licenses
 <<<
 COMMENT: >>>
-P1 to P5 passed on 2026-12-04 in a scratch clone. Not reproducible: the
+P1 to P5 passed on 2026-12-04 in a scratch clone. P6 to P10 (the licence
+notices) were added on 2026-12-04 for the first release and passed in a
+scratch clone. Not reproducible: the
 program itself (the Rust build is not checked for that), and the compressed
 data can change with the .NET version of PowerShell.
 <<<
@@ -2084,9 +2098,9 @@ TITLE: CI builds, checks, tests and packages every change
 STATEMENT: >>>
 The CI workflow (``.github\workflows\ci.yml``) shall run on every push and
 pull request: install WinFsp from its pinned setup, release build, rustfmt
-and clippy, unit tests, ``tools\package.ps1``, ``tests\install\run.ps1`` and
-the requirements check. It shall keep the release files as a workflow
-artifact. The workflow token shall only read the repository, except in the
+and clippy, unit tests, ``tools\licenses.ps1 -Check``, ``tools\package.ps1``,
+``tests\install\run.ps1`` and the requirements check. It shall keep the
+release files as a workflow artifact. The workflow token shall only read the repository, except in the
 release job.
 <<<
 VERIFICATION: >>>
@@ -2095,7 +2109,8 @@ run 47400756549 of 2026-12-04 on commit d667c78 passed every step in
 about 5 minutes (134 unit tests, 110 installer checks, the requirements
 check; the artifact ``release-files`` had exactly the three files, and the
 test results were uploaded). Missing: a red run (a change that fails a step)
-was not made yet.
+was not made yet. The step ``tools\licenses.ps1 -Check`` was added after
+that run (2026-12-04) and has not run on GitHub yet.
 <<<
 COMMENT: >>>
 Before the first run the YAML and the PowerShell steps were checked locally
