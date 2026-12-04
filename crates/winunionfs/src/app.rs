@@ -37,8 +37,8 @@ fn usage() -> ! {
          \x20 --no-lookup-cache  do not cache which branch wins per name (cache lives at most dir-info-timeout ms)\n\
          \x20 --stats       print per-operation counts and handler time at shutdown\n\
          \x20 --log FILE    append the log to FILE instead of stderr\n\
-         \x20 --test-crash-at NAME[#N]  tests only: end the process at a named crash point (see crash.rs)\n\
-         \x20 --test-fault NAME[#N[+]]  tests only: a fault in the branch watchers (see fault.rs); repeatable\n\
+         \x20 --test-crash-at NAME[#N]  tests only: end the process at a named crash point\n\
+         \x20 --test-fault NAME[#N[+]]  tests only: a fault in the branch watchers; repeatable\n\
          \x20 -d FLAGS / -D FILE        accepted for compatibility; the winfsp crate prints its debug log only when built with its \"debug\" feature\n"
     );
     std::process::exit(2)

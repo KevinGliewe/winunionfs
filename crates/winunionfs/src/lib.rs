@@ -8,8 +8,8 @@
 //! modules directly.
 //!
 //! Copyright (C) 2026 the WinUnionFs authors. GNU General Public License version 3.
-//! The structure follows winunionfs.cpp, which follows the WinFsp passthrough sample (GPLv3);
-//! the winfsp crate is GPL-3.0 as well.
+//! The structure follows winunionfs.cpp, which follows the WinFsp passthrough sample (GPLv3,
+//! Copyright (C) Bill Zissimopoulos); the winfsp crate is GPL-3.0 as well.
 
 // @relation(REQ-CODE-02, scope=line)
 #![deny(unsafe_op_in_unsafe_fn)]

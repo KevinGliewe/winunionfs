@@ -1927,6 +1927,13 @@ prove who made the release; a run of the WinFsp setup step with the real
 msiexec, to check that msiexec can read the setup while the installer keeps
 it locked.
 
+Before the first release (found by the audit before the repository became
+public, 2026-12-04): the release zip needs the licence notices of the Rust
+crates that are linked into the program (MIT, Apache-2.0 and similar); the
+change log lists 0.1.0 with a date although no release was made, so the
+version or that heading must change before the tag; the CI actions are
+referenced by major version, not by commit.
+
 Small known limits of the installer under ``irm | iex`` (found by the
 checkers on 2026-12-04, not fixed): a calling session that defines a
 function or an alias with the name of a built-in command (for example

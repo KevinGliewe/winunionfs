@@ -13,9 +13,29 @@ WinUnionFs is a union file system for Windows, written in Rust on top of
 - The merged view can be a drive letter, a folder, or both. One process serves all of them. No
   administrator rights are needed.
 
+## Read this first
+
+WinUnionFs is early software. There is no release yet, it was tested on one Windows 10 machine
+only, and its CI workflow has not run on GitHub yet. Do not use it for data that you cannot
+lose: keep a copy of everything that is in the branches.
+
+- When the WinUnionFs process is killed, the next mount repairs the upper branch. This is
+  tested (see "State").
+- A power loss or a crash of Windows is not covered. After one, the upper branch can be in a
+  state that the repair does not expect, and the merged view can then be wrong (ISSUE-20).
+- Hard links and some other things do not work (see "Known limits").
+
 ## State
 
-Version 0.1.0 is the baseline. It is the Rust port from an earlier lab, imported without a change
+Words used below and in `docs\`: the "gate" is the command `tools\check.ps1 -System`, which
+runs all checks; a "fault build" is a build with one fix taken out on purpose; a test has
+"teeth" when it fails for such a build. "The lab" is a private prototype of this program, first
+in C++ and then in Rust; its code is not in this repository, so the checks that need "the
+earlier C++ program" cannot be run from this repository alone. Names such as "checker" or
+"confirmer" in the change log and the documents mean an independent review of a change. Some
+commit hashes in these texts are from before the repository was published and do not exist in it.
+
+Version 0.1.0 is the baseline. It is the Rust port from the lab, imported without a change
 in behaviour. On this baseline, the shared test battery gives 47 of 48 checks passed. The one
 failure (C8, hard links) is a known limit of WinFsp. The extra checks (9 of 9), the Rust port
 checks (6 of 6) and the crash-delete check pass. Milestone M1 (crash consistency) is done: all
@@ -45,7 +65,9 @@ The CI workflow has not run on GitHub yet.
 ## Install
 
 Note: the project is hosted at github.com/KevinGliewe/winunionfs, but it has no release yet.
-The line below works only after the first release exists on GitHub.
+The line below works only after the first release exists on GitHub. The installer was tested
+only against a local web server. It was not yet tried with a real GitHub release, with the real
+WinFsp setup or with a change of the real PATH.
 
 Open PowerShell (Windows PowerShell 5.1, the default on Windows 10, or PowerShell 7) as a
 normal user and type:
@@ -62,7 +84,8 @@ irm https://github.com/KevinGliewe/winunionfs/releases/latest/download/install.p
    WinUnionFs needs it to show the merged view. When it is missing or too old, the script
    downloads the official WinFsp setup from GitHub, checks its SHA-256 and starts it. The setup
    installs a driver, so Windows asks you for administrator consent. If you say no, the script
-   stops and installs nothing.
+   stops and installs nothing. The setup runs without its own dialogs, so it does not show the
+   licence of WinFsp (GPLv3, see "License").
 3. Downloads `winunionfs-<version>-windows-x64.zip` and `SHA256SUMS.txt` of the release. It
    stops when the SHA-256 of the zip is not the one in `SHA256SUMS.txt`.
 4. Copies the files to `%LOCALAPPDATA%\Programs\WinUnionFs`. This needs no administrator
@@ -173,7 +196,8 @@ WinFsp setup, the Windows consent prompt or a change of your real PATH.
 
 ## Prerequisites
 
-- Windows 10 or 11, x64.
+- Windows 10 (tested) or Windows 11 (not tested yet), x64.
+- PowerShell 7 (`pwsh`) for the scripts in `tools\` and `tests\`.
 - [WinFsp](https://winfsp.dev/rel/) 2.x. To build, select the "Developer" feature in the
   installer (headers and import library).
 - Rust, the version in `rust-toolchain.toml` (rustup installs it on first use).
@@ -181,7 +205,8 @@ WinFsp setup, the Windows consent prompt or a change of your real PATH.
   C++" (MSVC linker and Windows SDK).
 - libclang (from [LLVM](https://github.com/llvm/llvm-project/releases), or the Visual Studio
   component "C++ Clang tools for Windows"). bindgen uses it to read the WinFsp headers.
-- Python 3.10 or newer, for the system tests only.
+- Python 3.10 or newer, for `tools\check.ps1` and the tests. The steps `docs` and `progress` need
+  StrictDoc in `.venv` (see "Requirements and progress").
 
 The scripts find Visual Studio, WinFsp and libclang by themselves. Settings of one machine (for
 example a Rust toolchain that is not on PATH) go into `tools\local-env.ps1`, which git ignores.
@@ -218,6 +243,9 @@ Or call the program directly. The first branch has the highest priority; `--rw` 
 winunionfs -m T: [-m D:\views\merged] [--rw D:\upper] --ro D:\a [--ro D:\b ...] [options]
 winunionfs --stop PID
 ```
+
+Stop the program with Ctrl+C, or from another terminal with `winunionfs --stop PID`; the PID is
+in the line `READY pid=...` that the program prints.
 
 Run `winunionfs` without arguments to see all options (timeouts, `--threads`, `--no-watch`,
 `--no-posix`, `--log FILE` and more). A drive that a normal (not elevated) process mounts is
@@ -389,5 +417,13 @@ pwsh -NoProfile -File tools\docs.ps1 -Serve                       # web server o
 
 ## License
 
-GPL-3.0-only, see `LICENSE`. The `winfsp` and `winfsp-sys` crates are GPL-3.0, and WinFsp itself
-is GPLv3 with a FLOSS exception.
+Copyright (C) 2026 the WinUnionFs authors (see the git history). GPL-3.0-only, see `LICENSE`.
+
+WinUnionFs needs WinFsp and is built with the `winfsp` and `winfsp-sys` crates (GPL-3.0).
+WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,
+<https://github.com/winfsp/winfsp>. WinFsp is offered under GPLv3 with a FLOSS exception, or
+under a commercial licence. Parts of the design of WinUnionFs follow the passthrough sample of
+WinFsp.
+
+The program also contains Rust crates under the MIT, Apache-2.0 and similar licences (see
+`Cargo.lock`). The release zip does not have their licence notices yet (ISSUE-15).

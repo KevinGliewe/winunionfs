@@ -571,7 +571,8 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
                 } else {
                     Write-Info $wf.Reason
                     Write-Info 'WinFsp (https://winfsp.dev) is a free file system driver for Windows. WinUnionFs uses it'
-                    Write-Info 'to show the merged view. Its setup installs a driver, so it needs administrator rights:'
+                    Write-Info 'to show the merged view (Copyright (C) Bill Zissimopoulos, GPLv3, https://github.com/winfsp/winfsp).'
+                    Write-Info 'Its setup installs a driver, so it needs administrator rights:'
                     Write-Info 'Windows will ask you for consent. This script downloads the official setup from GitHub:'
                     Write-Info "  $WinFspMsiUrl"
                     Write-Info "  SHA-256 $WinFspMsiSha256"

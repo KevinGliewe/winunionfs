@@ -19,6 +19,16 @@
 *.obj
 *.msi
 
+# Secrets and local settings of tools: never commit these
+.env
+.env.*
+*.pfx
+*.p12
+*.pem
+*.key
+*.snk
+/.claude/
+
 # Python caches
 __pycache__/
 *.pyc

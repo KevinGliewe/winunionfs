@@ -51,6 +51,19 @@ All notable changes to this project are listed here. The format follows
   `install`; the others are Implemented, because a part of each needs GitHub, the WinFsp setup
   or a test that does not exist yet. ISSUE-15 and ISSUE-16 are In progress.
 
+#### Changed
+
+- After an audit of the repository before it became public (private data, secrets, licences,
+  the CI workflow, the public texts; nothing had to be removed): the README starts with a plain
+  warning that this is early software, explains the words "gate", "fault build", "teeth" and
+  "the lab", lists PowerShell 7 and the real use of Python as prerequisites, says how to stop the
+  program, and credits WinFsp. The installer names the licence of WinFsp before it starts the
+  WinFsp setup. The usage text no longer points to source files. `.gitignore` also blocks key
+  files, `.env` files and local tool settings.
+- CI: the test results are uploaded (the folder `.work` counts as hidden for the upload action),
+  the Rust toolchain of `rust-toolchain.toml` is installed with `rustup toolchain install`, the
+  jobs have time limits, and the WinFsp setup writes a log.
+
 #### Known limits
 
 - Not tested anywhere yet: the workflow on GitHub and its release job, a download from
