@@ -2051,10 +2051,16 @@ uninstall.ps1, THIRD-PARTY-LICENSES.txt) and ``SHA256SUMS.txt`` in the form of
 ``sha256sum``. ``THIRD-PARTY-LICENSES.txt`` holds the copyright and licence
 notices of the Rust standard library and of every crate that the program
 reaches through normal dependencies (``tools\licenses.ps1`` makes it from
-``Cargo.lock`` and the licence files of the crates). Git tracks it, and
+``Cargo.lock`` and the licence files of the crates). For the standard library
+it holds the notices of std, of its parts with other licences and of the
+crates that std links, as ``COPYRIGHT-library.html`` of the pinned Rust
+toolchain lists them for the target. Git tracks it, and
 ``tools\licenses.ps1 -Check`` shall fail when it is missing or not the same as
-a new one, and when a linked crate has no licence file and no note in the
-script. The version shall come from ``Cargo.toml``. ``-VersionSuffix`` shall
+a new one, when a linked crate has no licence file and no note in the
+script, and when ``rust-toolchain.toml`` names a Rust version for which the
+part of the standard library was not checked. ``-ExpectTag`` shall run that
+check before it makes the package, and shall take the tag only in the exact
+form ``v<version>`` (case matters). The version shall come from ``Cargo.toml``. ``-VersionSuffix`` shall
 add a suffix after the version; the CI workflow shall use it (``dev.<commit>``) for every
 build that is not for a tag. The program shall always be ``winunionfs.exe``
 in the zip. The zip shall have a fixed file order and fixed time stamps, so
@@ -2065,11 +2071,15 @@ holds a source file of the package.
 VERIFICATION: >>>
 Test: ``tests\install\run.ps1`` P1 (content, order, form of
 SHA256SUMS.txt), P2 (two runs give the same zip), P3 (missing program, wrong
-tag), P4 (output folder with the source install.ps1), P5 (another name of
+tag, a tag with a capital V), P3b (``-ExpectTag`` runs the licence check),
+P4 (output folder with the source install.ps1), P5 (another name of
 the program), P6 (THIRD-PARTY-LICENSES.txt in the zip equals the tracked
-file), P7 to P10 (``tools\licenses.ps1 -Check`` passes on the tree, and fails
-on a changed copy, on a missing file, on a copy without one crate, and on a
-fake crate without a licence file); the gate runs it
+file), P7 to P14 (``tools\licenses.ps1 -Check`` passes on the tree, also with
+the culture tr-TR, and fails on a changed copy, on a missing file, on a copy
+without one crate, on CRLF and BOM copies, on a fake crate without a licence
+file, on another Rust version and in Windows PowerShell 5.1; P11 also checks
+that the part of the standard library names the crates of std and has the
+Unicode-3.0 and LLVM-exception texts); the gate runs it
 (``tools\check.ps1 -System``, step ``install``). The gate also runs
 ``tools\licenses.ps1 -Check`` as its own step ``licenses`` (with and without ``-System``), and the CI
 workflow runs it before the package.
@@ -2080,9 +2090,12 @@ in ``SHA256SUMS.txt`` of the same artifact.
 Automated check: install, licenses
 <<<
 COMMENT: >>>
-P1 to P5 passed on 2026-12-04 in a scratch clone. P6 to P10 (the licence
-notices) were added on 2026-12-04 for the first release and passed in a
-scratch clone. Not reproducible: the
+P1 to P5 passed on 2026-12-04 in a scratch clone. P6 to P14 and P3b (the
+licence notices) were added on 2026-12-04 for the first release and passed in
+a scratch clone. The part of the standard library is a fixed text in
+``tools\licenses.ps1``: it was compared by hand with ``COPYRIGHT-library.html``
+of Rust 1.100.1 and with the .rlib files of that toolchain for the target; no
+test reads that file. Not reproducible: the
 program itself (the Rust build is not checked for that), and the compressed
 data can change with the .NET version of PowerShell.
 <<<

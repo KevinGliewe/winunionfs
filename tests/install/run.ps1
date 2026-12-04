@@ -7,9 +7,11 @@
 #   1. makes fake releases with tools\package.ps1 and a copy of winunionfs.exe (default
 #      target\release\winunionfs.exe; nothing is built) in a scratch folder (default: a new
 #      folder in the temp folder, outside the repository), and checks the zip (P1 to P6);
-#   1b. checks tools\licenses.ps1 -Check (P7 to P10): it passes on the tree and fails on changed
-#      copies of THIRD-PARTY-LICENSES.txt in the scratch folder and on a fake crate without a
-#      licence file. It runs "cargo metadata", so it needs cargo (see tools\local-env.ps1);
+#   1b. checks tools\licenses.ps1 -Check (P7 to P14): it passes on the tree (also with the
+#      culture tr-TR) and fails on changed copies of THIRD-PARTY-LICENSES.txt in the scratch
+#      folder (also CRLF and BOM), on a fake crate without a licence file, on another Rust
+#      version, and in Windows PowerShell 5.1. It runs "cargo metadata", so it needs cargo (see
+#      tools\local-env.ps1);
 #   2. serves them from 127.0.0.1 on a free port above 20000 with Python's http.server, which
 #      it starts and stops by its PID;
 #   3. runs the installer in Windows PowerShell 5.1 (powershell.exe) and in PowerShell 7 (pwsh),
@@ -148,7 +150,13 @@ try {
     # P3: a missing exe and a wrong tag fail clearly.
     $o1 = (Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -File $pkg -Exe (Join-Path $Work 'none.exe') -OutDir (Join-Path $Work 'pkg-x') 2>&1 }) -join ' '; $c1 = $LASTEXITCODE
     $o2 = (Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -File $pkg -Exe $exeCopy -OutDir (Join-Path $Work 'pkg-x') -ExpectTag v99.0.0 2>&1 }) -join ' '; $c2 = $LASTEXITCODE
-    Report 'P3' ($c1 -ne 0 -and $o1 -match 'program is missing' -and $c2 -ne 0 -and $o2 -match 'does not match the version') 'package: missing exe and a tag that does not match the version stop with a clear message'
+    # The tag rule is case-sensitive: V<version> (capital V) fails too.
+    $o3 = (Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -File $pkg -ExpectTag "V$Version" -CheckOnly 2>&1 }) -join ' '; $c3 = $LASTEXITCODE
+    $o3b = (Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -File $pkg -ExpectTag "v$Version" -CheckOnly 2>&1 }) -join ' '; $c3b = $LASTEXITCODE
+    Report 'P3' ($c1 -ne 0 -and $o1 -match 'program is missing' -and $c2 -ne 0 -and $o2 -match 'does not match the version' -and $c3 -ne 0 -and $o3 -match 'does not match the version' -and $c3b -eq 0) "package: missing exe, a tag that does not match the version and the tag V$Version stop with a clear message; v$Version passes (exit $c3b)"
+    # P3b: a release package (-ExpectTag) runs tools\licenses.ps1 -Check first.
+    $o3c = (Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -File $pkg -Exe $exeCopy -OutDir (Join-Path $Work 'pkg-tag') -ExpectTag "v$Version" 2>&1 }) -join ' '; $c3c = $LASTEXITCODE
+    Report 'P3b' ($c3c -eq 0 -and $o3c -match 'licenses: THIRD-PARTY-LICENSES\.txt is up to date' -and (Test-Path -LiteralPath (Join-Path $Work "pkg-tag\winunionfs-$Version-windows-x64.zip"))) "package: -ExpectTag v$Version checks THIRD-PARTY-LICENSES.txt with tools\licenses.ps1 -Check before it packages (exit $c3c)"
     # P4: -OutDir that holds the source install.ps1 is refused, and no source file is lost. It
     # runs on a copy of the files, so that the repository itself is never at risk.
     $tree = Join-Path $Work 'tree'
@@ -229,6 +237,45 @@ try {
     $copy10 = Join-Path $licDir 'fake.txt'
     $o10 = (Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -File $lic -Check -File $copy10 -Metadata $metaFile 2>&1 }) -join ' '; $c10 = $LASTEXITCODE
     Report 'P10' ($c10 -eq 1 -and $o10 -match 'crate no-notice 1\.0\.0 has no licence' -and $o10 -notmatch 'build-only' -and -not (Test-Path -LiteralPath $copy10)) "licenses: a linked crate without a licence file stops the script with its name, a build dependency is not named (exit $c10)"
+
+    # P11: part 1 (the Rust standard library) has the notices of the crates that std links and
+    # of the Unicode tables of core, with their texts; and another Rust version in
+    # rust-toolchain.toml stops the script, so that part 1 is checked again. The second half
+    # uses a fake "cargo metadata" with only the root and a copy of rust-toolchain.toml.
+    $need11 = @("Copyright (c) 2016 Amanieu d'Antras", 'rustc-demangle 0.1.28', 'cfg-if 1.0.4', 'windows-link 0.2.1', 'library/core/src/unicode',
+        'COPYRIGHT-library.html', 'UNICODE LICENSE V3', 'LLVM Exceptions to the Apache 2.0 License')
+    $miss11 = @($need11 | Where-Object { -not $trackedText.Contains($_) })
+    $meta11 = [ordered]@{
+        packages          = @([ordered]@{ name = 'winunionfs'; version = '9.9.9'; id = 'root-id'; license = 'GPL-3.0-only'; repository = $null; manifest_path = (Join-Path $meta 'root\Cargo.toml') })
+        workspace_members = @('root-id')
+        resolve           = [ordered]@{ nodes = @([ordered]@{ id = 'root-id'; deps = @() }) }
+    }
+    $metaFile11 = Join-Path $licDir 'meta-root.json'
+    [IO.File]::WriteAllText($metaFile11, ($meta11 | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
+    $tc11 = Join-Path $licDir 'rust-toolchain.toml'
+    $tcText = [IO.File]::ReadAllText((Join-Path $Repo 'rust-toolchain.toml'))
+    [IO.File]::WriteAllText($tc11, ($tcText -replace '(?m)^channel\s*=\s*"[^"]+"', 'channel = "1.999.0"'), [Text.UTF8Encoding]::new($false))
+    $copy11 = Join-Path $licDir 'root-only.txt'
+    # (P7 shows that the pinned version passes.)
+    $o11 = (Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -File $lic -File $copy11 -Metadata $metaFile11 -ToolchainFile $tc11 2>&1 }) -join ' '; $c11 = $LASTEXITCODE
+    Report 'P11' ($miss11.Count -eq 0 -and $c11 -eq 1 -and $o11 -match 'names Rust 1\.999\.0, but part 1' -and -not (Test-Path -LiteralPath $copy11)) "licenses: part 1 has the notices of std's crates and texts (missing: $($miss11 -join ', ')); another Rust version in rust-toolchain.toml stops the script (exit $c11)"
+    # P12: -Check passes also when the culture is Turkish (there, a culture-aware compare
+    # without case finds no "licen" in "LICENSE").
+    $o12 = (Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -Command "[cultureinfo]::CurrentCulture = 'tr-TR'; & '$lic' -Check; exit `$LASTEXITCODE" 2>&1 }) -join ' '; $c12 = $LASTEXITCODE
+    Report 'P12' ($c12 -eq 0 -and $o12 -match 'is up to date') "licenses: -Check passes with the culture tr-TR (exit $c12)"
+    # P13: a copy with CRLF line ends and a copy with a UTF-8 BOM fail, and the message names
+    # the cause (and no crate as missing).
+    $copy13 = Join-Path $licDir 'crlf.txt'
+    [IO.File]::WriteAllText($copy13, $trackedText.Replace("`n", "`r`n"), [Text.UTF8Encoding]::new($false))
+    $o13 = (Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -File $lic -Check -File $copy13 2>&1 }) -join ' '; $c13 = $LASTEXITCODE
+    $copy13b = Join-Path $licDir 'bom.txt'
+    [IO.File]::WriteAllText($copy13b, $trackedText, [Text.UTF8Encoding]::new($true))
+    $o13b = (Invoke-Native { & pwsh -NoProfile -ExecutionPolicy Bypass -File $lic -Check -File $copy13b 2>&1 }) -join ' '; $c13b = $LASTEXITCODE
+    Report 'P13' ($c13 -eq 1 -and $o13 -match 'has CR characters' -and $o13 -notmatch 'crates missing' -and $o13 -notmatch 'first difference' -and
+        $c13b -eq 1 -and $o13b -match 'starts with a UTF-8 BOM' -and $o13b -notmatch 'crates missing') "licenses: -Check fails on a CRLF copy (exit $c13) and on a copy with a BOM (exit $c13b) and names the cause"
+    # P14: in Windows PowerShell 5.1 the script stops with a clear message.
+    $o14 = (Invoke-Native { & powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $lic -Check 2>&1 }) -join ' '; $c14 = $LASTEXITCODE
+    Report 'P14' ($c14 -eq 1 -and $o14 -match 'needs PowerShell 7') "licenses: Windows PowerShell 5.1 stops with 'needs PowerShell 7' (exit $c14)"
 
     # Web root: good (latest = $Version, also $OldVersion), badsum, nozip.
     $www = Join-Path $Work 'www'
@@ -658,7 +705,8 @@ $strict = 'off'; try { $null = $notDefinedAnywhere } catch { $strict = 'on' }
         Report "$tag I22" $ok "-File with options: exit $($r1.Code) $p; -File -DryRun: exit $($r2.Code); unknown option or a value without a name: exit $($r3.Code), $($r4.Code), $($r5.Code), nothing installed; -File -DryRun:`$true: exit $($r6.Code); -File -DryRun:`$false -NoPathChange:`$true: exit $($r7.Code) $p7; empty -InstallDir: exit $($r8.Code)"
         if (-not $ok) { foreach ($x in @($r1, $r2, $r3, $r4, $r5, $r6, $r7, $r8)) { Write-Host "--- exit $($x.Code)"; Write-Host $x.Text } }
         # I23 an upgrade from a release without THIRD-PARTY-LICENSES.txt to one with it: the
-        # new file is installed and listed in the manifest; uninstall removes it with the rest.
+        # new file is installed and listed in the manifest. Then back to the release without it:
+        # the file is removed. Then uninstall removes the rest.
         $dirN = Join-Path $root 'N'
         $r1 = Invoke-Host $hostExe "& ([scriptblock]::Create((irm '$urlGood'))) -Version $OldVersion -InstallDir '$dirN' -NoPathChange -BaseUrl '$base/nolic'; exit `$LASTEXITCODE" (New-Env @{})
         $m1 = @(); try { $m1 = @((Get-Content -LiteralPath (Join-Path $dirN $ManifestName) -Raw | ConvertFrom-Json).files) } catch { $m1 = @() }
@@ -666,9 +714,14 @@ $strict = 'off'; try { $null = $notDefinedAnywhere } catch { $strict = 'on' }
         $r2 = Invoke-Host $hostExe "& ([scriptblock]::Create((irm '$urlGood'))) -InstallDir '$dirN' -NoPathChange -BaseUrl '$base/nolic'; exit `$LASTEXITCODE" (New-Env @{})
         $p = Test-Installed $dirN $Version
         $licSame = (Test-Path -LiteralPath (Join-Path $dirN 'THIRD-PARTY-LICENSES.txt')) -and (Get-FileHash -LiteralPath (Join-Path $dirN 'THIRD-PARTY-LICENSES.txt')).Hash -eq (Get-FileHash -LiteralPath (Join-Path $Repo 'THIRD-PARTY-LICENSES.txt')).Hash
+        # Back to the release without the file (a downgrade): the file goes, the manifest lists 6 files.
+        $r2b = Invoke-Host $hostExe "& ([scriptblock]::Create((irm '$urlGood'))) -Version $OldVersion -InstallDir '$dirN' -NoPathChange -BaseUrl '$base/nolic'; exit `$LASTEXITCODE" (New-Env @{})
+        $m2b = @(); $v2b = ''
+        try { $j2b = Get-Content -LiteralPath (Join-Path $dirN $ManifestName) -Raw | ConvertFrom-Json; $m2b = @($j2b.files); $v2b = [string]$j2b.version } catch { $m2b = @() }
+        $down23 = $r2b.Code -eq 0 -and $v2b -eq $OldVersion -and $m2b.Count -eq 6 -and $m2b -notcontains 'THIRD-PARTY-LICENSES.txt' -and -not (Test-Path -LiteralPath (Join-Path $dirN 'THIRD-PARTY-LICENSES.txt'))
         $r3 = Invoke-Host $hostExe "& '$(Join-Path $dirN 'uninstall.ps1')'; exit `$LASTEXITCODE" (New-Env @{})
-        Report "$tag I23" ($before23 -and $r2.Code -eq 0 -and -not $p -and $licSame -and $r3.Code -eq 0 -and -not (Test-Path -LiteralPath $dirN)) "upgrade from $OldVersion without THIRD-PARTY-LICENSES.txt ($($m1.Count) files, exit $($r1.Code)) to $Version with it (exit $($r2.Code)) $p; uninstall removes all (exit $($r3.Code))"
-        if (-not ($r2.Code -eq 0 -and -not $p)) { Write-Host $r1.Text; Write-Host $r2.Text }
+        Report "$tag I23" ($before23 -and $r2.Code -eq 0 -and -not $p -and $licSame -and $down23 -and $r3.Code -eq 0 -and -not (Test-Path -LiteralPath $dirN)) "upgrade from $OldVersion without THIRD-PARTY-LICENSES.txt ($($m1.Count) files, exit $($r1.Code)) to $Version with it (exit $($r2.Code)) $p; back to $OldVersion removes it ($($m2b.Count) files, exit $($r2b.Code)); uninstall removes all (exit $($r3.Code))"
+        if (-not ($r2.Code -eq 0 -and -not $p -and $down23)) { Write-Host $r1.Text; Write-Host $r2.Text; Write-Host $r2b.Text }
 
         # Unit-level checks in this host.
         $u = Invoke-Native { & $hostExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'unit.ps1') -Repo $Repo -Work (Join-Path $root 'unit') -Tag $tag -TestKey "$RunKey\unit-$tag" 2>&1 } | ForEach-Object { [string]$_ }

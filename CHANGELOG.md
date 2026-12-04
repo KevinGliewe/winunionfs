@@ -43,7 +43,7 @@ was never released.
   WinFsp.
 - `tests\install\run.ps1` and `unit.ps1`: test the package and the installer locally against a
   web server on 127.0.0.1, in both PowerShell versions, without administrator rights and
-  without a change of the machine (117 checks, about 2 minutes).
+  without a change of the machine (122 checks, about 2 minutes).
 - `THIRD-PARTY-LICENSES.txt` and `tools\licenses.ps1`: the copyright and licence notices of
   the Rust standard library and of the 34 crates that the program reaches through normal
   dependencies (MIT, Apache-2.0 and similar; `winfsp` and `winfsp-sys` are GPL-3.0 and point
@@ -52,17 +52,26 @@ was never released.
   script has a note for that crate. The file has no path and no date, so it is the same on
   every machine. Git tracks it, and the release zip has it as its seventh file.
   `tools\licenses.ps1 -Check` fails when the file is missing or not up to date. `tools\check.ps1`
-  runs it as the new step `licenses` (`tools\progress.py` knows it as an automated check), and
-  CI runs it before the package step.
-- `tests\install\run.ps1`: P6 (the file in the zip equals the tracked file), P7 to P10 (the
-  licence check passes on the tree, and fails on changed copies of the file and on a fake crate
-  without a licence file) and I23 (an upgrade from a release without the file to one with it,
-  then the uninstall).
+  runs it as the new step `licenses` (`tools\progress.py` knows it as an automated check), CI
+  runs it before the package step, and `tools\package.ps1 -ExpectTag` runs it before it makes a
+  release package. The part for the Rust standard library has the notices of std itself, of its
+  parts with other licences (the Unicode tables of core, code from LLVM) and of the crates that
+  std links (hashbrown, rustc-demangle, cfg-if, windows-link), as `COPYRIGHT-library.html` of
+  the Rust toolchain lists them; their licence texts are in `tools\licenses-std`. The script
+  stops when `rust-toolchain.toml` names another Rust version, so that this part is checked
+  again. The script finds the licence files in every culture (also tr-TR), names a BOM or CRLF
+  line ends in a changed file, and says plainly that it needs PowerShell 7.
+- `tests\install\run.ps1`: P6 (the file in the zip equals the tracked file), P7 to P14 (the
+  licence check passes on the tree, also with the culture tr-TR, and fails on changed copies of
+  the file, also with CRLF or a BOM, on a fake crate without a licence file, on another Rust
+  version and in Windows PowerShell 5.1), P3b (a release package runs the licence check) and
+  I23 (an upgrade from a release without the file to one with it, back to the release without
+  it, then the uninstall).
 - CI: every push and pull request also packages and runs the installer tests, and keeps the
   zip, `SHA256SUMS.txt` and `install.ps1` as the workflow artifact `release-files`. A tag
   `v<version>` makes a GitHub release with these files. The actions are on their current major
   versions. Its first run on GitHub (2026-12-04, after the repository became public) passed
-  every step; the release job has not run yet.
+  every step; the release job did not run in it (it runs only for a tag).
 - `tools\check.ps1 -System` has the new step `install`, which runs the installer tests with the
   release build of the same call. `tools\progress.py` knows it as the automated check
   `install`.
@@ -77,6 +86,9 @@ was never released.
   0.1.0 with a date as if it were a release; its heading now says that it was the baseline and
   was never released. The examples of `-Version` (README, `install.ps1`) and `-ExpectTag`
   (`tools\package.ps1`) use 0.2.0.
+- `tools\package.ps1 -ExpectTag` compares the tag with exact case: `V0.2.0` now fails, because
+  `install.ps1` asks for `.../download/v<version>/...`.
+- The README no longer says that there is no release; it names 0.2.0 as the first release.
 - After an audit of the repository before it became public (private data, secrets, licences,
   the CI workflow, the public texts; nothing had to be removed): the README starts with a plain
   warning that this is early software, explains the words "gate", "fault build", "teeth" and

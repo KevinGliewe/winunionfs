@@ -15,8 +15,8 @@ WinUnionFs is a union file system for Windows, written in Rust on top of
 
 ## Read this first
 
-WinUnionFs is early software. There is no release yet, it was tested on one Windows 10 machine
-only (and on the Windows runner of its CI workflow). Do not use it for data that you cannot
+WinUnionFs is early software. Version 0.2.0 is its first release. It was tested on one Windows
+10 machine only (and on the Windows runner of its CI workflow). Do not use it for data that you cannot
 lose: keep a copy of everything that is in the branches.
 
 - When the WinUnionFs process is killed, the next mount repairs the upper branch. This is
@@ -60,15 +60,15 @@ test place itself (ISSUE-30), and the checks with the earlier C++ program (REQ-F
 REQ-FMT-06), which the gate cannot run. The status of every
 requirement is in `docs\`;
 `tools\progress.py` prints the current counts (see "Requirements and progress").
-The CI workflow passed in its first run on GitHub (2026-12-04); its release job has not run
-yet, because no release was made.
+The CI workflow passed in its first run on GitHub (2026-12-04). Its release job runs only for a
+tag `v<version>`; the tag of the first release is `v0.2.0`.
 
 ## Install
 
-Note: the project is hosted at github.com/KevinGliewe/winunionfs, but it has no release yet.
-The line below works only after the first release exists on GitHub. The installer was tested
-only against a local web server. It was not yet tried with a real GitHub release, with the real
-WinFsp setup or with a change of the real PATH.
+Note: the project is hosted at github.com/KevinGliewe/winunionfs. The line below needs a
+release on GitHub; the first one is 0.2.0. Before that release, the installer was tested only
+against a local web server. It was not tried with a real GitHub release, with the real WinFsp
+setup or with a change of the real PATH.
 
 Open PowerShell (Windows PowerShell 5.1, the default on Windows 10, or PowerShell 7) as a
 normal user and type:
@@ -193,8 +193,8 @@ To make the release files yourself: `pwsh -NoProfile -File tools\package.ps1` (a
 `tools\build.ps1`) writes the zip, `install.ps1` and `SHA256SUMS.txt` to `dist\`.
 The zip has `THIRD-PARTY-LICENSES.txt`, the licence notices of the code of other projects in
 the program. `pwsh -NoProfile -File tools\licenses.ps1` makes that file again after a change
-of `Cargo.lock`; git tracks it, and `tools\licenses.ps1 -Check` (in `tools\check.ps1` and in
-CI) fails when it is not up to date.
+of `Cargo.lock`; git tracks it, and `tools\licenses.ps1 -Check` (in `tools\check.ps1`, in CI
+and in `tools\package.ps1 -ExpectTag`) fails when it is not up to date.
 `pwsh -NoProfile -File tests\install\run.ps1` tests the package and the installer locally
 (about 2 minutes; no administrator rights, no change of the machine); `tools\check.ps1 -System`
 runs it as its step `install`. It does not test the
@@ -433,4 +433,8 @@ WinFsp.
 
 The program also contains the Rust standard library and Rust crates under the MIT, Apache-2.0
 and similar licences (see `Cargo.lock`). `THIRD-PARTY-LICENSES.txt` has their copyright and
-licence notices; it is in the repository and in the release zip.
+licence notices; it is in the repository and in the release zip. For the standard library it
+has the notices of std itself, of its parts with other licences (for example the Unicode
+tables of core, Unicode-3.0) and of the crates that std links (hashbrown, rustc-demangle,
+cfg-if, windows-link), as the notice file `COPYRIGHT-library.html` of the Rust toolchain lists
+them.

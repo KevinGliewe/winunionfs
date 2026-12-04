@@ -1937,10 +1937,11 @@ version or that heading must change before the tag; the CI actions are
 referenced by major version, not by commit.
 
 Done for the first release (2026-12-04): `tools\licenses.ps1` makes
-`THIRD-PARTY-LICENSES.txt` (the notices of the Rust standard library and of
-every linked crate); git tracks it, the zip has it, and `licenses.ps1 -Check`
-runs in the gate (step `licenses`), in `tests\install\run.ps1` (P6 to P10) and
-in CI (REQ-REL-01). The first release is version 0.2.0: `Cargo.toml` says
+`THIRD-PARTY-LICENSES.txt` (the notices of the Rust standard library, with
+its parts under other licences and the crates that std links, and of every
+linked crate); git tracks it, the zip has it, and `licenses.ps1 -Check` runs
+in the gate (step `licenses`), in `tests\install\run.ps1` (P6 to P14), in CI
+and in `tools\package.ps1 -ExpectTag` (REQ-REL-01). The first release is version 0.2.0: `Cargo.toml` says
 0.2.0, and the change log says that 0.1.0 was the baseline of 2026-12-03 and
 was never released. Still open of this list: the CI actions are referenced by
 major version, not by commit.

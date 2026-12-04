@@ -6,6 +6,9 @@
 #   pwsh -NoProfile -File tools\package.ps1 -Exe D:\x\winunionfs.exe -OutDir D:\out
 #   pwsh -NoProfile -File tools\package.ps1 -VersionSuffix dev.1a2b3c4d
 #   pwsh -NoProfile -File tools\package.ps1 -ExpectTag v0.2.0      fail when the tag is not v<version>
+#                                                                  (exact case) or when
+#                                                                  THIRD-PARTY-LICENSES.txt is not
+#                                                                  up to date
 #   pwsh -NoProfile -File tools\package.ps1 -ExpectTag v0.2.0 -CheckOnly   only that check, no package
 #
 # Output (in -OutDir, default dist\, which git ignores):
@@ -55,7 +58,9 @@ if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Cargo.toml: version '$version
 
 # @relation(REQ-REL-03, scope=line)
 if ($ExpectTag) {
-    if ($ExpectTag -ne "v$version") {
+    # Case-sensitive: a tag V0.2.0 would make a release that install.ps1 (it asks for
+    # .../download/v<version>/...) cannot find.
+    if ($ExpectTag -cne "v$version") {
         throw "the tag '$ExpectTag' does not match the version in Cargo.toml ($version): the tag must be 'v$version'"
     }
     if ($VersionSuffix) { throw 'a release (-ExpectTag) takes no -VersionSuffix' }
@@ -91,6 +96,13 @@ $files = @(
 )
 foreach ($f in $files) {
     if (-not (Test-Path -LiteralPath $f[1] -PathType Leaf)) { throw "file for the package is missing: $($f[1])" }
+}
+# A release (-ExpectTag) must not ship old licence notices: THIRD-PARTY-LICENSES.txt must be the
+# same as a new one made from Cargo.lock (tools\licenses.ps1 -Check, it needs cargo). Other
+# runs only take the file; tools\check.ps1 and CI check it in their own step.
+if ($ExpectTag) {
+    & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'licenses.ps1') -Check
+    if ($LASTEXITCODE -ne 0) { throw 'THIRD-PARTY-LICENSES.txt is not up to date (tools\licenses.ps1 -Check failed); make it again with: pwsh -NoProfile -File tools\licenses.ps1' }
 }
 
 # The time stamp of every zip entry: the commit time of HEAD, so that the same commit gives the
