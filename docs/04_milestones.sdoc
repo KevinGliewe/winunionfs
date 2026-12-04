@@ -258,7 +258,9 @@ TITLE: M5 Release
 
 [TEXT]
 STATEMENT: >>>
-Scope: ISSUE-15 (release process) and ISSUE-16 (continuous integration).
+Scope: ISSUE-15 (release process) and ISSUE-16 (continuous integration),
+and the requirements of the section "Release and install" (REQ-REL-01 to
+REQ-REL-03, REQ-INST-01 to REQ-INST-07).
 
 Done when: a versioned release with checksums exists and every change runs
 through continuous integration.

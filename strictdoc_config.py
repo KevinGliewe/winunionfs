@@ -51,6 +51,11 @@ def create_config() -> ProjectConfig:
             "/tests/**.py",
             "/tools/**.py",
             "/tools/**.ps1",
+            # The installer at the root and the CI workflow (release and install
+            # requirements).
+            "/install.ps1",
+            "/uninstall.ps1",
+            "/.github/workflows/*.yml",
         ],
         exclude_source_paths=[
             "/.venv/**",

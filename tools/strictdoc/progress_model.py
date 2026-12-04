@@ -35,7 +35,7 @@ MILESTONE_TITLES: Dict[str, str] = {
 
 # Where a linked file lives decides what it counts as. The root Cargo.toml holds the workspace
 # lint settings, which enforce some requirements.
-SOURCE_PREFIXES = ("crates/", "tools/", "Cargo.toml")
+SOURCE_PREFIXES = ("crates/", "tools/", "Cargo.toml", "install.ps1", "uninstall.ps1", ".github/workflows/")
 TEST_PREFIXES = ("tests/",)
 
 # Automated checks that are not tests. A requirement names them in its VERIFICATION field with
@@ -49,6 +49,7 @@ CHECKS: Dict[str, str] = {
     "lint": "tools\\build.ps1 -Check (rustfmt check, clippy on all targets, warnings are errors)",
     "docs": "tools\\docs.ps1 (StrictDoc export without warnings)",
     "system": "tools\\test.ps1 -Suite all (all system suites, no unexpected failure)",
+    "install": "tests\\install\\run.ps1 (package and installer tests in both PowerShell versions)",
 }
 _CHECK_LINE = re.compile(r"Automated check:\s*([a-z]+(?:\s*,\s*[a-z]+)*)")
 

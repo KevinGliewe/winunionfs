@@ -21,7 +21,7 @@
 #             "Verified" requirement and a linked source location for each "Implemented" or
 #             "Verified" one
 #
-# With -System, the unit step is replaced by two steps, and the progress check is stricter:
+# With -System, the unit step is replaced by three steps, and the progress check is stricter:
 #   build     tools\build.ps1 (release build); the step fails when the output has a warning
 #   system    tools\test.ps1 -Suite all -NoBuild (unit tests, battery on the drive and on a folder
 #             mount, extra, rust, crash, crashwin, kill, watchfault, disturb); it also writes the StrictDoc test reports
@@ -41,13 +41,18 @@
 #             Before a release run -Kills 250. -Issue23 expected: a lost pending delete after a
 #             copy-up or rename (ISSUE-23) does not fail the suite (default: it does), except in a
 #             directed round of RK2.
+#   install   tests\install\run.ps1: the package script, install.ps1 and uninstall.ps1 against a
+#             web server on 127.0.0.1, in Windows PowerShell 5.1 and PowerShell 7, with the
+#             release build of this call. It needs no administrator rights, starts no WinFsp
+#             setup and does not change the PATH of the user (it uses a test key). About 2
+#             minutes. Skipped when the build failed.
 #   progress  also --require-passing-tests: each "Verified" requirement needs a passing test
 #             result and no failed one, or (when its VERIFICATION names an automated check)
 #             that check passed in this call
 #
 # The script runs every step it can, prints a table at the end and exits with 1 when a step
 # failed. The system step is skipped when the build failed. The names of the passed steps that
-# are automated checks (build, lint, docs, system) go to progress.py --checks-passed.
+# are automated checks (build, lint, docs, system, install) go to progress.py --checks-passed.
 #
 # @relation(REQ-PRJ-03, scope=file)
 param(
@@ -104,8 +109,10 @@ if (-not $System) {
         $testArgs = @('-Suite', 'all', '-Drive', $Drive, '-NoBuild', '-Kills', "$Kills", '-Issue23', $Issue23)
         if ($TestRoot) { $testArgs += @('-TestRoot', $TestRoot) }
         $null = Invoke-Step 'system' 'test.ps1' $testArgs
+        $null = Invoke-Step 'install' '..\tests\install\run.ps1'
     } else {
         Skip-Step 'system' 'the release build failed'
+        Skip-Step 'install' 'the release build failed'
     }
 }
 $null = Invoke-Step 'docs' 'docs.ps1'
@@ -114,7 +121,7 @@ $null = Invoke-Step 'docs' 'docs.ps1'
 Write-Host ''
 Write-Host '==================== progress ====================' -ForegroundColor Cyan
 $python = Join-Path $Root '.venv\Scripts\python.exe'
-$checks = @($passed | Where-Object { $_ -in 'build', 'lint', 'docs', 'system' }) -join ','
+$checks = @($passed | Where-Object { $_ -in 'build', 'lint', 'docs', 'system', 'install' }) -join ','
 $progressArgs = @((Join-Path $Tools 'progress.py'), '--check', '--strict', '--checks-passed', $checks)
 if ($System) { $progressArgs += '--require-passing-tests' }
 $start = Get-Date

@@ -2017,3 +2017,308 @@ RELATIONS:
   VALUE: tools/progress.py
 
 [[/SECTION]]
+
+[[SECTION]]
+TITLE: Release and install
+
+[TEXT]
+STATEMENT: >>>
+How a release is made and how a user installs it. Terms:
+
+- *Release files*: ``winunionfs-<version>-windows-x64.zip``,
+  ``SHA256SUMS.txt`` and ``install.ps1``. ``tools\package.ps1`` makes them in
+  ``dist\``.
+- *Install folder*: the folder that ``install.ps1`` copies the program to. The
+  default is ``%LOCALAPPDATA%\Programs\WinUnionFs``.
+- *Manifest*: the file ``.winunionfs-install.json`` in the install folder. It
+  lists the files that the installer put there.
+
+The local test of this section is ``tests\install\run.ps1``. It runs the
+installer in Windows PowerShell 5.1 and in PowerShell 7 against a web server
+on 127.0.0.1. It is not a step of ``tools\check.ps1`` yet, so no requirement
+of this section is Verified. The CI workflow runs it, but the workflow has
+never run on GitHub.
+<<<
+
+[REQUIREMENT]
+UID: REQ-REL-01
+STATUS: Implemented
+MILESTONE: M5
+TITLE: Release package with checksums
+STATEMENT: >>>
+``tools\package.ps1`` shall make ``winunionfs-<version>-windows-x64.zip``
+(winunionfs.exe, LICENSE, README.md, CHANGELOG.md, install.ps1,
+uninstall.ps1) and ``SHA256SUMS.txt`` in the form of ``sha256sum``. The
+version shall come from ``Cargo.toml``. ``-VersionSuffix`` shall add a suffix
+after the version; the CI workflow shall use it (``dev.<commit>``) for every
+build that is not for a tag. The program shall always be ``winunionfs.exe``
+in the zip. The zip shall have a fixed file order and fixed time stamps, so
+that the same files give the same zip. The script shall stop with a clear
+message when the program is missing, and shall refuse an output folder that
+holds a source file of the package.
+<<<
+VERIFICATION: >>>
+Test: ``tests\install\run.ps1`` P1 (content, order, form of
+SHA256SUMS.txt), P2 (two runs give the same zip), P3 (missing program, wrong
+tag), P4 (output folder with the source install.ps1), P5 (another name of
+the program); the gate runs it (``tools\check.ps1 -System``, step ``install``).
+Missing: the CI suffix was never seen in a real run.
+<<<
+COMMENT: >>>
+P1 to P5 passed on 2026-12-04 in a scratch clone. Not reproducible: the
+program itself (the Rust build is not checked for that), and the compressed
+data can change with the .NET version of PowerShell.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG2
+
+[REQUIREMENT]
+UID: REQ-REL-02
+STATUS: Implemented
+MILESTONE: M5
+TITLE: CI builds, checks, tests and packages every change
+STATEMENT: >>>
+The CI workflow (``.github\workflows\ci.yml``) shall run on every push and
+pull request: install WinFsp from its pinned setup, release build, rustfmt
+and clippy, unit tests, ``tools\package.ps1``, ``tests\install\run.ps1`` and
+the requirements check. It shall keep the release files as a workflow
+artifact. The workflow token shall only read the repository, except in the
+release job.
+<<<
+VERIFICATION: >>>
+Inspection: one green run and one red run on GitHub. Missing: the workflow
+has never run on GitHub (the project has no hosted repository yet).
+<<<
+COMMENT: >>>
+The YAML and the PowerShell steps were checked locally for syntax only.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG2
+
+[REQUIREMENT]
+UID: REQ-REL-03
+STATUS: Implemented
+MILESTONE: M5
+TITLE: A tag makes a GitHub release
+STATEMENT: >>>
+A pushed tag ``v<version>`` shall make a GitHub release with the release
+files, after the build and the tests of the same run passed. The run shall
+stop when the tag does not match the version in ``Cargo.toml``.
+<<<
+VERIFICATION: >>>
+Inspection of one release on GitHub. Test: ``tests\install\run.ps1`` P3
+checks the tag rule of ``tools\package.ps1``. Missing: no release was made
+yet; the workflow has never run.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: PG2
+
+[REQUIREMENT]
+UID: REQ-INST-01
+STATUS: Implemented
+MILESTONE: M5
+TITLE: Install with one line
+STATEMENT: >>>
+A user shall install WinUnionFs with one line in Windows PowerShell 5.1 or
+PowerShell 7: ``irm <release URL>/install.ps1 | iex``. The script shall take
+its parameters also as a script block (``& ([scriptblock]::Create((irm
+<URL>))) -Param``) and as environment variables ``WINUNIONFS_INSTALL_*``. It
+shall check Windows 10 or later, x64 and the PowerShell version first, and
+say clearly that ARM64 is not supported. A script that was cut off during the
+download at any byte shall run nothing. The exit code shall be 0 only on
+success. An unknown option shall stop it with a clear error before it changes
+anything. Under ``irm | iex`` (at a prompt, in a script, in a function, also
+under ``Set-StrictMode -Version Latest`` and ``$ErrorActionPreference =
+'Stop'`` in the caller) it shall take its options only from the environment
+variables, never from the parameters or ``$args`` of the caller. It shall not
+change a variable, a function, the StrictMode or a preference of the caller,
+and it shall not call ``exit``, so that a calling script goes on. It shall set
+``$LASTEXITCODE`` to 0 on success and to 1 on a failure. It shall also work
+when the execution policy is Restricted. Its error messages shall say what to
+do next (a release that does not exist, no connection, a running program).
+<<<
+VERIFICATION: >>>
+Test: ``tests\install\run.ps1`` I1, I2 (both forms, both PowerShell
+versions), I10 (cut-off script: each cut at every 512th byte and at each of
+the last 300 bytes runs through iex), I13 (Restricted), I14a to I14c (iex at
+a prompt, in a script run with -File and with &, in a function, with
+StrictMode Latest and 'Stop', and with default parameter values, WhatIf and
+Confirm settings of the caller), I15 and I16 (messages), I22 (the file with
+options, unknown options, a switch with a value); ``unit.ps1`` U19 (one statement, no parameter
+block at the top); the gate runs them (step ``install``). Missing: the real
+download from a GitHub release (no release yet).
+<<<
+COMMENT: >>>
+Passed on 2026-12-04 with a local web server, in Windows PowerShell 5.1 and
+PowerShell 7. The ARM64 refusal and the check of the Windows version were not
+run (only x64 Windows 10 here). Under ``irm | iex`` the installer still
+changes things of the whole process: ``$LASTEXITCODE``, ``$Error``, ``$StackTrace``,
+``$env:Path`` (when it adds the install folder) and, in Windows PowerShell
+5.1, the TLS setting.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G7
+
+[REQUIREMENT]
+UID: REQ-INST-02
+STATUS: Implemented
+MILESTONE: M5
+TITLE: The installer checks WinFsp and installs it with consent
+STATEMENT: >>>
+The installer shall find WinFsp through its registry key and
+``bin\winfsp-x64.dll`` and shall need version 2.0 or later. When WinFsp is
+missing or too old, it shall say what WinFsp is and that its setup needs
+administrator rights, download the official setup (the same pinned URL and
+SHA-256 as the CI workflow), check its SHA-256, and start it so that Windows
+asks the user for consent. The setup file shall stay locked against change
+from the check until the setup ends, and msiexec shall be started by its full
+path. When the user says no, it shall stop and change nothing else.
+``-SkipWinFsp`` shall skip this step.
+<<<
+VERIFICATION: >>>
+Test: ``tests\install\unit.ps1`` U2 (URL and SHA-256 agree with ci.yml), U6
+to U10 (detection and version on a test registry key), U17 (the checked file
+cannot be changed, renamed or deleted while it is open; others can read it),
+``run.ps1`` I5 (dry run with WinFsp reported missing). Missing: the download
+of the setup, the Windows prompt (yes and no), msiexec reading the locked
+setup, and the second check after the setup were never run, because the test
+must not install anything.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G7
+
+[REQUIREMENT]
+UID: REQ-INST-03
+STATUS: Implemented
+MILESTONE: M5
+TITLE: Checked download and a whole install or none
+STATEMENT: >>>
+The installer shall check the SHA-256 of the zip against ``SHA256SUMS.txt``
+of the release and stop on a mismatch before it changes a file. It shall
+install for the current user without administrator rights. An upgrade shall
+replace the files; old files that the manifest lists and the new release has
+not shall go. When the program in the install folder runs or is in use, the
+installer shall stop and change nothing. When a copy fails, the old files
+shall come back. It shall unpack only zip entries with a plain file name and
+stop on any other entry or a damaged zip. It shall never write through a link
+or hard link that it finds at its temp names. It shall write its manifest
+before the first copy, so that a rerun or ``uninstall.ps1`` can finish after a
+crash.
+<<<
+VERIFICATION: >>>
+Test: ``tests\install\run.ps1`` I1, I2 (install, upgrade), I3, I3b (wrong
+checksum), I4 (zip missing), I6 (folder with spaces), I9 (program in use),
+I11 (entry out of the folder), I12 (damaged zip), I16 (message with the PID),
+I17 (crash during the copy), I19 (planted links), I21 (``./`` in
+SHA256SUMS.txt); ``unit.ps1`` U18; the gate runs them (step ``install``).
+Missing: the roll-back after a failed copy is not tested.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G7
+
+[REQUIREMENT]
+UID: REQ-INST-04
+STATUS: Implemented
+MILESTONE: M5
+TITLE: The installer adds the install folder to the PATH of the user
+STATEMENT: >>>
+The installer shall add the install folder to the PATH of the current user
+(``HKCU\Environment``), keep the type of the value, not add it twice, and
+tell the user that new terminals see it. ``-NoPathChange`` shall leave PATH
+alone.
+<<<
+VERIFICATION: >>>
+Test: ``tests\install\unit.ps1`` U11 to U14 and ``run.ps1`` I6, I7b, I18
+(crash right after the change), on a test key below
+``HKCU\Software\WinUnionFs-Test``. Missing: a change of the real
+``HKCU\Environment`` and the message to running programs were not tested;
+the test must not change the machine.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G7
+
+[REQUIREMENT]
+UID: REQ-INST-05
+STATUS: Verified
+MILESTONE: M5
+TITLE: Uninstall removes only what the installer put there
+STATEMENT: >>>
+``uninstall.ps1`` shall remove only the files that the manifest lists (and
+their temp names of an install that did not finish), the manifest, the
+install folder when it is then empty, and the PATH entry of the install
+folder when the installer added it. It shall never remove another PATH entry,
+even when the manifest names one. It shall refuse a folder without a manifest
+of the installer, a folder whose path goes through a link (the folder itself
+or a parent), and an unknown option. It shall never remove WinFsp; it shall
+say how to remove WinFsp.
+<<<
+VERIFICATION: >>>
+Test: ``tests\install\run.ps1`` I7, I7b, I7c, I7d (a junction in a parent
+folder), I7e (unknown option), I8b, I17, I18, I20; ``unit.ps1`` U1 (the same
+link check as in install.ps1).
+
+Automated check: install
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G7
+
+[REQUIREMENT]
+UID: REQ-INST-06
+STATUS: Verified
+MILESTONE: M5
+TITLE: The installer refuses dangerous install folders
+STATEMENT: >>>
+The installer shall refuse an install folder that is not a full path, a
+drive root, the Windows folder or a folder in it, the user profile or
+another folder of the system or of the user, a network or device path
+(``\\...``), a path that goes through a link, a short 8.3 name, a name with
+``;`` or ``%``, a folder that other accounts may change, or a folder with
+files but no manifest of the installer (only this last rule yields to
+``-Force``). It shall check this before it downloads anything. With
+``-Force`` it shall overwrite only the files of the package and delete
+nothing else.
+<<<
+VERIFICATION: >>>
+Test: ``tests\install\unit.ps1`` U15, U16 (``\\?\``, ``\\.\``, UNC, a
+junction in the path, ``;``, ``%``, 8.3 name, a folder that the group Users
+may change, each also with ``-Force``) and ``run.ps1`` I8, I8b.
+
+Automated check: install
+<<<
+COMMENT: >>>
+Not handled: a drive letter made with ``subst`` or a mapped network drive is
+not resolved to its real folder.
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G7
+
+[REQUIREMENT]
+UID: REQ-INST-07
+STATUS: Verified
+MILESTONE: M5
+TITLE: Dry run
+STATEMENT: >>>
+With ``-DryRun`` the installer shall print every step and change nothing: no
+download of the WinFsp setup, no start of a setup, no file in the install
+folder and no change of PATH. It may download the release files to a temp
+folder to check them; it removes that folder.
+<<<
+VERIFICATION: >>>
+Test: ``tests\install\run.ps1`` I5, I5b, I5c.
+
+Automated check: install
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: G7
+
+[[/SECTION]]

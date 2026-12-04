@@ -5,6 +5,8 @@
 # Python virtual environment and generated documents
 /.venv/
 /output/
+# Release files (tools\package.ps1)
+/dist/
 # Settings of one machine (see tools\local-env.example.ps1)
 /tools/local-env.ps1
 

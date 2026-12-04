@@ -1897,7 +1897,7 @@ TITLE: M5 Release
 
 [REQUIREMENT]
 UID: ISSUE-15
-STATUS: Backlog
+STATUS: In progress
 MILESTONE: M5
 TITLE: Release process
 STATEMENT: >>>
@@ -1908,7 +1908,31 @@ VERIFICATION: >>>
 Inspection of one release; rebuild and compare the checksum.
 <<<
 COMMENT: >>>
-Gap: there is no release process yet.
+What exists (2026-12-04): `tools\package.ps1` makes the release zip and
+`SHA256SUMS.txt` (REQ-REL-01); the CI workflow makes a GitHub release on a
+tag `v<version>` (REQ-REL-03); `install.ps1` installs a release with one
+line and `uninstall.ps1` removes it (REQ-INST-01 to REQ-INST-07).
+`tests\install\run.ps1` tests the package and most of the installer locally,
+and `tools\check.ps1 -System` runs it as the step `install`.
+It does not test the release job, the WinFsp setup with the Windows consent
+prompt, or a change of the real PATH (see the REQ items).
+
+Still missing: a hosted repository and a first release (no release was made
+yet); a test that a rebuild of the program gives the same SHA-256 (only the
+zip around it is reproducible); a `--version` option of the program (the installer
+shows the version of the release instead); signed releases (for example
+GitHub artifact attestations or Authenticode): today `SHA256SUMS.txt` comes
+from the same release as the zip, so it finds a broken download but does not
+prove who made the release; a run of the WinFsp setup step with the real
+msiexec, to check that msiexec can read the setup while the installer keeps
+it locked.
+
+Small known limits of the installer under ``irm | iex`` (found by the
+checkers on 2026-12-04, not fixed): a calling session that defines a
+function or an alias with the name of a built-in command (for example
+Join-Path), or a variable with the AllScope option, can disturb the
+installer; ``-?`` prints no help; some malformed ``-InstallDir`` values give
+an unclear message.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -1916,7 +1940,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: ISSUE-16
-STATUS: Backlog
+STATUS: In progress
 MILESTONE: M5
 TITLE: Continuous integration
 STATEMENT: >>>
@@ -1927,8 +1951,15 @@ VERIFICATION: >>>
 Inspection: one green run and one red run of the pipeline.
 <<<
 COMMENT: >>>
-Gap: continuous integration has not run yet. The system tests need WinFsp and a
-mount, so they may need a self-hosted Windows runner.
+What exists (2026-12-04): `.github\workflows\ci.yml` builds, runs rustfmt,
+clippy, the unit tests, the package and the installer tests on every push
+and pull request, and keeps the release files as a workflow artifact
+(REQ-REL-02).
+
+Still missing: the workflow has never run, because the project has no hosted
+repository yet; the inspection (one green and one red run) is not done. The
+system tests need WinFsp and a mount, so they may need a self-hosted Windows
+runner.
 <<<
 RELATIONS:
 - TYPE: Parent

@@ -6,6 +6,63 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Release package, CI release and installer
+
+#### Added
+
+- `tools\package.ps1`: makes `dist\winunionfs-<version>-windows-x64.zip` (the program,
+  LICENSE, README.md, CHANGELOG.md, install.ps1, uninstall.ps1) and `SHA256SUMS.txt`. The
+  version comes from `Cargo.toml`; `-VersionSuffix` marks builds that are not a release,
+  `-ExpectTag` checks a release tag. The zip has a fixed file order and fixed time stamps.
+  The program is always `winunionfs.exe` in the zip. An output folder that holds a source
+  file (such as the repository root) is refused.
+- `install.ps1`: installs a release for the current user with one line
+  (`irm .../install.ps1 | iex`), in Windows PowerShell 5.1 and in PowerShell 7. It checks
+  WinFsp and starts its official setup (pinned SHA-256, Windows asks for consent) when it is
+  missing, checks the SHA-256 of the zip, copies the files to
+  `%LOCALAPPDATA%\Programs\WinUnionFs` and adds that folder to the PATH of the user.
+  Parameters: `-Version`, `-InstallDir`, `-NoPathChange`, `-SkipWinFsp`, `-DryRun`, `-Force`,
+  `-BaseUrl`, also as `WINUNIONFS_INSTALL_*` environment variables. It unpacks the zip without
+  a script module (so it also works when the execution policy is Restricted), accepts only
+  plain file names from the zip, refuses install folders that are network or device paths, go
+  through a link, contain `;` or `%`, or that other accounts may change, never writes through
+  a link it finds at its temp names, keeps the WinFsp setup locked from the check until the
+  setup ends, and writes its manifest first, so that a rerun or `uninstall.ps1` can finish
+  after a crash. Under `irm | iex` it never calls `exit` and sets `$LASTEXITCODE`. Each script
+  is one statement, so a download that was cut off runs nothing. Under `irm | iex` it reads its
+  options only from the `WINUNIONFS_INSTALL_*` variables, and the settings of the calling
+  session (default parameter values, WhatIf, Confirm, the preferences of the message streams)
+  do not steer it. An empty `-InstallDir` is refused.
+- `uninstall.ps1`: removes only the files that the installer lists in its manifest, the empty
+  folder and the PATH entry of the install folder (never another entry). It never removes
+  WinFsp.
+- `tests\install\run.ps1` and `unit.ps1`: test the package and the installer locally against a
+  web server on 127.0.0.1, in both PowerShell versions, without administrator rights and
+  without a change of the machine (110 checks, about 2 minutes).
+- CI: every push and pull request also packages and runs the installer tests, and keeps the
+  zip, `SHA256SUMS.txt` and `install.ps1` as the workflow artifact `release-files`. A tag
+  `v<version>` makes a GitHub release with these files. The actions are on their current major
+  versions. The workflow has never run on GitHub.
+- `tools\check.ps1 -System` has the new step `install`, which runs the installer tests with the
+  release build of the same call. `tools\progress.py` knows it as the automated check
+  `install`.
+- Requirements REQ-REL-01 to REQ-REL-03 and REQ-INST-01 to REQ-INST-07. REQ-INST-05 (uninstall),
+  REQ-INST-06 (dangerous install folders) and REQ-INST-07 (dry run) are Verified by the step
+  `install`; the others are Implemented, because a part of each needs GitHub, the WinFsp setup
+  or a test that does not exist yet. ISSUE-15 and ISSUE-16 are In progress.
+
+#### Known limits
+
+- Not tested anywhere yet: the workflow on GitHub and its release job, a download from
+  github.com, the real WinFsp setup step (the consent prompt of Windows), a real change of the
+  PATH of the user, and the roll-back after a failed copy. The releases are not signed; the
+  checksum proves only that the download is complete (ISSUE-15).
+- Under `irm | iex`, a calling session can still disturb the installer with a function or an
+  alias that has the name of a built-in command (for example `Join-Path`), or with a variable
+  that has the AllScope option. `-?` prints no help. Some malformed `-InstallDir` values give
+  an unclear message. The first two need code or variables that the calling session made
+  itself; the others end with an error or do nothing.
+
 ### Findings of the confirmation of the final round of M1
 
 Two confirmers examined the final round. What was fixed:

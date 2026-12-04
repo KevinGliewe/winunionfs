@@ -1,26 +1,47 @@
-# CI for WinUnionFs on a Windows runner: build, rustfmt, clippy and the unit tests.
+# CI for WinUnionFs on a Windows runner: build, rustfmt, clippy, unit tests, the package, the
+# installer tests, and on a tag v* a GitHub release.
 #
-# NOTE: this workflow has not run on GitHub yet. It was written to match the local scripts. The
+# NOTE: this workflow has never run on GitHub. It was written to match the local scripts. The
 # WinFsp download URL and its SHA-256 were checked against the WinFsp releases page on GitHub
 # (release v2.2, "WinFsp 2026") on 2026-12-03, but the runner image and the steps are not
 # tested. Check the first run carefully.
 #
+# Versions of the actions (read on 2026-12-04 on their GitHub release pages): actions/checkout
+# v7, actions/setup-python v7, actions/upload-artifact v7, actions/download-artifact v8. Only
+# actions of GitHub (actions/*) are used; they are referenced by major version. The runner
+# image windows-2022 has PowerShell 7, Windows PowerShell 5.1, Visual Studio 2022, LLVM and the
+# GitHub CLI (gh) (runner-images readme of Windows Server 2022, image 20261123).
+#
 # The system tests (battery, extra, rust, crash) are not run here: they mount a file system,
 # which needs WinFsp's driver on the runner. Run them locally with tools\check.ps1 -System.
 # The StrictDoc step therefore runs the progress check without --require-passing-tests.
+#
+# Workflow artifact "release-files" (every run): winunionfs-<version>-windows-x64.zip,
+# SHA256SUMS.txt and install.ps1. A run that is not for a tag adds "-dev.<commit>" to the
+# version. On a tag v<version> (the version in Cargo.toml), the job "release" makes a GitHub
+# release with the same three files.
+#
+# @relation(REQ-REL-02, REQ-REL-03, scope=file)
 
 name: ci
 
 on:
   push:
+    branches: ["**"]
+    tags: ["v*"]
   pull_request:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
 env:
   # WinFsp release from the project's own GitHub page. ADDLOCAL=ALL also installs the
   # "Developer" feature (headers and import library), which the build needs.
+  # install.ps1 uses the same URL and SHA-256; tests\install\unit.ps1 (U2) checks that they agree.
   WINFSP_MSI_URL: https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi
   # SHA-256 as published on the release page (and in the asset digest of the GitHub API).
   WINFSP_MSI_SHA256: 36CE01F9EEDBBE6842B7FB4BEDC79D7D4F71983E8ACEB6877B46A07B331C7E19
@@ -29,11 +50,17 @@ jobs:
   build-and-test:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.10"
+
+      # On a tag: stop early when the tag is not v<version of Cargo.toml>.
+      - name: Tag matches the version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: ./tools/package.ps1 -ExpectTag $env:GITHUB_REF_NAME -CheckOnly
 
       - name: Install WinFsp with the developer files
         shell: pwsh
@@ -63,6 +90,25 @@ jobs:
         shell: pwsh
         run: ./tools/test.ps1 -Suite unit
 
+      - name: Package
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            ./tools/package.ps1 -ExpectTag $env:GITHUB_REF_NAME
+          } else {
+            ./tools/package.ps1 -VersionSuffix ("dev." + $env:GITHUB_SHA.Substring(0, 8))
+          }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Content dist/SHA256SUMS.txt
+
+      # The installer in Windows PowerShell 5.1 and PowerShell 7 against a local web server
+      # (127.0.0.1). It uses -SkipWinFsp or -DryRun and a test registry key for PATH. It also
+      # compiles a small waiting program with Add-Type in powershell.exe (the C# compiler of
+      # the .NET Framework) to stand for a running winunionfs.exe. About 2 minutes.
+      - name: Installer tests
+        shell: pwsh
+        run: ./tests/install/run.ps1
+
       # StrictDoc from the hash-locked requirements, then the export (no warnings allowed) and
       # the progress check with the link rules. In a pwsh step only the exit code of the last
       # command counts, so each command is checked on its own.
@@ -80,7 +126,53 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-results
           path: .work/results/
+
+      - name: Upload the release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: |
+            dist/winunionfs-*-windows-x64.zip
+            dist/SHA256SUMS.txt
+            dist/install.ps1
+          if-no-files-found: error
+
+  # Only for a tag v*: a GitHub release with the files that build-and-test made and tested.
+  # This is the only job that may write to the repository.
+  release:
+    needs: build-and-test
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-files
+          path: dist
+
+      - name: Check the files against SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem dist -File | ForEach-Object Name | Sort-Object)
+          "files: $($files -join ', ')"
+          if ($files.Count -ne 3) { throw "expected 3 release files, found $($files.Count)" }
+          foreach ($line in Get-Content dist/SHA256SUMS.txt) {
+            $hash, $name = $line -split '  ', 2
+            $actual = (Get-FileHash (Join-Path dist $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $hash) { throw "$name has SHA-256 $actual, SHA256SUMS.txt says $hash" }
+          }
+
+      # gh is on the runner image. --verify-tag: the tag must exist on GitHub already.
+      - name: Make the GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = "WinUnionFs $env:GITHUB_REF_NAME. See CHANGELOG.md for the changes and README.md (section Install) for the install."
+          gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist -File).FullName --repo $env:GITHUB_REPOSITORY --title "WinUnionFs $env:GITHUB_REF_NAME" --notes $notes --verify-tag
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

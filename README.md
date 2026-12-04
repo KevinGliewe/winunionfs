@@ -42,6 +42,135 @@ requirement is in `docs\`;
 `tools\progress.py` prints the current counts (see "Requirements and progress").
 The CI workflow has not run on GitHub yet.
 
+## Install
+
+Note: the project is hosted at github.com/KevinGliewe/winunionfs, but it has no release yet.
+The line below works only after the first release exists on GitHub.
+
+Open PowerShell (Windows PowerShell 5.1, the default on Windows 10, or PowerShell 7) as a
+normal user and type:
+
+```powershell
+irm https://github.com/KevinGliewe/winunionfs/releases/latest/download/install.ps1 | iex
+```
+
+`irm` downloads the script `install.ps1` of the latest release, and `iex` runs it. The script:
+
+1. Checks the system: Windows 10 or later, 64-bit x64, PowerShell 5.1 or 7. ARM64 is not
+   supported yet.
+2. Looks for [WinFsp](https://winfsp.dev) 2.0 or later. WinFsp is a free file system driver;
+   WinUnionFs needs it to show the merged view. When it is missing or too old, the script
+   downloads the official WinFsp setup from GitHub, checks its SHA-256 and starts it. The setup
+   installs a driver, so Windows asks you for administrator consent. If you say no, the script
+   stops and installs nothing.
+3. Downloads `winunionfs-<version>-windows-x64.zip` and `SHA256SUMS.txt` of the release. It
+   stops when the SHA-256 of the zip is not the one in `SHA256SUMS.txt`.
+4. Copies the files to `%LOCALAPPDATA%\Programs\WinUnionFs`. This needs no administrator
+   rights. A second run replaces the files (upgrade). If WinUnionFs runs from that folder, the
+   script stops and changes nothing.
+5. Adds that folder to the PATH of your user. New terminals see it.
+6. Runs `winunionfs` once to show that it starts, and prints a mount example.
+
+What it needs: an internet connection to github.com, and administrator consent only when
+WinFsp must be installed.
+
+Parameters. `irm | iex` cannot pass parameters, so use this form, or set environment
+variables before the line:
+
+```powershell
+& ([scriptblock]::Create((irm https://github.com/KevinGliewe/winunionfs/releases/latest/download/install.ps1))) -Version 0.1.0 -NoPathChange
+$env:WINUNIONFS_INSTALL_DIR = 'D:\Tools\WinUnionFs'; irm https://github.com/KevinGliewe/winunionfs/releases/latest/download/install.ps1 | iex
+```
+
+An unknown option stops the script with an error. It then installs nothing.
+
+| Parameter | Environment variable | What it does |
+| --- | --- | --- |
+| `-Version X.Y.Z` | `WINUNIONFS_INSTALL_VERSION` | install this release, not the latest |
+| `-InstallDir PATH` | `WINUNIONFS_INSTALL_DIR` | another install folder |
+| `-NoPathChange` | `WINUNIONFS_INSTALL_NO_PATH_CHANGE=1` | do not change PATH |
+| `-SkipWinFsp` | `WINUNIONFS_INSTALL_SKIP_WINFSP=1` | do not check or install WinFsp (you install it yourself) |
+| `-DryRun` | `WINUNIONFS_INSTALL_DRY_RUN=1` | print every step and change nothing |
+| `-Force` | | use a folder that has files but no manifest of the installer; only the files of the package are overwritten |
+| `-BaseUrl URL` | `WINUNIONFS_INSTALL_BASE_URL` | another place for the releases (a mirror; https only, except `http://127.0.0.1` and `http://localhost` for tests) |
+
+The script refuses these install folders: a drive root, the Windows folder, your user profile
+and other folders of the system, a folder with files of other programs, a network or device
+path (`\\...`), a path that goes through a link (junction or symbolic link), a short 8.3 name,
+a name with `;` or `%` (they break PATH), and a folder that other accounts of the computer may
+change. The last rule refuses, for example, a new folder directly below `C:\`, because
+Windows lets every user change files there. `-Force` does not lift these rules. The script
+writes the list of its files to `.winunionfs-install.json` in the install folder. It writes
+this list first, so that a second run or the uninstaller can finish after a crash.
+
+`irm | iex` also works in your own setup script, also inside a function, with
+`Set-StrictMode` and with `$ErrorActionPreference = 'Stop'`. Your script can rely on this:
+
+- The installer takes its options only from the `WINUNIONFS_INSTALL_*` environment variables.
+  It never reads the parameters or `$args` of your script.
+- It runs in its own child scope. It does not change your variables, your functions, your
+  `Set-StrictMode` or your preferences.
+- Your `$PSDefaultParameterValues`, `$WhatIfPreference`, `$ConfirmPreference` and the
+  preferences of the message streams (`$InformationPreference`, `$VerbosePreference`, ...) do
+  not steer it.
+- It never calls `exit`, so your script goes on. Check `$LASTEXITCODE`: 0 on success, 1 on a
+  failure.
+
+It does change these, for the whole PowerShell process: `$LASTEXITCODE`, the list `$Error`
+and `$StackTrace` (they get entries for errors that the installer handled itself),
+`$env:Path` (when it adds the install folder to PATH), and
+in Windows PowerShell 5.1 the TLS setting (it adds TLS 1.2). When it changes PATH, it also loads
+a small helper type (`WinUnionFsInstall.NativeMethods`) to tell Windows about the change.
+
+It also works when the execution policy is Restricted.
+
+Limits: the script does not resolve a drive letter made with `subst` or a mapped network
+drive. It does not check who signed the release (see below).
+
+If Windows PowerShell 5.1 reports an error about a secure channel (TLS) before the script
+starts, use this line:
+
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; irm https://github.com/KevinGliewe/winunionfs/releases/latest/download/install.ps1 | iex
+```
+
+**A script from the internet runs with all the rights of your user.** Read it before you run
+it. Download it, read it, then run the file:
+
+```powershell
+irm https://github.com/KevinGliewe/winunionfs/releases/latest/download/install.ps1 -OutFile install.ps1
+notepad install.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -DryRun   # shows the steps, changes nothing
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+`-ExecutionPolicy Bypass` applies to this one call only; it changes no setting. The
+`SHA256SUMS.txt` of the release also lists the SHA-256 of `install.ps1`.
+
+What the checksum proves: it finds a broken or cut-off download. It does not prove who made
+the release, because `SHA256SUMS.txt`, the zip and `install.ps1` come from the same release.
+Your trust rests on HTTPS to github.com and on the GitHub project that publishes the release.
+The pinned SHA-256 of the WinFsp setup is in `install.ps1`, so it is only as safe as that
+script. The releases are not signed yet.
+
+Uninstall:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\WinUnionFs\uninstall.ps1"
+```
+
+It removes only the files that the installer put there, the folder when it is then empty, and
+the PATH entry of the install folder. Your own files in the folder stay. It refuses a folder
+whose path goes through a link. WinFsp stays installed, because other programs may use it;
+remove it in "Apps and features" of the Windows settings.
+
+To make the release files yourself: `pwsh -NoProfile -File tools\package.ps1` (after
+`tools\build.ps1`) writes the zip, `install.ps1` and `SHA256SUMS.txt` to `dist\`.
+`pwsh -NoProfile -File tests\install\run.ps1` tests the package and the installer locally
+(about 2 minutes; no administrator rights, no change of the machine); `tools\check.ps1 -System`
+runs it as its step `install`. It does not test the
+WinFsp setup, the Windows consent prompt or a change of your real PATH.
+
 ## Prerequisites
 
 - Windows 10 or 11, x64.
