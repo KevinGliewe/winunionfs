@@ -28,6 +28,7 @@ and gets all changes. The others (`--ro`) are *lower* branches: they are only re
  lower  --ro    | notes.txt    | config.ini          | todo.txt           |
                 +--------------+---------------------+--------------------+
 ```
+
 Read it from the bottom up: a higher layer covers the name below; a whiteout covers it with nothing.
 
 - **Read.** A name comes from the first branch that has it, in command-line order.

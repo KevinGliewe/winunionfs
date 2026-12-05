@@ -1,8 +1,8 @@
 # CI for WinUnionFs on a Windows runner: build, rustfmt, clippy, unit tests, the check of the
 # licence notices, the package, the installer tests, and on a tag v* a GitHub release.
 #
-# NOTE: the job build-and-test passed in its first run on GitHub on 2026-12-04. The job release
-# has never run (no tag was pushed yet); check the first release carefully. The
+# NOTE: the job build-and-test passed in its first run on GitHub on 2026-12-04, and the job
+# release made the first release (v0.2.0) on 2026-12-05. The
 # WinFsp download URL and its SHA-256 were checked against the WinFsp releases page on GitHub
 # (release v2.2, "WinFsp 2026") on 2026-12-03.
 #

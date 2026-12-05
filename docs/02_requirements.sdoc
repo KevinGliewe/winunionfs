@@ -2123,7 +2123,8 @@ about 5 minutes (134 unit tests, 110 installer checks, the requirements
 check; the artifact ``release-files`` had exactly the three files, and the
 test results were uploaded). Missing: a red run (a change that fails a step)
 was not made yet. The step ``tools\licenses.ps1 -Check`` was added after
-that run (2026-12-04) and has not run on GitHub yet.
+that run and passed in the later runs (the first: run 47430591026 of
+2026-12-04).
 <<<
 COMMENT: >>>
 Before the first run the YAML and the PowerShell steps were checked locally
@@ -2135,7 +2136,7 @@ RELATIONS:
 
 [REQUIREMENT]
 UID: REQ-REL-03
-STATUS: Implemented
+STATUS: Verified
 MILESTONE: M5
 TITLE: A tag makes a GitHub release
 STATEMENT: >>>
@@ -2144,9 +2145,16 @@ files, after the build and the tests of the same run passed. The run shall
 stop when the tag does not match the version in ``Cargo.toml``.
 <<<
 VERIFICATION: >>>
-Inspection of one release on GitHub. Test: ``tests\install\run.ps1`` P3
-checks the tag rule of ``tools\package.ps1``. Missing: no release was made
-yet, so the job ``release`` has never run (it was skipped in the first run).
+Inspection of one release on GitHub: the tag ``v0.2.0`` (2026-12-05, run
+47498522328) ran the build and the tests, then the job ``release`` made the
+release "WinUnionFs v0.2.0" with ``winunionfs-0.2.0-windows-x64.zip``,
+``SHA256SUMS.txt`` and ``install.ps1``. The three files were downloaded
+again: the zip and ``install.ps1`` had the SHA-256 of ``SHA256SUMS.txt``, and
+``install.ps1`` was the file of the tag. Test: ``tests\install\run.ps1`` P3
+checks the tag rule of ``tools\package.ps1`` (the gate runs it, step
+``install``). Not seen on GitHub: a run that stops for a wrong tag.
+
+Automated check: install
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -2184,8 +2192,12 @@ a prompt, in a script run with -File and with &, in a function, with
 StrictMode Latest and 'Stop', and with default parameter values, WhatIf and
 Confirm settings of the caller), I15 and I16 (messages), I22 (the file with
 options, unknown options, a switch with a value); ``unit.ps1`` U19 (one statement, no parameter
-block at the top); the gate runs them (step ``install``). Missing: the real
-download from a GitHub release (no release yet).
+block at the top); the gate runs them (step ``install``). By hand on
+2026-12-05, against the release v0.2.0 on GitHub: the install line with
+``WINUNIONFS_INSTALL_DRY_RUN=1`` in Windows PowerShell 5.1 and PowerShell 7
+found the release, checked the SHA-256 of the zip and started the downloaded
+program (exit code 0, nothing installed). Missing: a real install from
+GitHub (not a dry run).
 <<<
 COMMENT: >>>
 Passed on 2026-12-04 with a local web server, in Windows PowerShell 5.1 and

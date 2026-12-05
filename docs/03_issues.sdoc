@@ -1920,7 +1920,11 @@ prompt, or a change of the real PATH (see the REQ items).
 The repository is public on GitHub since 2026-12-04
 (github.com/KevinGliewe/winunionfs).
 
-Still missing: a first release (no release was made yet); a test that a rebuild of the program gives the same SHA-256 (only the
+The first release is v0.2.0 (2026-12-05): the tag ran the build, the tests
+and the release job (REQ-REL-03), and a dry run of the install line worked
+against it (REQ-INST-01).
+
+Still missing: a test that a rebuild of the program gives the same SHA-256 (only the
 zip around it is reproducible); a `--version` option of the program (the installer
 shows the version of the release instead); signed releases (for example
 GitHub artifact attestations or Authenticode): today `SHA256SUMS.txt` comes

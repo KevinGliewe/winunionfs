@@ -6,6 +6,14 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### After the release of 0.2.0
+
+- The tag `v0.2.0` made the first release on GitHub; the release job passed in its first run.
+  A dry run of the install line against that release worked in Windows PowerShell 5.1 and
+  PowerShell 7 (download, checksum, start of the downloaded program; nothing installed).
+  REQ-REL-03 is Verified. Still not tried: a real install from GitHub with a change of the
+  PATH, and the WinFsp setup on a machine without WinFsp.
+
 ### Documentation
 
 #### Changed
