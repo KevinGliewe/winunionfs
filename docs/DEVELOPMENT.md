@@ -218,7 +218,7 @@ What `install.ps1` does, step by step:
    official WinFsp setup from GitHub, checks its SHA-256 and starts it. The setup installs a
    driver, so Windows asks for administrator consent. If you say no, the script stops and
    installs nothing. The setup runs without its own dialogs, so it does not show the licence
-   of WinFsp (GPLv3, see the README, section "License").
+   of WinFsp (GPLv3 with a FLOSS exception, see `THIRD-PARTY-LICENSES.txt`).
 3. Downloads `winunionfs-<version>-windows-x64.zip` and `SHA256SUMS.txt` of the release. It
    stops when the SHA-256 of the zip is not the one in `SHA256SUMS.txt`.
 4. Copies the files of the zip (the program, `LICENSE`, `THIRD-PARTY-LICENSES.txt`,
@@ -428,7 +428,8 @@ a tag `v<version>`; the tag of the first release is `v0.2.0`.
 - If the file system process is killed, a delete through DeleteFile, RemoveDirectory or a
   delete disposition (SetFileInformationByHandle) that returned success stays done at the next
   mount by WinUnionFs (M1, delete-intent journal), and a lower file never reappears where an
-  upper file was removed.
+  upper file was removed. The journal is the file
+  `upper\.unionfs\.copyup_TMP~\delete-intents.log`.
   - A handle opened with FILE_FLAG_DELETE_ON_CLOSE writes no journal record: its delete is done
     when the Cleanup of the last handle has run. A kill before that leaves the file in place
     (the old view), also when the program's CloseHandle of the last handle had already
