@@ -6,7 +6,7 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-04
+## [0.2.0] - 2026-12-05
 
 The first release. Version 0.1.0 (at the end of this file) was the baseline of 2026-12-03; it
 was never released.
