@@ -6,6 +6,23 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Documentation
+
+#### Changed
+
+- `README.md` is short now (180 lines, was 440): what WinUnionFs is, the install line, a
+  picture of the layers, how copy-up, whiteouts and the delete journal work, a recorded demo
+  session, uses, the command line, measured numbers, a comparison, one list of status and
+  limits, and the licence. Each limit is said once.
+
+#### Added
+
+- `docs\DEVELOPMENT.md`: the developer text of the old README, tidied, with its facts kept:
+  prerequisites, build, mount with the scripts, the check and the test suites (section
+  "Test"), release files and installer tests, the installer details, requirements and
+  progress, the state of the milestones, the words used in `docs\`, and the full list of
+  known limits. `tests\system\README.md` and `strictdoc_config.py` point there now.
+
 ## [0.2.0] - 2026-12-05
 
 The first release. Version 0.1.0 (at the end of this file) was the baseline of 2026-12-03; it

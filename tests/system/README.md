@@ -1,7 +1,7 @@
 # System tests
 
 These tests mount a real union and check it through the file system. `tools\test.ps1` runs them
-(see the main README). The files here can also be run by hand against a union that is already
+(see `docs\DEVELOPMENT.md`). The files here can also be run by hand against a union that is already
 mounted.
 
 | File | What it does |
@@ -33,7 +33,7 @@ an editor or an indexer that reads the repository opens the new files of the tes
 handle below a folder makes its rename fail with "access denied". Results stay in
 `.work\results` and `docs\test-reports`. The place and each run folder carry a marker file, and a
 run folder is removed only with its marker; one test run at a time per place (see the section
-"Test" of the main README and `tools\selftest.ps1`).
+"Test" of `docs\DEVELOPMENT.md` and `tools\selftest.ps1`).
 
 ## Run by hand
 

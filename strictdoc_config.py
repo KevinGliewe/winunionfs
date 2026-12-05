@@ -21,7 +21,8 @@ def create_config() -> ProjectConfig:
             "TABLE_SCREEN",
             "TRACEABILITY_SCREEN",
             "DEEP_TRACEABILITY_SCREEN",
-            # Search screen of the web server (query language, see README).
+            # Search screen of the web server (query language: see docs/DEVELOPMENT.md,
+            # section "Requirements and progress", and docs/04_milestones.sdoc).
             "SEARCH",
             # Statistics screen; it uses the generator named below, which
             # adds status counts per milestone.
